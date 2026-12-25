@@ -263,6 +263,71 @@ describe Fluxion::CLI::ApplyCommand do
     end
   end
 
+  describe "an item that declares `confirm`" do
+    guarded = profile("guarded", <<-YAML)
+      - name: base
+        steps:
+          - name: groundwork
+            kind: commands
+            spec:
+              commands: ["echo groundwork"]
+          - name: wipe
+            kind: commands
+            spec:
+              commands:
+                - name: wipe-scratch
+                  run: "echo wiped"
+                  confirm: true
+      - name: later
+        steps:
+          - name: tidy
+            kind: commands
+            spec:
+              commands: ["echo tidy"]
+      YAML
+
+    it "has the run refused before it starts when there is no --yes" do
+      # It ran `groundwork`, then failed at the item.
+      with_state do |store|
+        runner = Fluxion::Executor::FakeShellRunner.new
+        result = invoke(["apply", "--no-tui"], guarded, store, runner)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::InvalidInput)
+        result.stderr.should contain("wipe/wipe-scratch")
+        result.stderr.should contain("--yes")
+        result.stderr.should contain("Nothing was changed")
+        runner.ran?("echo groundwork").should be_false
+        store.exists?("guarded").should be_false
+      end
+    end
+
+    it "runs with --yes, and then has nothing left to approve" do
+      with_state do |store|
+        invoke(["apply", "--no-tui", "--yes"], guarded, store).exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+        invoke(["apply", "--no-tui"], guarded, store).exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+      end
+    end
+
+    it "does not stand in the way of a phase that holds none" do
+      with_state do |store|
+        runner = Fluxion::Executor::FakeShellRunner.new
+        result = invoke(["apply", "--no-tui", "--phase", "later"], guarded, store, runner)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+        runner.ran?("echo tidy").should be_true
+      end
+    end
+
+    it "is pointed out by a dry run, which needs no approval" do
+      with_state do |store|
+        result = invoke(["dry-run"], guarded, store)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+        result.stdout.should contain("declares `confirm`: an apply runs this only with --yes")
+      end
+    end
+  end
+
   it "exits 2 for a --phase that names no phase" do
     with_state do |store|
       result = invoke(["apply", "--no-tui", "--phase", "nope"], ONE_OFF, store)

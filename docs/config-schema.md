@@ -1047,14 +1047,26 @@ it as recorded but no longer declared, and it stays installed. To have it
 gone, here and on every other machine the profile is applied to, name it in a
 `state: absent` step and leave it there.
 
-- Each package is asked about first (`pacman -Q`, `flatpak list`). One that is
-  not installed is left alone and reported `skipped: already absent`; applying
-  the profile again changes nothing.
+- Each package is asked about first. One that is not installed is left alone
+  and reported `skipped: already absent`; applying the profile again changes
+  nothing.
+- pacman is asked about the name exactly as `pacman -R` would take it: a
+  package of that name, or a group of that name with any member still
+  installed (the installed members are what is removed). A name that is only
+  *provided* by another package is absent already — `pulseaudio` on a machine
+  where `pipewire-pulse` stands in for it — and the provider is not touched;
+  name the provider to remove it. A repository prefix (`extra/nano`) is
+  ignored: the local database has no such thing.
 - An installed one is removed with `sudo pacman -Rns --noconfirm NAME` — the
-  package, the dependencies nothing else needs, and its config backups — or
-  `flatpak uninstall -y --noninteractive ID`. AUR packages are removed with
-  pacman too: once built they are ordinary pacman packages, and the helper is
-  not involved.
+  package, the dependencies nothing else needs, and its config backups. AUR
+  packages are removed with pacman too: once built they are ordinary pacman
+  packages, and the helper is not involved.
+- A Flatpak application is removed from one installation, named by `scope`
+  as on the installing kind: `system` (the default) runs
+  `sudo flatpak uninstall --system --noninteractive -y ID`, `user` runs
+  `flatpak uninstall --user --noninteractive -y ID`. Only that installation
+  is asked whether the application is there, so the user's copy can be
+  removed while the system's stays, or the other way round.
 - pacman refuses to remove a package another installed package depends on.
   That item then fails with pacman's message; Fluxion does not cascade.
 - `plan` lists the items as `remove NAME`, under a step of type
@@ -1062,7 +1074,9 @@ gone, here and on every other machine the profile is applied to, name it in a
   removal cannot be mistaken for an installation. `status` reports `absent`
   or `still installed`.
 - A package that one selected step installs and another removes is a
-  validation error: the two would undo each other on every apply. Steps a
+  validation error: the two would undo each other on every apply. `extra/tree`
+  and `tree` are the same package for this; a Flatpak application in the user
+  installation and the same one in the system installation are not. Steps a
   `when` leaves out on this machine are not compared, so a profile can install
   a package on one machine and remove it on another.
 - `actions` cannot be combined with `state: absent`, and the other package

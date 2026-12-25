@@ -1,0 +1,17 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-absent-provided-name-and-group
+spec:
+  steps:
+    - name: debloat
+      pacman-packages:
+        state: absent
+        packages:
+          # No package of this name is installed; another one provides it.
+          # The declared state already holds.
+          - fluxion-e2e-virtual
+          # A group, with one member left on the machine.
+          - fluxion-e2e-group
+          # Spelt the way an install step may spell it.
+          - extra/fluxion-e2e-plain

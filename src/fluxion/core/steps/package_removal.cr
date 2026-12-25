@@ -13,6 +13,10 @@ module Fluxion
     getter package_manager : PackageManager
     getter packages : Array(String)
 
+    # Which Flatpak installation the applications are removed from. Read for
+    # `flatpak` only; a pacman package has one place to be.
+    getter scope : FlatpakScope
+
     def initialize(
       name : String,
       @package_manager : PackageManager,
@@ -20,6 +24,7 @@ module Fluxion
       description : String? = nil,
       continue_on_error : Bool = true,
       probe_command : String? = nil,
+      @scope : FlatpakScope = FlatpakScope::System,
     )
       super(name, description, continue_on_error, probe_command)
     end
@@ -50,8 +55,13 @@ module Fluxion
     # The label says what will happen, because `plan` and the run log print
     # it next to "would run" and "ok", where a bare package name reads as an
     # installation.
+    #
+    # The user installation gets a tag of its own, as it does on the kind
+    # that installs, so that moving a removal from one installation to the
+    # other changes the phase fingerprint.
     def items : Array(ItemRef)
-      @packages.map { |package| item(package, "absent", "remove #{package}") }
+      tag = @package_manager.flatpak? && @scope.user? ? "absent-user" : "absent"
+      @packages.map { |package| item(package, tag, "remove #{package}") }
     end
 
     def summary : String
@@ -66,9 +76,17 @@ module Fluxion
     # `-Rns` also drops the dependencies nothing else needs and the package's
     # config backups, which is what "this should not be here" means; pacman
     # still refuses, and the item fails, when another package depends on it.
+    #
+    # A Flatpak application is removed from the installation the step names,
+    # and from the system one through sudo, exactly as it is installed there:
+    # left to choose, `flatpak uninstall` asks polkit — which nobody answers
+    # over ssh or on a console — and cannot decide at all when the application
+    # is in both installations.
     def removal_argv(package : String) : Array(String)
-      return ["flatpak", "uninstall", "-y", "--noninteractive", package] if @package_manager.flatpak?
-      ["sudo", "pacman", "-Rns", "--noconfirm", package]
+      if @package_manager.flatpak?
+        return @scope.mutating_argv(["uninstall", @scope.flag, "--noninteractive", "-y", package])
+      end
+      ["sudo", "pacman", "-Rns", "--noconfirm", PackageManager.pacman_local_name(package)]
     end
   end
 end

@@ -24,12 +24,14 @@ module Fluxion::Config
     end
 
     def package_removal(context : Context, spec : Node, manager : PackageManager, packages : Array(String),
-                        name : String, description : String?, probe : String?) : Step
+                        name : String, description : String?, probe : String?,
+                        scope : FlatpakScope = FlatpakScope::System) : Step
       PackageRemovalStep.new(
         name, manager, packages,
         description: description,
         continue_on_error: context.bool(spec["continueOnError"], true),
         probe_command: probe,
+        scope: scope,
       )
     end
   end
@@ -38,8 +40,17 @@ module Fluxion::Config
   # converge: every apply would install it and remove it again. Steps a
   # `when` leaves out on this host are not compared, which is what lets a
   # profile install a package on one machine and remove it on another.
+  #
+  # Compared by what the package database will call the package, not by how
+  # the profile spelt it: `extra/tree` installs the `tree` another step
+  # removes. A Flatpak application is one per installation, so the user's
+  # copy may be removed while the system's is declared, and the other way
+  # round.
   module RemovalConflicts
     extend self
+
+    # Where a package lives: pacman's one database, or a Flatpak installation.
+    private alias Home = PackageManager | FlatpakScope
 
     def check(context : Context, phases : Array(Phase)) : Nil
       steps = phases.flat_map(&.steps)
@@ -48,7 +59,7 @@ module Fluxion::Config
       steps.each do |step|
         next unless step.is_a?(PackageRemovalStep)
         step.packages.each do |package|
-          installer = installed[{family(step.package_manager), package}]?
+          installer = installed[{home(step.package_manager, step.scope), local_name(step.package_manager, package)}]?
           next unless installer
           context.error("spec.phases", "step '#{step.name}' removes #{package}, which step '#{installer}' installs",
             "a package is either present or absent; guard one of the steps with when")
@@ -56,20 +67,28 @@ module Fluxion::Config
       end
     end
 
-    private def installers(steps : Array(Step)) : Hash({PackageManager, String}, String)
-      found = {} of {PackageManager, String} => String
+    private def installers(steps : Array(Step)) : Hash({Home, String}, String)
+      found = {} of {Home, String} => String
       steps.each do |step|
         case step
-        when PackagesStep then step.packages.each { |package| found[{family(step.package_manager), package}] = step.name }
-        when FlatpakStep  then step.app_ids.each { |app| found[{PackageManager::Flatpak, app}] = step.name }
+        when PackagesStep
+          manager = step.package_manager
+          step.packages.each { |package| found[{home(manager, nil), local_name(manager, package)}] = step.name }
+        when FlatpakStep
+          step.app_ids.each { |app| found[{step.scope.as(Home), app}] = step.name }
         end
       end
       found
     end
 
     # pacman, paru and yay install into the one package database.
-    private def family(manager : PackageManager) : PackageManager
+    private def home(manager : PackageManager, scope : FlatpakScope?) : Home
+      return scope if manager.flatpak? && scope
       manager.aur? ? PackageManager::Pacman : manager
+    end
+
+    private def local_name(manager : PackageManager, package : String) : String
+      manager.pacman? || manager.aur? ? PackageManager.pacman_local_name(package) : package
     end
   end
 end

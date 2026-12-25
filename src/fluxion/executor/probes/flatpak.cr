@@ -9,8 +9,9 @@ module Fluxion::Executor
   module FlatpakProbing
     private def scope_flags(item : StepItem) : Array(String)
       case step = item.step
-      when FlatpakStep       then [step.scope.flag]
-      when FlatpakRemoteStep then [step.scope.flag]
+      when FlatpakStep        then [step.scope.flag]
+      when FlatpakRemoteStep  then [step.scope.flag]
+      when PackageRemovalStep then [step.scope.flag]
       else
         # An item without its step — one read back from a state file — has no
         # scope to ask for; either installation answers for it, as before.

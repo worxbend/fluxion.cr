@@ -3,27 +3,11 @@
 sudo pacman -S --needed --noconfirm flatpak >/dev/null
 
 # A Flatpak repository of our own, with one application and two branches of
-# the runtime it needs — a few hundred bytes each. A real application from
-# Flathub drags in a platform runtime of more than a gigabyte; these install
-# through exactly the same code in flatpak and take a second.
-repo=/var/tmp/fluxion-e2e-flatpak
-work="$(mktemp -d)"
-mkdir -p "$work/runtime/files" "$work/runtime/usr" "$work/app/files/bin" "$work/app/export"
-
-runtime_metadata() {
-  printf '[Runtime]\nname=org.fluxion.e2e.Platform\nruntime=org.fluxion.e2e.Platform/x86_64/%s\nsdk=org.fluxion.e2e.Platform/x86_64/%s\n' "$1" "$1"
-}
-for branch in 1 2; do
-  runtime_metadata "$branch" >"$work/runtime/metadata"
-  flatpak build-export --runtime "$repo" "$work/runtime" "$branch" >/dev/null
-done
-
-printf '#!/bin/sh\necho hello\n' >"$work/app/files/bin/hello"
-chmod +x "$work/app/files/bin/hello"
-printf '[Application]\nname=org.fluxion.e2e.Hello\nruntime=org.fluxion.e2e.Platform/x86_64/1\nsdk=org.fluxion.e2e.Platform/x86_64/1\ncommand=hello\n' >"$work/app/metadata"
-flatpak build-export "$repo" "$work/app" stable >/dev/null
-flatpak build-update-repo "$repo" >/dev/null
-rm -rf "$work"
+# the runtime it needs.
+# shellcheck source=/dev/null
+. "$E2E_SCENARIO_DIR/../../support/flatpak-local-repo.sh"
+flatpak_local_repo
+repo=$FLATPAK_LOCAL_REPO
 
 # The same remote name in both installations: the case where an unscoped
 # `flatpak install` stops to ask which one is meant.

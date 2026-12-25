@@ -100,7 +100,8 @@ module Fluxion::Config
       end
       report_duplicates(context, ids_node.path, app_ids, "application")
       if removal?(context, spec)
-        return package_removal(context, spec, PackageManager::Flatpak, app_ids, name, description, probe)
+        return package_removal(context, spec, PackageManager::Flatpak, app_ids, name, description, probe,
+          flatpak_scope(context, spec))
       end
 
       FlatpakStep.new(

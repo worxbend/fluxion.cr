@@ -138,6 +138,13 @@ module Fluxion::Config
           "one asks for the largest possible upgrade and the other for none at all")
       end
 
+      if refresh_only && (manager.pacman? || manager.aur?)
+        context.error(node["refreshOnly"].path,
+          "refreshOnly is not available with #{manager}: `pacman -Sy` alone sets up a partial upgrade",
+          "every later `pacman -S` would install against databases newer than the system; " \
+          "drop refreshOnly and the step refreshes and upgrades together")
+      end
+
       SystemUpdateStep.new(
         name, manager,
         dist_upgrade: dist_upgrade,

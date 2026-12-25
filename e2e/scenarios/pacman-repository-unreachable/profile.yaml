@@ -1,0 +1,18 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-repository-unreachable
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: repositories
+      steps:
+        - name: nowhere
+          kind: pacman-repository
+          spec:
+            repository: fluxion-e2e-nowhere
+            # Well-formed, and there is nothing there.
+            server: file:///srv/fluxion-e2e-nowhere
+            sigLevel: Optional TrustAll

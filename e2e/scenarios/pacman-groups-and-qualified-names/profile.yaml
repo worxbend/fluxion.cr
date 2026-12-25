@@ -1,0 +1,20 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-groups
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: packages
+      steps:
+        - name: fonts-and-tools
+          kind: pacman-packages
+          spec:
+            packages:
+              # A package group: `pacman -Q xorg-fonts` never succeeds.
+              - xorg-fonts
+              # A repository-qualified name: `pacman -Q extra/tree` never does either.
+              - extra/tree
+              - bc

@@ -27,6 +27,43 @@ module Fluxion::Executor
     protected def refresh(runner : ShellRunner, argv : Array(String), sink : Proc(String, Nil)) : ProcessResult
       runner.run(Command.new(argv, timeout: REFRESH_TIMEOUT)) { |line| sink.call(line) }
     end
+
+    # A `file:` key is an operator-controlled local input; anything else has to
+    # come over HTTPS.
+    protected def fetch_key_file(url : String, destination : String) : Nil
+      if url.starts_with?("file:")
+        source = URI.parse(url).path
+        raise TrustError.new("Local key not found: #{source}") unless File.exists?(source)
+        info = File.info(source, follow_symlinks: false)
+        unless info.file? && info.size <= Downloader::MAX_KEY_BYTES
+          raise TrustError.new("Local key must be a regular file under #{Downloader::MAX_KEY_BYTES} bytes")
+        end
+        File.copy(source, destination)
+        return
+      end
+
+      # Through the shared helper rather than a direct `Downloader.new`: this
+      # class already includes `DownloadSupport`, and bypassing it meant this
+      # one fetch could not be substituted even once every other could.
+      downloader(Downloader::MAX_KEY_BYTES).download(url, destination)
+    end
+
+    # Reads the key without importing it, and requires exactly the fingerprint
+    # the profile named. A bundle containing an extra key is refused: importing
+    # it would trust something nobody asked for.
+    protected def fingerprint_mismatch(path : String, expected : Fingerprint, runner : ShellRunner) : String?
+      unless runner.command_exists?("gpg")
+        return "gpg is not on PATH, so the key fingerprint cannot be verified"
+      end
+
+      result = GpgKeyListing.run(runner, path, KEY_TIMEOUT)
+      return "could not read the key: #{result.detail}" unless result.success?
+
+      fingerprints = GpgKeyListing.primary_fingerprints(result.stdout)
+      return if fingerprints == [expected.value]
+
+      "key fingerprint mismatch: expected #{expected} but found #{fingerprints.join(", ").presence || "none"}"
+    end
   end
 
   # `apt-repository` — a Debian/Ubuntu source with its keyring.
@@ -170,74 +207,6 @@ module Fluxion::Executor
 
     private def refresh_argv(step : Step) : Array(String)
       step.is_a?(RpmRepositoryStep) ? ["sudo", "dnf", "makecache", "--refresh"] : ["sudo", "zypper", "refresh"]
-    end
-  end
-
-  # `pacman-repository` — a section inside the shared /etc/pacman.conf.
-  #
-  # Unlike the other three this edits a file it does not own, so the whole
-  # replacement is staged and installed atomically rather than appended in
-  # place: a partial append would leave pacman with a malformed config.
-  class PacmanRepositoryExecutor < StepExecutor
-    include RepositorySupport
-
-    MAX_CONFIG_BYTES = 4 * 1024 * 1024
-
-    def supports?(step : Step) : Bool
-      step.is_a?(PacmanRepositoryStep)
-    end
-
-    def commands(step : Step, item : StepItem) : Array(Command)
-      repository = step.as(PacmanRepositoryStep)
-      [Command.new(["append", "[#{repository.repository}]", "to", repository.config,
-                    "then", "sudo", "pacman", "-Sy"])]
-    end
-
-    def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
-      repository = step.as(PacmanRepositoryStep)
-      started = Time.instant
-
-      present = runner.run(Command.new(
-        ["grep", "-Fqx", "--", "[#{repository.repository}]", repository.config],
-        timeout: 30.seconds))
-
-      unless {0, 1}.includes?(present.exit_code)
-        return StepResult::Failure.new(item.key,
-          "could not read #{repository.config}: #{present.detail}", present.exit_code)
-      end
-
-      if present.exit_code == 1
-        current = read_config(repository.config)
-        separator = current.empty? || current.ends_with?('\n') ? "" : "\n"
-        Installer.new(runner).write(current + separator + block(repository), repository.config, "0644")
-      end
-
-      sink.call("synchronising pacman databases")
-      result = refresh(runner, ["sudo", "pacman", "-Sy"], ->(line : String) { sink.call(line) })
-      outcome(item, result, started, "pacman -Sy")
-    rescue error : Error
-      failure(item, error)
-    end
-
-    private def read_config(path : String) : String
-      info = File.info?(path)
-      return "" unless info && info.file?
-      if info.size > MAX_CONFIG_BYTES
-        raise ExecutionError.new("#{path} is larger than #{MAX_CONFIG_BYTES} bytes; refusing to rewrite it")
-      end
-      File.read(path)
-    end
-
-    private def block(step : PacmanRepositoryStep) : String
-      # A disabled repository is written commented out rather than omitted, so
-      # the profile's intent stays visible in the file.
-      prefix = step.enabled? ? "" : "# "
-      String.build do |io|
-        io << "\n[" << step.repository << "]\n"
-        step.server.try { |server| io << prefix << "Server = " << server << '\n' }
-        step.sig_level.try { |level| io << prefix << "SigLevel = " << level << '\n' }
-        step.include_path.try { |path| io << prefix << "Include = " << path << '\n' }
-      end
     end
   end
 
@@ -400,43 +369,6 @@ module Fluxion::Executor
       end
     rescue error : Error
       failure(item, error)
-    end
-
-    # A `file:` key is an operator-controlled local input; anything else has to
-    # come over HTTPS.
-    private def fetch_key_file(url : String, destination : String) : Nil
-      if url.starts_with?("file:")
-        source = URI.parse(url).path
-        raise TrustError.new("Local key not found: #{source}") unless File.exists?(source)
-        info = File.info(source, follow_symlinks: false)
-        unless info.file? && info.size <= Downloader::MAX_KEY_BYTES
-          raise TrustError.new("Local key must be a regular file under #{Downloader::MAX_KEY_BYTES} bytes")
-        end
-        File.copy(source, destination)
-        return
-      end
-
-      # Through the shared helper rather than a direct `Downloader.new`: this
-      # class already includes `DownloadSupport`, and bypassing it meant this
-      # one fetch could not be substituted even once every other could.
-      downloader(Downloader::MAX_KEY_BYTES).download(url, destination)
-    end
-
-    # Reads the key without importing it, and requires exactly the fingerprint
-    # the profile named. A bundle containing an extra key is refused: importing
-    # it would trust something nobody asked for.
-    private def fingerprint_mismatch(path : String, expected : Fingerprint, runner : ShellRunner) : String?
-      unless runner.command_exists?("gpg")
-        return "gpg is not on PATH, so the key fingerprint cannot be verified"
-      end
-
-      result = GpgKeyListing.run(runner, path, KEY_TIMEOUT)
-      return "could not read the key: #{result.detail}" unless result.success?
-
-      fingerprints = GpgKeyListing.primary_fingerprints(result.stdout)
-      return if fingerprints == [expected.value]
-
-      "key fingerprint mismatch: expected #{expected} but found #{fingerprints.join(", ").presence || "none"}"
     end
 
     private def find(step : Step, item : StepItem) : GpgKeyEntry?

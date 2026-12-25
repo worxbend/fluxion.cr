@@ -1,0 +1,16 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-repository-unsigned
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: repositories
+      steps:
+        - name: unsigned
+          kind: pacman-repository
+          spec:
+            server: https://mirror.fluxion.invalid/$repo/os/$arch
+            sigLevel: Optional TrustAll

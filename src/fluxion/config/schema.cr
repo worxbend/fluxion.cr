@@ -198,6 +198,7 @@ module Fluxion::Config
     PACKAGES = COMMON.with("packages spec", {
       "packages" => items(PACKAGE_ENTRY),
       "actions"  => items(PACKAGE_ACTION),
+      "timeout"  => text,
     })
 
     # `state: absent` is declared removal. Only the managers Fluxion can ask
@@ -387,6 +388,11 @@ module Fluxion::Config
       "include"    => text,
       "enabled"    => flag,
       "sigLevel"   => text,
+      "signingKey" => object(Fields.new("signingKey", {
+        "fingerprint" => text,
+        "url"         => text,
+        "keyserver"   => text,
+      })),
     })
 
     FLATPAK_REMOTE = COMMON.with("flatpak-remote spec", {

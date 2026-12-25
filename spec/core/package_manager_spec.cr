@@ -7,9 +7,37 @@ describe Fluxion::PackageManager do
     Fluxion::PackageManager::Apt.install_argv("git")
       .should eq(["sudo", "apt-get", "install", "-y", "git"])
     Fluxion::PackageManager::Pacman.install_argv("git")
-      .should eq(["sudo", "pacman", "-S", "--noconfirm", "git"])
+      .should eq(["sudo", "pacman", "-S", "--needed", "--noconfirm", "git"])
     Fluxion::PackageManager::Zypper.install_argv("git")
       .should eq(["sudo", "zypper", "install", "-y", "git"])
+  end
+
+  it "asks pacman only for what is not already current" do
+    # Without --needed a second apply reinstalled every package and re-ran
+    # every hook: mkinitcpio for a kernel, dkms for a driver.
+    Fluxion::PackageManager::Pacman.install_argv(%w[git base-devel])
+      .should eq(["sudo", "pacman", "-S", "--needed", "--noconfirm", "git", "base-devel"])
+  end
+
+  it "queries pacman's local database by the package's own name" do
+    # `pacman -S extra/git` installs; `pacman -Q extra/git` never finds it.
+    Fluxion::PackageManager::Pacman.query_argv("extra/git").should eq(["pacman", "-Q", "git"])
+    Fluxion::PackageManager::Paru.query_argv("git").should eq(["pacman", "-Q", "git"])
+    # Only pacman's names are repository-qualified.
+    Fluxion::PackageManager::Dnf.query_argv("a/b").should eq(["rpm", "-q", "a/b"])
+  end
+
+  it "refreshes, upgrades and installs in one pacman transaction" do
+    Fluxion::PackageManager::Pacman.sync_install_argv(%w[git curl])
+      .should eq(["sudo", "pacman", "-Syu", "--noconfirm", "--needed", "git", "curl"])
+    expect_raises(Fluxion::ExecutionError) { Fluxion::PackageManager::Apt.sync_install_argv(["git"]) }
+  end
+
+  it "never refreshes pacman's databases without upgrading" do
+    Fluxion::PackageManager::Pacman.supported_actions.each do |name|
+      argv, _ = Fluxion::PackageManager::Pacman.action_argv(Fluxion::PackageAction.new(name))
+      argv.should contain("-Syu")
+    end
   end
 
   it "does not wrap AUR helpers in sudo, since they escalate themselves" do

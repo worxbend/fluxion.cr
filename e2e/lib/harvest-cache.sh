@@ -21,6 +21,11 @@ copied=0
 for file in "$src"/*.pkg.tar.*.sig "$src"/*.pkg.tar.*; do
   name="$(basename "$file")"
   [[ "$name" == *.part ]] && continue
+  # Packages a scenario built for itself (e2e/support/pacman-local-repo.sh).
+  # Every container builds its own under the same file name, with different
+  # bytes and a different signing key, so one in the shared cache would be
+  # handed to the next container as a corrupt or wrongly signed download.
+  [[ "$name" == fluxion-e2e-* ]] && continue
   [[ -e "$dst/$name" ]] && continue
   tmp="$dst/.incoming.$(cat /proc/sys/kernel/random/uuid)"
   cp "$file" "$tmp"

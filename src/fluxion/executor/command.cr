@@ -27,6 +27,11 @@ module Fluxion::Executor
       @success_codes.includes?(exit_code)
     end
 
+    # The same command with `overrides` laid over its environment.
+    def with_env(overrides : Hash(String, String)) : Command
+      Command.new(@argv, @env.merge(overrides), @working_dir, @timeout, @success_codes, @sensitive)
+    end
+
     # Safe for display: control sequences stripped, secrets masked.
     def preview : Array(String)
       Redaction.redact_command(@argv, @sensitive)

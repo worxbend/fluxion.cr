@@ -500,10 +500,10 @@ module Fluxion::Config
     # Each section maps onto the package manager whose entries it configures
     # and the step kind its entries are built as. `rpm` is an alias for `dnf`.
     # `Schema::SOURCES` is derived from this table, so any other section name
-    # — `pacman` included, which has no prelude: use a `pacman-repository`
-    # step — is rejected as an unknown field rather than silently ignored.
+    # is rejected as an unknown field rather than silently ignored.
     SOURCE_SECTIONS = {
       "apt"     => SourceSection.new(PackageManager::Apt, "apt-repository"),
+      "pacman"  => SourceSection.new(PackageManager::Pacman, "pacman-repository"),
       "dnf"     => SourceSection.new(PackageManager::Dnf, "rpm-repository"),
       "rpm"     => SourceSection.new(PackageManager::Dnf, "rpm-repository"),
       "zypper"  => SourceSection.new(PackageManager::Zypper, "zypper-repository"),

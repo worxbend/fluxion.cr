@@ -9,6 +9,11 @@ private def package_item(key : String, manager : Fluxion::PackageManager) : Flux
   Fluxion::StepItem.new("tools", key, Fluxion::ItemType::Package, package_manager: manager)
 end
 
+private def system_update_item(manager : Fluxion::PackageManager) : Fluxion::StepItem
+  step = Fluxion::SystemUpdateStep.new("update", manager)
+  Fluxion::StepItem.new("update", manager.config_name, Fluxion::ItemType::SystemUpdate, package_manager: manager, step: step)
+end
+
 private def git_config_item(key : String, value : String) : Fluxion::StepItem
   step = Fluxion::GitConfigStep.new("identity", {key => value})
   Fluxion::StepItem.new("identity", step.item_key(key), Fluxion::ItemType::GitConfig, step: step)
@@ -166,6 +171,67 @@ describe Fluxion::Executor::PackageProbe do
 
       status.as(Fluxion::InstallationStatus::InstalledByProbe).detected_version
         .should eq("5.2.26-1.fc41.x86_64")
+    end
+  end
+
+  describe "pacman" do
+    pacman = Fluxion::PackageManager::Pacman
+
+    it "reports an installed package with its version" do
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q git", 0, "git 2.52.0-1\n")
+
+      status = Fluxion::Executor::PackageProbe.new.probe(package_item("git", pacman), runner)
+        .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+      status.detected_version.should eq("2.52.0-1")
+    end
+
+    it "finds a repository-qualified package under its own name" do
+      # `pacman -Q extra/git` exits 1 whatever is installed.
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+        .default(Fluxion::ProcessResult.new(1))
+        .on("pacman -Q git", 0, "git 2.52.0-1\n")
+
+      Fluxion::Executor::PackageProbe.new.probe(package_item("extra/git", pacman), runner)
+        .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    end
+
+    it "reports a group as installed when every member is" do
+      # `pacman -Q xorg-fonts` exits 1 for a group: the local database knows
+      # the members and nothing of the group.
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+        .on("pacman -Q xorg-fonts", 1, "error: package 'xorg-fonts' was not found\n")
+        .on("pacman -Sgq xorg-fonts", 0, "xorg-font-util\nxorg-fonts-encodings\n")
+        .on("pacman -T xorg-font-util xorg-fonts-encodings", 0)
+
+      Fluxion::Executor::PackageProbe.new.probe(package_item("xorg-fonts", pacman), runner)
+        .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    end
+
+    it "reports a group with a member missing as absent" do
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+        .on("pacman -Q xorg-fonts", 1)
+        .on("pacman -Sgq xorg-fonts", 0, "xorg-font-util\nxorg-fonts-encodings\n")
+        .on("pacman -T", 127, "xorg-fonts-encodings\n")
+
+      Fluxion::Executor::PackageProbe.new.probe(package_item("xorg-fonts", pacman), runner)
+        .should be_a(Fluxion::InstallationStatus::NotInstalled)
+    end
+
+    it "reports a name that is neither a package nor a group as absent" do
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+        .on("pacman -Q nosuch", 1)
+        .on("pacman -Sgq nosuch", 1, "error: package group 'nosuch' was not found\n")
+
+      Fluxion::Executor::PackageProbe.new.probe(package_item("nosuch", pacman), runner)
+        .should be_a(Fluxion::InstallationStatus::NotInstalled)
+      runner.ran?("pacman -T").should be_false
+    end
+
+    it "reports Unknown when pacman itself failed" do
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q git", 2)
+
+      Fluxion::Executor::PackageProbe.new.probe(package_item("git", pacman), runner)
+        .should be_a(Fluxion::InstallationStatus::Unknown)
     end
   end
 
@@ -924,5 +990,48 @@ describe Fluxion::Executor::AssertProbe do
     Fluxion::Executor::ProbeRegistry.default.probe(item, runner)
       .should be_a(Fluxion::InstallationStatus::Unknown)
     runner.commands.should be_empty
+  end
+end
+
+describe Fluxion::Executor::PendingUpgradesProbe do
+  probe = Fluxion::Executor::PendingUpgradesProbe.new
+
+  it "answers for pacman's system-update and for nobody else's" do
+    probe.supports?(system_update_item(Fluxion::PackageManager::Pacman)).should be_true
+    probe.supports?(system_update_item(Fluxion::PackageManager::Paru)).should be_true
+    probe.supports?(system_update_item(Fluxion::PackageManager::Apt)).should be_false
+    probe.supports?(package_item("git", Fluxion::PackageManager::Pacman)).should be_false
+  end
+
+  it "reports a system with nothing to upgrade as up to date" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qu", 1)
+
+    probe.probe(system_update_item(Fluxion::PackageManager::Pacman), runner)
+      .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+  end
+
+  it "reports pending upgrades as not done" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+      .on("pacman -Qu", 0, "linux 6.18.1-1 -> 6.18.2-1\n")
+
+    probe.probe(system_update_item(Fluxion::PackageManager::Pacman), runner)
+      .should be_a(Fluxion::InstallationStatus::NotInstalled)
+  end
+
+  it "does not count a package the user holds back" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+      .on("pacman -Qu", 0, "linux 6.18.1-1 -> 6.18.2-1 [ignored]\n")
+
+    probe.probe(system_update_item(Fluxion::PackageManager::Pacman), runner)
+      .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+  end
+
+  it "is asked by the reports and never by apply" do
+    # apply asking it would stop the step from ever refreshing the databases
+    # the answer is read from.
+    item = system_update_item(Fluxion::PackageManager::Pacman)
+
+    Fluxion::Executor::ProbeRegistry.for_reports.probes.any?(&.supports?(item)).should be_true
+    Fluxion::Executor::ProbeRegistry.default.probes.any?(&.supports?(item)).should be_false
   end
 end

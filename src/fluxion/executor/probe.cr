@@ -78,8 +78,12 @@ module Fluxion::Executor
     # before running an item, and an assert asked there would run twice on the
     # run it fails — once as the probe, once as the step — for nothing, since
     # the step is the same check.
+    #
+    # The pending-upgrades probe stays out of `default` for its own reason,
+    # given where it is defined: `apply` asking it would stop `system-update`
+    # from ever refreshing anything.
     def self.for_reports : self
-      default << AssertProbe.new
+      default << AssertProbe.new << PendingUpgradesProbe.new
     end
 
     def <<(probe : Probe) : self
@@ -153,9 +157,31 @@ module Fluxion::Executor
         installed ? InstallationStatus::InstalledByProbe.new(item.key) : InstallationStatus::NotInstalled.new(item.key)
       in .cargo?
         CargoInstallList.status(item.key, result)
-      in .dnf?, .zypper?, .pacman?, .paru?, .yay?
+      in .dnf?, .zypper?
         interpret_query(item.key, result, manager)
+      in .pacman?, .paru?, .yay?
+        status = interpret_query(item.key, result, manager)
+        status.is_a?(InstallationStatus::NotInstalled) ? probe_pacman_group(item.key, runner) : status
       end
+    end
+
+    # A name `pacman -Q` does not know may be a package group, which pacman
+    # installs by name and then forgets: the local database records the
+    # members, never the group. Asked of `pacman -Q` alone, `xorg` or `gnome`
+    # read as missing on every run and were installed again on every run.
+    #
+    # The members come from the sync databases — the same list `pacman -S`
+    # would install — and the group counts as installed when all of them are.
+    # `pacman -T` rather than `-Q` for that, because it accepts a member that
+    # another installed package provides or has replaced.
+    private def probe_pacman_group(key : String, runner : ShellRunner) : InstallationStatus
+      name = PackageManager.pacman_local_name(key)
+      listing = runner.run(Command.new(PackageManager.pacman_group_argv(name), timeout: PROBE_TIMEOUT))
+      members = listing.stdout.lines.map(&.strip).reject(&.empty?)
+      return InstallationStatus::NotInstalled.new(key) if !listing.success? || members.empty?
+
+      satisfied = runner.run(Command.new(PackageManager.pacman_satisfied_argv(members), timeout: PROBE_TIMEOUT))
+      satisfied.success? ? InstallationStatus::InstalledByProbe.new(key) : InstallationStatus::NotInstalled.new(key)
     end
 
     # One "status|version" line per installed architecture of the package, in

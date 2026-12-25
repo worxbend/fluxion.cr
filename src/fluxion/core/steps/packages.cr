@@ -34,15 +34,28 @@ module Fluxion
   # the kind: if `git` works and `some-wrong-name` does not, the user gets git
   # and one clear error, not a transaction that rolled back everything.
   class PackagesStep < Step
+    DEFAULT_TIMEOUT = 10.minutes
+
+    # One pacman package can be several gigabytes (a TeX distribution, a CUDA
+    # toolkit, a game), and ten minutes is not enough to download that on an
+    # ordinary connection. Killing pacman in the middle of a transaction is
+    # also the expensive kind of failure, so its allowance errs long.
+    PACMAN_TIMEOUT = 2.hours
+
     getter package_manager : PackageManager
     getter packages : Array(String)
     getter actions : Array(PackageAction)
+
+    # How long one install command may run, when the profile says. Nil leaves
+    # it to the executor, whose default depends on the manager.
+    getter timeout : Time::Span?
 
     def initialize(
       name : String,
       @package_manager : PackageManager,
       @packages : Array(String),
       @actions : Array(PackageAction) = [] of PackageAction,
+      @timeout : Time::Span? = nil,
       description : String? = nil,
       continue_on_error : Bool = true,
       probe_command : String? = nil,
@@ -52,6 +65,27 @@ module Fluxion
 
     def kind : String
       "packages"
+    end
+
+    # How long a command that installs one package may run.
+    def install_timeout : Time::Span
+      @timeout || (@package_manager.pacman? ? PACMAN_TIMEOUT : DEFAULT_TIMEOUT)
+    end
+
+    # How long a command that installs `count` packages together may run.
+    #
+    # The batch does the work the per-package commands would have done, so
+    # without a declared timeout it gets their allowances added up — but
+    # never less than a single package would have had. A declared timeout is
+    # the profile's word on how long a transaction may take, and is used as is.
+    def batch_timeout(count : Int32) : Time::Span
+      @timeout || {install_timeout, DEFAULT_TIMEOUT * count}.max
+    end
+
+    # How long a pre-install action may run. The pacman actions are all a
+    # full system upgrade, which gets what `system-update` gets.
+    def action_timeout : Time::Span
+      @timeout || (@package_manager.pacman? || @package_manager.aur? ? SystemUpdateStep::DEFAULT_TIMEOUT : DEFAULT_TIMEOUT)
     end
 
     def item_type : ItemType

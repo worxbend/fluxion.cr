@@ -483,7 +483,7 @@ module Fluxion::Executor
             "explicit confirmation required; re-run with --yes", 2))
         end
 
-        if batch && (installed = run_batch(step, item, *batch))
+        if batch && (installed = run_batch(step, item, executor, *batch))
           return completed(step.name, item.key, installed)
         end
 

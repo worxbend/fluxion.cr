@@ -1,0 +1,23 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-sources
+spec:
+  target:
+    os:
+      distribution: arch
+  sources:
+    pacman:
+      - name: fluxion-e2e
+        spec:
+          server: file:///srv/fluxion-e2e-repo
+          # An unsigned repository on this machine's own disk.
+          sigLevel: Optional TrustAll
+  phases:
+    - name: packages
+      steps:
+        - name: from-the-repository
+          kind: pacman-packages
+          spec:
+            packages:
+              - fluxion-e2e-hello

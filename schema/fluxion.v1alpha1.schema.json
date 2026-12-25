@@ -184,6 +184,29 @@
                     ]
                   }
                 },
+                "pacman": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/scalar"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "$ref": "#/definitions/scalar"
+                          },
+                          "kind": {
+                            "$ref": "#/definitions/scalar"
+                          },
+                          "spec": {}
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
                 "dnf": {
                   "type": "array",
                   "items": {
@@ -475,6 +498,29 @@
               "type": "object",
               "properties": {
                 "apt": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/scalar"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "$ref": "#/definitions/scalar"
+                          },
+                          "kind": {
+                            "$ref": "#/definitions/scalar"
+                          },
+                          "spec": {}
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "pacman": {
                   "type": "array",
                   "items": {
                     "anyOf": [
@@ -2766,6 +2812,9 @@
               }
             ]
           }
+        },
+        "timeout": {
+          "$ref": "#/definitions/scalar"
         }
       },
       "additionalProperties": false
@@ -2846,6 +2895,9 @@
               }
             ]
           }
+        },
+        "timeout": {
+          "$ref": "#/definitions/scalar"
         }
       },
       "additionalProperties": false
@@ -2926,6 +2978,9 @@
               }
             ]
           }
+        },
+        "timeout": {
+          "$ref": "#/definitions/scalar"
         },
         "state": {
           "$ref": "#/definitions/scalar"
@@ -3009,6 +3064,9 @@
               }
             ]
           }
+        },
+        "timeout": {
+          "$ref": "#/definitions/scalar"
         }
       },
       "additionalProperties": false
@@ -3089,6 +3147,9 @@
               }
             ]
           }
+        },
+        "timeout": {
+          "$ref": "#/definitions/scalar"
         }
       },
       "additionalProperties": false
@@ -3169,6 +3230,9 @@
               }
             ]
           }
+        },
+        "timeout": {
+          "$ref": "#/definitions/scalar"
         },
         "state": {
           "$ref": "#/definitions/scalar"
@@ -5071,6 +5135,21 @@
         },
         "sigLevel": {
           "$ref": "#/definitions/scalar"
+        },
+        "signingKey": {
+          "type": "object",
+          "properties": {
+            "fingerprint": {
+              "$ref": "#/definitions/scalar"
+            },
+            "url": {
+              "$ref": "#/definitions/scalar"
+            },
+            "keyserver": {
+              "$ref": "#/definitions/scalar"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

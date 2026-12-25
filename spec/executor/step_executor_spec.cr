@@ -62,6 +62,53 @@ describe "packages" do
     run_item(step, runner, "action[0]").should be_a(Fluxion::StepResult::Success)
   end
 
+  it "gives a pacman transaction hours, and a declared timeout the last word" do
+    # One package can be gigabytes; ten minutes killed pacman mid-download.
+    pacman = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, %w[texlive git],
+      actions: [Fluxion::PackageAction.new("syu")])
+    executor = executor_for(pacman)
+    items = executor.items(erase(pacman))
+
+    executor.commands(erase(pacman), items[1]).first.timeout.should eq(2.hours)
+    executor.commands(erase(pacman), items[0]).first.timeout.should eq(2.hours)
+    executor.batch_command(erase(pacman), items[1..]).not_nil!.timeout.should eq(2.hours)
+
+    apt = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Apt, %w[a b c])
+    executor.batch_command(erase(apt), executor.items(erase(apt))).not_nil!.timeout.should eq(30.minutes)
+
+    declared = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, %w[a b], timeout: 6.hours)
+    executor.commands(erase(declared), executor.items(erase(declared)).first).first.timeout.should eq(6.hours)
+    executor.batch_command(erase(declared), executor.items(erase(declared))).not_nil!.timeout.should eq(6.hours)
+  end
+
+  it "refreshes, upgrades and installs together when pacman's databases are older than the mirror" do
+    stale = "error: failed retrieving file 'tree-2.2.1-1-x86_64.pkg.tar.zst' from mirror : The requested URL returned error: 404\n" \
+            "warning: failed to retrieve some files\n"
+    runner = Fluxion::Executor::FakeShellRunner.new.on("pacman -S --needed", 1, stale)
+    step = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, ["tree"])
+    lines = [] of String
+
+    executor = executor_for(step)
+    result = executor.execute(erase(step), executor.items(erase(step)).first, runner) { |line| lines << line }
+
+    result.should be_a(Fluxion::StepResult::Success)
+    runner.argv.should eq([
+      ["sudo", "pacman", "-S", "--needed", "--noconfirm", "tree"],
+      ["sudo", "pacman", "-Syu", "--noconfirm", "--needed", "tree"],
+    ])
+    lines.any?(&.includes?("older than the mirrors")).should be_true
+  end
+
+  it "does not answer any other pacman failure with a system upgrade" do
+    runner = Fluxion::Executor::FakeShellRunner.new.on("pacman", 1, "error: target not found: nosuch\n")
+    step = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, ["nosuch"])
+
+    result = run_item(step, runner).should be_a(Fluxion::StepResult::Failure)
+
+    result.error_message.should contain("target not found: nosuch")
+    runner.argv.size.should eq(1)
+  end
+
   it "does not escalate for an AUR helper" do
     step = Fluxion::PackagesStep.new("aur", Fluxion::PackageManager::Paru, ["yay-bin"])
     argv_for(step).first.first.should eq("paru")
@@ -382,5 +429,54 @@ describe "shell-reload" do
 
     result = run_item(step, runner)
     result.as(Fluxion::StepResult::Failure).error_message.should contain(".zshrc")
+  end
+end
+
+describe "system-update on pacman" do
+  it "brings the installed keyrings up to date before upgrading anything else" do
+    # On a system left alone for months the new packages are signed with keys
+    # the installed keyring lacks, and a plain -Syu stops at the signatures.
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .on("pacman -Qq", 1, "archlinux-keyring\ncachyos-keyring\nerror: package 'chaotic-keyring' was not found\n")
+    step = Fluxion::SystemUpdateStep.new("update", Fluxion::PackageManager::Pacman)
+
+    run_item(step, runner).should be_a(Fluxion::StepResult::Success)
+
+    runner.argv[1..].should eq([
+      ["sudo", "pacman", "-Sy", "--needed", "--noconfirm", "archlinux-keyring", "cachyos-keyring"],
+      ["sudo", "pacman", "-Su", "--noconfirm"],
+    ])
+  end
+
+  it "does not upgrade after a keyring refresh that failed" do
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .on("pacman -Qq", 0, "archlinux-keyring\n")
+      .on("pacman -Sy", 1, "error: failed to synchronize all databases\n")
+    step = Fluxion::SystemUpdateStep.new("update", Fluxion::PackageManager::Pacman)
+
+    run_item(step, runner).should be_a(Fluxion::StepResult::Failure)
+    runner.ran?("pacman -Su").should be_false
+  end
+
+  it "falls back to one -Syu on a host with no keyring package" do
+    runner = Fluxion::Executor::FakeShellRunner.new.on("pacman -Qq", 1, "error: package 'archlinux-keyring' was not found\n")
+    step = Fluxion::SystemUpdateStep.new("update", Fluxion::PackageManager::Pacman)
+
+    run_item(step, runner)
+
+    runner.argv.last.should eq(["sudo", "pacman", "-Syu", "--noconfirm"])
+  end
+
+  it "previews the same two commands without asking the host" do
+    step = Fluxion::SystemUpdateStep.new("update", Fluxion::PackageManager::Pacman)
+
+    argv_for(step).should eq([
+      ["sudo", "pacman", "-Sy", "--needed", "--noconfirm", "<installed keyring packages>"],
+      ["sudo", "pacman", "-Su", "--noconfirm"],
+    ])
+  end
+
+  it "runs on every apply, whatever state says" do
+    Fluxion::SystemUpdateStep.new("update", Fluxion::PackageManager::Pacman).repeats_every_apply?.should be_true
   end
 end

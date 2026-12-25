@@ -141,16 +141,172 @@ describe Fluxion::Config::StepParser do
       result.error_messages.any?(&.includes?("required for the Flatpak repository descriptor")).should be_true
     end
 
-    it "requires a signed and trusted SigLevel on an enabled pacman repository" do
+    it "refuses an enabled network repository whose packages need no trusted signature" do
+      ["Optional TrustAll", "Never", "Required TrustAll", "PackageOptional", "Required PackageNever"].each do |level|
+        result = parse_step(<<-STEP, distribution: "arch")
+          - name: chaotic-aur
+            kind: pacman-repository
+            spec:
+              server: https://cdn-mirror.chaotic.cx/chaotic-aur/x86_64
+              sigLevel: #{level}
+          STEP
+
+        result.error_messages.any?(&.includes?("must require signed packages from trusted keys")).should be_true
+      end
+    end
+
+    it "accepts the SigLevel Arch and CachyOS configure their own repositories with" do
+      # It used to demand signed databases, which almost no Arch-family
+      # repository publishes, and so rejected the one value that works.
+      ["Required DatabaseOptional", "Required DatabaseOptional TrustedOnly",
+       "PackageRequired PackageTrustedOnly", "DatabaseNever", "Required DatabaseTrustAll"].each do |level|
+        result = parse_step(<<-STEP, distribution: "arch")
+          - name: chaotic-aur
+            kind: pacman-repository
+            spec:
+              server: https://cdn-mirror.chaotic.cx/$repo/$arch
+              sigLevel: #{level}
+          STEP
+
+        result.errors.should be_empty
+      end
+    end
+
+    it "lets a repository inherit pacman.conf's SigLevel by declaring none" do
       result = parse_step(<<-STEP, distribution: "arch")
         - name: chaotic-aur
           kind: pacman-repository
           spec:
-            server: https://cdn-mirror.chaotic.cx/chaotic-aur/x86_64
+            include: /etc/pacman.d/chaotic-mirrorlist
+        STEP
+
+      result.errors.should be_empty
+      result.step("chaotic-aur").as(Fluxion::PacmanRepositoryStep).sig_level.should be_nil
+    end
+
+    it "still rejects a SigLevel token pacman does not have" do
+      result = parse_step(<<-STEP, distribution: "arch")
+        - name: chaotic-aur
+          kind: pacman-repository
+          spec:
+            server: https://cdn-mirror.chaotic.cx/$repo/$arch
+            sigLevel: Required Sometimes
+        STEP
+
+      result.error_messages.any?(&.includes?("unsupported SigLevel tokens: Sometimes")).should be_true
+    end
+
+    it "accepts a local repository, with whatever SigLevel its owner chose" do
+      result = parse_step(<<-STEP, distribution: "arch")
+        - name: custom
+          kind: pacman-repository
+          spec:
+            server: file:///srv/pacman/custom
             sigLevel: Optional TrustAll
         STEP
 
-      result.error_messages.any?(&.includes?("signed, trusted packages and databases")).should be_true
+      result.errors.should be_empty
+      result.step("custom").as(Fluxion::PacmanRepositoryStep).server.should eq("file:///srv/pacman/custom")
+    end
+
+    it "refuses a server that is neither https nor a local directory" do
+      ["http://mirror.example/$repo", "file://relative/path", "file:///srv/with space"].each do |server|
+        result = parse_step(<<-STEP, distribution: "arch")
+          - name: custom
+            kind: pacman-repository
+            spec:
+              server: "#{server}"
+          STEP
+
+        result.errors.should_not be_empty
+      end
+    end
+
+    it "refuses an enabled repository with nowhere to synchronise from" do
+      # A section without servers fails every sync of every repository.
+      result = parse_step(<<-STEP, distribution: "arch")
+        - name: chaotic-aur
+          kind: pacman-repository
+          spec:
+            sigLevel: Required
+        STEP
+
+      result.error_messages.any?(&.includes?("needs a server or an include")).should be_true
+    end
+
+    it "lets a disabled repository name nothing but itself" do
+      result = parse_step(<<-STEP, distribution: "arch")
+        - name: chaotic-aur
+          kind: pacman-repository
+          spec:
+            enabled: false
+        STEP
+
+      result.errors.should be_empty
+    end
+
+    it "refuses to treat pacman.conf's options section as a repository" do
+      result = parse_step(<<-STEP, distribution: "arch")
+        - name: options
+          kind: pacman-repository
+          spec:
+            server: https://mirror.example/$repo
+        STEP
+
+      result.error_messages.any?(&.includes?("must not be 'options'")).should be_true
+    end
+
+    it "refuses a pacman repository in a profile that targets another distribution" do
+      result = parse_step(<<-STEP, distribution: "fedora")
+        - name: chaotic-aur
+          kind: pacman-repository
+          spec:
+            server: https://cdn-mirror.chaotic.cx/$repo/$arch
+        STEP
+
+      result.errors.should_not be_empty
+    end
+
+    it "reads a signing key by fingerprint, from a keyserver or a file" do
+      result = parse_step(<<-STEP, distribution: "arch")
+        - name: chaotic-aur
+          kind: pacman-repository
+          spec:
+            server: https://cdn-mirror.chaotic.cx/$repo/$arch
+            signingKey:
+              fingerprint: 3056 5138 87B7 8AEB 4E3D  6B2F 3056 5138 87B7 8AEB
+              keyserver: keyserver.ubuntu.com
+        - name: custom
+          kind: pacman-repository
+          spec:
+            server: file:///srv/pacman/custom
+            signingKey:
+              fingerprint: 3056513887B78AEB4E3D6B2F3056513887B78AEB
+              url: file:///srv/pacman/custom.asc
+        STEP
+
+      result.errors.should be_empty
+      key = result.step("chaotic-aur").as(Fluxion::PacmanRepositoryStep).signing_key.not_nil!
+      key.fingerprint.value.should eq("3056513887B78AEB4E3D6B2F3056513887B78AEB")
+      key.keyserver.should eq("keyserver.ubuntu.com")
+      result.step("custom").as(Fluxion::PacmanRepositoryStep).signing_key.not_nil!.url.should eq("file:///srv/pacman/custom.asc")
+    end
+
+    it "refuses a signing key without a full fingerprint, or with an unusable source" do
+      ["{keyserver: keyserver.ubuntu.com}", "{fingerprint: 87B78AEB}",
+       "{fingerprint: 3056513887B78AEB4E3D6B2F3056513887B78AEB, url: 'http://example.com/key.asc'}",
+       "{fingerprint: 3056513887B78AEB4E3D6B2F3056513887B78AEB, keyserver: 'keys.example.com --exec x'}",
+       "{fingerprint: 3056513887B78AEB4E3D6B2F3056513887B78AEB, keyserver: a.example, url: 'file:///k.asc'}"].each do |key|
+        result = parse_step(<<-STEP, distribution: "arch")
+          - name: chaotic-aur
+            kind: pacman-repository
+            spec:
+              server: https://cdn-mirror.chaotic.cx/$repo/$arch
+              signingKey: #{key}
+          STEP
+
+        result.errors.should_not be_empty
+      end
     end
 
     it "accepts Required TrustedOnly" do
@@ -165,17 +321,16 @@ describe Fluxion::Config::StepParser do
       result.errors.should be_empty
     end
 
-    it "tracks package and database trust independently" do
-      # Databases are left at the default, so this must still be refused.
+    it "folds SigLevel the way pacman does, later tokens overriding earlier ones" do
       result = parse_step(<<-STEP, distribution: "arch")
         - name: chaotic-aur
           kind: pacman-repository
           spec:
             server: https://cdn-mirror.chaotic.cx/chaotic-aur/x86_64
-            sigLevel: PackageRequired PackageTrustedOnly
+            sigLevel: Optional TrustAll PackageRequired PackageTrustedOnly
         STEP
 
-      result.error_messages.any?(&.includes?("signed, trusted packages and databases")).should be_true
+      result.errors.should be_empty
     end
 
     it "requires a full fingerprint for every imported key" do
@@ -466,6 +621,52 @@ describe Fluxion::Config::StepParser do
         STEP
 
       result.error_messages.any?(&.includes?("cannot be both distUpgrade and refreshOnly")).should be_true
+    end
+
+    it "refuses refreshOnly with pacman, where it is how a partial upgrade starts" do
+      %w[pacman paru yay].each do |manager|
+        result = parse_step(<<-STEP, distribution: "arch")
+          - name: u
+            kind: system-update
+            spec:
+              packageManager: #{manager}
+              refreshOnly: true
+          STEP
+
+        message = result.error_messages.find!(&.includes?("refreshOnly is not available with #{manager}"))
+        message.should contain("partial upgrade")
+      end
+    end
+
+    it "still lets the managers with a safe refresh use refreshOnly" do
+      result = parse_step(<<-STEP)
+        - name: u
+          kind: system-update
+          spec:
+            packageManager: dnf
+            refreshOnly: true
+        STEP
+
+      result.errors.should be_empty
+    end
+
+    it "reads a timeout on a packages step and leaves it unset otherwise" do
+      result = parse_step(<<-STEP, distribution: "arch")
+        - name: big
+          kind: pacman-packages
+          spec:
+            timeout: 6h
+            packages: [texlive]
+        - name: small
+          kind: pacman-packages
+          spec:
+            packages: [tree]
+        STEP
+
+      result.errors.should be_empty
+      result.step("big").as(Fluxion::PackagesStep).timeout.should eq(6.hours)
+      result.step("small").as(Fluxion::PackagesStep).timeout.should be_nil
+      result.step("small").as(Fluxion::PackagesStep).install_timeout.should eq(2.hours)
     end
 
     it "parses an ISO-8601 timeout" do

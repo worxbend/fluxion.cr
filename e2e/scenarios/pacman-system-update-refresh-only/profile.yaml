@@ -1,0 +1,16 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-refresh-only
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: update
+      steps:
+        - name: refresh
+          kind: system-update
+          spec:
+            packageManager: pacman
+            refreshOnly: true

@@ -663,6 +663,21 @@ describe Fluxion::Executor::Orchestrator do
       summary.failed.should eq(1)
     end
 
+    it "retries the whole batch as refresh-upgrade-install when pacman's databases are stale" do
+      # One package at a time would repeat the same 404 once per package.
+      stale = "error: failed retrieving file 'git-2.52.0-1-x86_64.pkg.tar.zst' from mirror : error: 404\n"
+      runner = Fluxion::Executor::FakeShellRunner.new.on("pacman -S --needed", 1, stale)
+      step = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, %w[git curl])
+      summary, _, _ = run(profile([phase("base", [step] of Fluxion::Step)]), runner)
+
+      runner.argv.should eq([
+        ["sudo", "pacman", "-S", "--needed", "--noconfirm", "git", "curl"],
+        ["sudo", "pacman", "-Syu", "--noconfirm", "--needed", "git", "curl"],
+      ])
+      summary.succeeded.should eq(2)
+      summary.failed.should eq(0)
+    end
+
     it "does not fall back to installing one at a time after the user cancelled the batch" do
       cancellation = Fluxion::CancellationSignal.new
       runner = CancellingRunner.new("install -y git curl jq", cancellation)

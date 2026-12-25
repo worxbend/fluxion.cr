@@ -1,0 +1,20 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-conflict
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: packages
+      steps:
+        - name: cron-and-tools
+          kind: pacman-packages
+          spec:
+            packages:
+              - tree
+              # Provides `cron`, which the installed cronie conflicts with.
+              # pacman asks "Remove cronie? [y/N]" and --noconfirm answers no.
+              - fcron
+              - bc

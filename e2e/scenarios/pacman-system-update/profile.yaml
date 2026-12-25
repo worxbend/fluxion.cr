@@ -1,0 +1,23 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-system-update
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: update
+      steps:
+        - name: upgrade-everything
+          kind: system-update
+          spec:
+            packageManager: pacman
+    - name: packages
+      dependsOn: [update]
+      steps:
+        - name: cli-tools
+          kind: pacman-packages
+          spec:
+            packages:
+              - tree

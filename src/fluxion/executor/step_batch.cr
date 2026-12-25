@@ -37,11 +37,19 @@ module Fluxion::Executor
       # started a fresh `apt-get install` for the first package after the user
       # had asked to stop. The item fails as cancelled instead, and the step's
       # own cancellation check stops the rest.
-      private def run_batch(step : Step, item : StepItem, command : Command,
+      private def run_batch(step : Step, item : StepItem, executor : StepExecutor, command : Command,
                             members : Array(StepItem)) : StepResult?
         started = Time.instant
-        result = @runner.run(command) do |line|
-          @listener.on_event(ExecutionEvent.item_output(step.name, item.key, line))
+        result = run_batch_command(step, item, command)
+
+        # One more attempt at the whole batch when the executor knows a
+        # command that gets past this particular failure. One at a time would
+        # only repeat it once per item.
+        if !command.success?(result.exit_code) && !@cancellation.cancelled? &&
+           (recovery = executor.batch_recovery(step, members, result))
+          @listener.on_event(ExecutionEvent.item_output(step.name, item.key, recovery.reason))
+          command = recovery.command
+          result = run_batch_command(step, item, command)
         end
 
         unless command.success?(result.exit_code)
@@ -57,6 +65,12 @@ module Fluxion::Executor
         # Whatever went wrong, the per-item path is still there to try, and it
         # reports its own failure properly — unless the user asked to stop.
         @cancellation.cancelled? ? cancelled_batch(item) : nil
+      end
+
+      private def run_batch_command(step : Step, item : StepItem, command : Command) : ProcessResult
+        @runner.run(command) do |line|
+          @listener.on_event(ExecutionEvent.item_output(step.name, item.key, line))
+        end
       end
 
       private def cancelled_batch(item : StepItem) : StepResult

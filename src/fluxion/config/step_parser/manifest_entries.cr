@@ -38,6 +38,7 @@ module Fluxion::Config
       PackagesStep.new(
         name, manager, packages,
         actions: package_actions(context, spec["actions"], manager),
+        timeout: spec["timeout"].present? ? context.duration(spec["timeout"], PackagesStep::DEFAULT_TIMEOUT) : nil,
         description: description,
         continue_on_error: context.bool(spec["continueOnError"], true),
         probe_command: probe,

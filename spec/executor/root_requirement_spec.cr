@@ -73,7 +73,84 @@ private def requirement(&pending : Fluxion::StepItem -> Bool) : Fluxion::Executo
   Fluxion::Executor::RootRequirement.of(steps, Fluxion::Executor::ExecutorRegistry.default, &pending)
 end
 
+# Steps whose need for root is written in a file of their own, not in the
+# profile: a script, another tool's config.
+private def steps_reading(directory : String) : Array(Fluxion::Step)
+  File.write(File.join(directory, "bootstrap.sh"), "#!/bin/sh\nset -e\nsudo systemctl daemon-reload\n")
+  File.write(File.join(directory, "plain.sh"), "#!/bin/sh\necho pseudo sudoku\n")
+  File.write(File.join(directory, "binaries.yaml"), <<-CONFIG)
+    spec:
+      plan:
+        - name: nvim
+          spec:
+            symlinks:
+              - path: /usr/local/bin/nvim
+                sudo: true
+    CONFIG
+  File.write(File.join(directory, "user-binaries.yaml"), "spec:\n  plan:\n    - name: lazygit\n")
+  File.write(File.join(directory, "dotfiles.yaml"), "- shell:\n    - sudo systemctl enable --now docker\n")
+  File.write(File.join(directory, "links.yaml"), "- link:\n    ~/.zshrc: zshrc\n")
+
+  body = ProfileHelpers.manifest_phases(<<-YAML, distribution: "arch")
+    - name: files
+      steps:
+        - name: script-file-calls-sudo
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: bootstrap
+                script: #{directory}/bootstrap.sh
+        - name: script-file-does-not
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: plain
+                script: #{directory}/plain.sh
+        - name: binaries-with-sudo-symlinks
+          kind: binstaller-profile
+          spec:
+            config: #{directory}/binaries.yaml
+        - name: binaries-in-home
+          kind: binstaller-profile
+          spec:
+            config: #{directory}/user-binaries.yaml
+        - name: dotfiles-with-a-sudo-directive
+          kind: dotfiles-apply
+          spec:
+            configs: [#{directory}/links.yaml, #{directory}/dotfiles.yaml]
+        - name: dotfiles-only-links
+          kind: dotfiles-apply
+          spec:
+            config: #{directory}/links.yaml
+        - name: helper
+          kind: aur-helper
+          spec:
+            helper: paru
+    YAML
+  ProfileHelpers.parse(body, ProfileHelpers.arch_host).profile.steps
+end
+
 describe Fluxion::Executor::RootRequirement do
+  it "reads the scripts and delegated configs a step only names" do
+    # A `sudo` in a script file or a tool's config is in no argv of
+    # Fluxion's. Unseen, it asks for the password by itself mid-run.
+    directory = File.tempname("fluxion-root-requirement-files")
+    Dir.mkdir_p(directory)
+    begin
+      found = Fluxion::Executor::RootRequirement.of(steps_reading(directory), Fluxion::Executor::ExecutorRegistry.default)
+
+      found.steps.should eq([
+        "script-file-calls-sudo",
+        "binaries-with-sudo-symlinks",
+        "dotfiles-with-a-sudo-directive",
+        # Installed with pacman, in an argv decided only at run time.
+        "helper",
+      ])
+    ensure
+      FileUtils.rm_rf(directory)
+    end
+  end
+
   it "names the steps that need root, and only those" do
     pending! "a root user can write anywhere, so nothing is out of reach" if Fluxion::Host.root?
 
@@ -103,5 +180,24 @@ describe Fluxion::Executor::RootRequirement do
     found = requirement { |item| item.step_name != "packages" }
     found.steps.should_not contain("packages")
     found.steps.should contain("sudo-marker")
+  end
+
+  it "asks a pre-install action's packages, not the action, whether there is work" do
+    body = ProfileHelpers.manifest_phases(<<-YAML, distribution: "arch")
+      - name: base
+        steps:
+          - name: packages
+            kind: pacman-packages
+            spec:
+              actions: [sync-upgrade]
+              packages: [tree]
+      YAML
+    steps = ProfileHelpers.parse(body, ProfileHelpers.arch_host).profile.steps
+    registry = Fluxion::Executor::ExecutorRegistry.default
+
+    # The action is never "done"; with its one package in place it does not run.
+    installed = Fluxion::Executor::RootRequirement.of(steps, registry, &.item_type.package_action?)
+    installed.needed?.should be_false
+    Fluxion::Executor::RootRequirement.of(steps, registry) { |item| item.key == "tree" }.needed?.should be_true
   end
 end

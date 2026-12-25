@@ -1,0 +1,66 @@
+# One profile through every package's work, on the machine its owner sits at:
+# sudo wants a password, there is a terminal, and each kind escalates in its
+# own way — Fluxion's `sudo -n` (pacman, file-writes, commands), a helper
+# that calls sudo itself (paru), a delegated tool that does (binstaller), and
+# a script that does.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-whole-workstation
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: packages
+      steps:
+        - name: cli-tools
+          kind: pacman-packages
+          spec:
+            packages:
+              - tree
+        - name: helper
+          kind: aur-helper
+          spec:
+            helper: paru
+        - name: aur-tools
+          kind: aur-packages
+          spec:
+            packageManager: paru
+            packages:
+              - shellcheck-bin
+
+    - name: tools
+      dependsOn: [packages]
+      steps:
+        - name: binaries
+          kind: binstaller-profile
+          spec:
+            config: ./binstaller.yaml
+        # A script file with `sudo` inside it, and no probe: it runs once and
+        # is then on record.
+        - name: post-install
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: root-marker
+                script: scripts/root-marker.sh
+
+    - name: system
+      dependsOn: [tools]
+      steps:
+        - name: one-off-root-command
+          kind: commands
+          spec:
+            commands:
+              - name: opt-dir
+                argv: [sudo, install, -d, -m, "0755", /opt/e2e-workstation]
+        - name: system-file
+          kind: file-writes
+          spec:
+            files:
+              - name: etc-file
+                destination: /etc/e2e-workstation.conf
+                content: |
+                  managed=fluxion
+                mode: "0644"

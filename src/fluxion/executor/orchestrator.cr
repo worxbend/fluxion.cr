@@ -82,6 +82,35 @@ module Fluxion::Executor
       phases
     end
 
+    # Answers, before a run starts, whether that run would execute an item.
+    #
+    # The sudo preflight asks, so that a profile with nothing left to do as
+    # root is not asked for a password just to be told so. It has to reach the
+    # answer the run reaches (`Traversal#decide_skip`): the probe where one
+    # exists, and for an item nothing can probe the record of having applied
+    # it. Asking the probes alone called every recorded `sudo` command
+    # pending, and a converged profile holding one prompted on every apply
+    # and then did nothing.
+    #
+    # Where the run would have more to go on — a step-wide `probeCommand`
+    # answered once, a pre-install action that follows its packages — this
+    # says "would run": a prompt too many costs a password, one too few fails
+    # the step.
+    def pending(options : RunOptions) : StepItem -> Bool
+      return ->(_item : StepItem) { true } unless options.mode.probes?
+
+      recorder = Recorder.new(@state, options)
+      ->(item : StepItem) do
+        if recorder.outdated?(item)
+          true
+        elsif @probes.probeable?(item)
+          !@probes.probe(item, @runner).installed?
+        else
+          recorder.recorded(item).nil?
+        end
+      end
+    end
+
     # One run of one profile.
     #
     # Every method below used to be a private method on `Orchestrator` taking

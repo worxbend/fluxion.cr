@@ -1,0 +1,70 @@
+pkg_installed tree paru shellcheck-bin
+symlink_to /usr/local/bin/lazygit "$HOME/.apps/lazygit/bin/lazygit"
+file_owner /usr/local/bin/lazygit root:root
+dir_exists /opt/e2e-workstation-script
+dir_exists /opt/e2e-workstation
+file_content /etc/e2e-workstation.conf $'managed=fluxion\n'
+
+equals "the password was asked for exactly once" \
+  "$(grep -c '\[sudo\] password for' "$E2E_OUT/apply.out")" "1"
+output_lacks apply 'a password is required'
+output_lacks apply "$E2E_SUDO_PASSWORD"
+
+if [[ "$E2E_STAGE" == final ]]; then
+  # A converged machine is not asked for a password to be told so: nothing
+  # is left to do as root, the one-off command and the script included.
+  output_lacks reapply '\[sudo\] password for'
+  output_lacks reapply 'need(s)? root'
+  exit 0
+fi
+
+# --- steps whose need for root no argv of Fluxion's shows ---------------------
+#
+# Each alone in a profile, with the credential dropped first: if Fluxion does
+# not see that the step needs root it does not ask, and the step is left to
+# fail — or to stop at a prompt of its own in the middle of the run.
+
+typed() { # NAME PROFILE [PTY-RUN OPTIONS...] — an apply on a terminal, with no credential to start from
+  local name=$1 profile=$2
+  shift 2
+  sudo -k
+  set +e
+  /e2e/lib/pty-run --timeout 120 "$@" \
+    -- fluxion apply --no-tui -c "$E2E_SCENARIO_DIR/$profile" 2>&1 </dev/null | tr -d '\r' >"$E2E_OUT/$name.out"
+  echo "${PIPESTATUS[0]}" >"$E2E_OUT/$name.exit"
+  set -e
+  sed 's/^/  | /' "$E2E_OUT/$name.out"
+}
+answering=(--on '\[sudo\] password for [^:]*: ' "$E2E_SUDO_PASSWORD\n")
+
+as_root rm /usr/local/bin/lazygit
+typed only-binaries only-binaries.yaml "${answering[@]}"
+exit_is only-binaries 0
+output_contains only-binaries '1 step needs root \(binaries\)'
+equals "binstaller: the password was asked for exactly once" \
+  "$(grep -c '\[sudo\] password for' "$E2E_OUT/only-binaries.out")" "1"
+symlink_to /usr/local/bin/lazygit "$HOME/.apps/lazygit/bin/lazygit"
+
+typed only-script only-script.yaml "${answering[@]}"
+exit_is only-script 0
+output_contains only-script '1 step needs root \(post-install\)'
+equals "script: the password was asked for exactly once" \
+  "$(grep -c '\[sudo\] password for' "$E2E_OUT/only-script.out")" "1"
+dir_exists /opt/e2e-workstation-second
+
+# --- a prompt Fluxion could not have seen coming -------------------------------
+#
+# The `sudo` here is put together at run time, so nothing asked up front. It
+# asks by itself, from a process group that does not own the terminal, and the
+# kernel stops it there: the prompt is on the screen and nothing is reading.
+# That used to last until the item's timeout. Nobody types anything here; the
+# run has to notice, end the command and say what happened.
+
+SECONDS=0
+typed hidden-sudo hidden-sudo.yaml
+exit_is hidden-sudo 5
+output_contains hidden-sudo 'stopped to read from the terminal'
+output_contains hidden-sudo 'policy\.requireSudo: true'
+cmd_ok "it was ended in seconds, not at its ten-minute timeout (${SECONDS}s)" test "$SECONDS" -lt 30
+path_absent /opt/e2e-workstation-hidden
+cmd_fails "nothing of it is left running" pgrep -f e2e-workstation-hidden

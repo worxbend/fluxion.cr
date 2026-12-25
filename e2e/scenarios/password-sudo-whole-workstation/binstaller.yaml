@@ -1,0 +1,37 @@
+apiVersion: binstaller.io/v1alpha1
+kind: BinaryDistributionProfile
+metadata:
+  name: e2e-workstation-binaries
+spec:
+  policy:
+    mode: developer
+    appsDir: ${HOME}/.apps
+    allowSudoSymlinks: true
+
+  versions:
+    lazygit: "0.61.0"
+
+  plan:
+    - name: lazygit
+      kind: binary-tool
+      description: Terminal UI for git
+      spec:
+        versionRef: lazygit
+        installDir: ${appsDir}/lazygit
+        download:
+          url: https://github.com/jesseduffield/lazygit/releases/download/v${version}/lazygit_${version}_Linux_x86_64.tar.gz
+          filename: lazygit.tar.gz
+          archive:
+            type: tar.gz
+            extract:
+              files:
+                - from: lazygit
+                  to: bin/lazygit
+        executables:
+          - path: bin/lazygit
+            mode: "0755"
+        symlinks:
+          # Needs root, and binstaller runs `sudo ln` for it by itself.
+          - path: /usr/local/bin/lazygit
+            target: ${installDir}/bin/lazygit
+            sudo: true

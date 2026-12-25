@@ -233,7 +233,9 @@ changed, so match short fragments and allow for missing spaces
 runner's own apply stages; call it yourself from `assert.sh` for anything
 else: a wrong password, Ctrl-C at the prompt, the TUI
 (`sudo-password-refusals`, `sudo-password-session` and
-`stuck-commands-are-stopped` do all three).
+`stuck-commands-are-stopped` do all three; `ctrl-c-on-a-terminal` types
+Ctrl-C at a running command, and `password-sudo-whole-workstation` is a whole
+bootstrap on one password).
 
 Each `pty-run` is a new terminal, so sudo asks again in each one: "the
 password was asked for exactly once" is `grep -c '\[sudo\] password for'`

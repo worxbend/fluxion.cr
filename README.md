@@ -231,7 +231,9 @@ These are deliberate, and each has a reason:
   back to your account for the steps that must not be root-owned;
   `--allow-root` is for a root login that means root.
 - **It will not prompt mid-run.** Items marked `confirm` need `--yes` up front.
-  A run that waits for input is a run that hangs unattended.
+  A run that waits for input is a run that hangs unattended. A command of
+  yours that stops to ask the terminal for something anyway — a `sudo` nobody
+  declared — is ended and reported within seconds, not left waiting.
 - **It will not guess.** An unanswerable probe reports *unknown*, not
   *missing*: absence of evidence is not evidence of absence, and reinstalling
   on that basis would be wrong.

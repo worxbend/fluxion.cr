@@ -7,7 +7,8 @@ timeout or Ctrl-C does to a command that is running as root.
 
 Everything here is pinned by scenarios that run in real CachyOS containers
 with a user whose sudo wants a password: `sudo-password-refusals`,
-`sudo-password-session`, `stuck-commands-are-stopped` and `apply-as-root`
+`sudo-password-session`, `password-sudo-whole-workstation`,
+`stuck-commands-are-stopped`, `ctrl-c-on-a-terminal` and `apply-as-root`
 under `e2e/scenarios/`.
 
 ## One password, once, before anything changes
@@ -46,22 +47,52 @@ Read from what a step would actually run, not declared per kind:
   whose argv starts with `sudo`, a script with `sudo: true`;
 - `file-writes` to a destination you cannot write;
 - repository and key steps, which write under `/etc` and `/usr/share`;
-- `aur-packages`: paru and yay run as you and call `sudo pacman` themselves
-  when the build is done;
-- shell text of your own that calls `sudo` (`run: "sudo systemctl …"`, or an
-  inline script that does). It runs as written, and finds the session alive.
+- `aur-helper` and `aur-packages`: makepkg, paru and yay run as you and call
+  `sudo pacman` themselves when the build is done;
+- shell text of your own that calls `sudo`: `run: "sudo systemctl …"`, an
+  inline script, or a script *file* the profile names — the file is read. It
+  runs as written, and finds the session alive;
+- a delegated tool whose own config asks for root: a `binstaller-profile`
+  config with a `sudo: true` symlink, a dotbot config whose `shell:` commands
+  call `sudo`. The config is read for that, not interpreted.
 
-When the run is going to skip what a probe says is already there
-(`--skip-already-installed`, `--re-probe`), the same probes are asked first:
-a profile with nothing left to do as root does not ask for a password to find
-that out.
+Only work that is still to do counts. `apply` asks the same questions it will
+ask item by item — the probe where there is one, state where there is not —
+so a machine that already matches its profile is not asked for a password to
+find that out, and neither is a second `apply` whose one root command ran the
+first time. `--force` runs everything again, and asks again.
 
 `spec.policy.requireSudo` overrides the answer in both directions. `true`
-asks up front even when no step visibly needs root — for a script that
-reaches sudo in a way Fluxion cannot see. `false` never asks: each
-`sudo -n` then stands or falls by your sudoers rules alone, which is what you
-want when `NOPASSWD` covers exactly the commands the profile runs and
-nothing else.
+asks up front even when no step visibly needs root — for a command that
+reaches sudo in a way no reading of the profile finds: a script that
+downloads and runs another, a `sudo` assembled at run time. `false` never
+asks: each `sudo -n` then stands or falls by your sudoers rules alone, which
+is what you want when `NOPASSWD` covers exactly the commands the profile runs
+and nothing else.
+
+### A prompt nobody saw coming
+
+A command Fluxion runs is never handed the terminal: its input is closed, and
+it runs outside the terminal's foreground group. If one opens the terminal
+anyway to ask for something — a `sudo` that was not foreseen, with no
+credential cached; `ssh` or `gpg` wanting a passphrase — the kernel stops it
+there. The prompt would be on the screen with nothing reading what is typed
+at it.
+
+Fluxion notices within a couple of seconds, ends the command and everything
+it started, and fails the item with exit code 149 and the reason:
+
+```text
+    ▸ assembled-at-run-time ... ✘ failed (exit 149)
+        The command stopped to read from the terminal, which Fluxion does not
+        hand to the commands it runs — most often a password prompt (sudo,
+        ssh, gpg). …
+```
+
+Do not type a password at such a prompt: the terminal would echo it. Give the
+item `sudo: true`, or set `policy.requireSudo: true`, and the password is
+asked for once, before the run, where it belongs. Without a terminal there is
+nothing to stop at: sudo fails by itself with `a terminal is required`.
 
 ## The session lasts as long as the run
 
@@ -124,9 +155,15 @@ Ctrl-C comes in three strengths:
 | twice | The current item's command is stopped as above; the run then ends the same clean way. Exit 130. |
 | three times | Fluxion exits at once. |
 
-In the terminal UI `q` and Ctrl-C do the first two; there is no third. In
-plain mode on a terminal the first Ctrl-C also reaches the running command
-directly, as it does for any foreground program.
+In the terminal UI `q` and Ctrl-C do the first two; there is no third.
+
+In plain mode on a terminal, a Ctrl-C is the terminal's as well as Fluxion's.
+A command of your own leads a process group of its own and does not hear it:
+the first press lets it finish, as the table says. A command running through
+`sudo` stays in the terminal's foreground group, as it would under a shell,
+so the first press reaches it directly — `pacman` rolls back and releases its
+lock, the item fails with exit 130 — and the run ends the same clean way,
+with state and a resume point saved.
 
 ## Running Fluxion as root
 

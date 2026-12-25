@@ -1,0 +1,20 @@
+# The script alone, for the same reason: the `sudo` is inside a file, where
+# no argv shows it.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-whole-workstation-only-script
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: tools
+      steps:
+        - name: post-install
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: second-marker
+                script: scripts/root-marker.sh
+                args: [/opt/e2e-workstation-second]

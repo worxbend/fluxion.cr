@@ -244,9 +244,10 @@ module Fluxion::CLI
     end
 
     # A profile with nothing left to do as root should not ask for a password
-    # just to find that out. Where the run is going to skip what a probe calls
-    # installed, the same probes decide here — but only once it is known that
-    # sudo would actually ask, so a passwordless account pays nothing for it.
+    # just to find that out. Where the run is going to skip what the host or
+    # its own record calls done, the same evidence decides here — but only
+    # once it is known that sudo would actually ask, so a passwordless account
+    # pays nothing for it.
     private def root_requirement(profile : Profile, options : Executor::RunOptions,
                                  orchestrator : Executor::Orchestrator) : Executor::RootRequirement
       steps = profile.source_setups.map(&.step) +
@@ -254,9 +255,8 @@ module Fluxion::CLI
       declared = Executor::RootRequirement.of(steps, orchestrator.executors)
       return declared if !declared.needed? || !options.mode.probes? || deps.sudo.ready?
 
-      Executor::RootRequirement.of(steps, orchestrator.executors) do |item|
-        !orchestrator.probes.probe(item, deps.runner).installed?
-      end
+      pending = orchestrator.pending(options)
+      Executor::RootRequirement.of(steps, orchestrator.executors) { |item| pending.call(item) }
     end
 
     # On stderr: it has to be read by the person at the terminal even when

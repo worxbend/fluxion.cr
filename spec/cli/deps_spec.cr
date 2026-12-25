@@ -181,6 +181,34 @@ describe Fluxion::CLI::Deps do
       end
     end
 
+    it "does not ask again for a root command that is already on record" do
+      pending! "apply refuses to run as root" if Fluxion::Host.root?
+
+      runner = Fluxion::Executor::FakeShellRunner.new
+      sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: true)
+
+      with_state do |store|
+        with_profile(NEEDS_ROOT) do |path|
+          deps = Fluxion::CLI::Deps.new(runner: runner, store: store, sudo: sudo)
+          invoke(["apply", "--no-tui", "-c", path], deps).exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+
+          # Nothing probes `sudo install -d`; having run it is all there is to
+          # go on, and it is what the run itself goes on. Asking the probes
+          # alone prompted for a password on every apply, to then do nothing.
+          second = invoke(["apply", "--no-tui", "-c", path], deps)
+
+          second.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+          sudo.asked.count(:terminal).should eq(1)
+          second.stderr.should_not contain("needs root")
+          # `--force` runs it again, and so asks again.
+          later = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: true)
+          invoke(["apply", "--no-tui", "--force", "-c", path],
+            Fluxion::CLI::Deps.new(runner: runner, store: store, sudo: later))
+          later.asked.count(:terminal).should eq(1)
+        end
+      end
+    end
+
     it "never touches sudo when nothing selected needs root" do
       pending! "apply refuses to run as root" if Fluxion::Host.root?
 

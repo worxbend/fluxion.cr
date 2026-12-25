@@ -1,0 +1,17 @@
+# The binstaller step alone: nothing else in the run asks for root, so the
+# password is asked for on this step's account or not at all.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-whole-workstation-only-binaries
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: tools
+      steps:
+        - name: binaries
+          kind: binstaller-profile
+          spec:
+            config: ./binstaller.yaml

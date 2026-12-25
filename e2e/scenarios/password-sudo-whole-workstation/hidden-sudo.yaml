@@ -1,0 +1,19 @@
+# A `sudo` no reading of the profile finds: the word is assembled by the
+# shell. Fluxion asks for nothing up front, and the command asks by itself.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-whole-workstation-hidden-sudo
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: tools
+      steps:
+        - name: sneaky
+          kind: commands
+          spec:
+            commands:
+              - name: assembled-at-run-time
+                run: 'escalate=su; "${escalate}do" install -d /opt/e2e-workstation-hidden'

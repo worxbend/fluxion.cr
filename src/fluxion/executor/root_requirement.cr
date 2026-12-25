@@ -30,10 +30,20 @@ module Fluxion::Executor
       needing = steps.select do |step|
         executor = executors.for(step)
         next false unless executor
-        executor.items(step).any? { |item| needs_root?(step, item, executor) && pending.call(item) }
+        items = executor.items(step)
+        items.any? { |item| needs_root?(step, item, executor) && awaited?(item, items, pending) }
       end
 
       new(needing.map(&.name))
+    end
+
+    # A pre-install action — `pacman -Syu` ahead of a package list — has no
+    # state of its own to be done in: it runs exactly when one of its step's
+    # packages is going to be installed, so those are who is asked.
+    private def self.awaited?(item : StepItem, items : Array(StepItem), pending : StepItem -> Bool) : Bool
+      return pending.call(item) unless item.item_type.package_action?
+
+      items.any? { |other| !other.item_type.package_action? && pending.call(other) }
     end
 
     def self.of(steps : Array(Step), executors : ExecutorRegistry) : RootRequirement
@@ -43,7 +53,8 @@ module Fluxion::Executor
     def self.needs_root?(step : Step, item : StepItem, executor : StepExecutor) : Bool
       return true if escalates_itself?(step) || writes_system_configuration?(step)
       return outside_reach?(step, item) if step.is_a?(FileWriteStep)
-      return true if step.is_a?(ShellScriptStep) && inline_sudo?(step, item)
+      return true if step.is_a?(ShellScriptStep) && script_calls_sudo?(step, item)
+      return true if delegated_config_calls_sudo?(step, item)
 
       executor.commands(step, item).any? { |command| mentions_sudo?(command.argv) }
     rescue Error
@@ -55,8 +66,10 @@ module Fluxion::Executor
 
     # paru and yay refuse to run as root and call `sudo pacman` themselves
     # once the build is done, so no command of Fluxion's carries the marker.
+    # Installing the helper is pacman's work too, in an argv that is only
+    # decided once the host has been asked where the helper comes from.
     private def self.escalates_itself?(step : Step) : Bool
-      step.item_package_manager.try(&.aur?) || false
+      step.is_a?(AurHelperStep) || step.item_package_manager.try(&.aur?) || false
     end
 
     # Repository definitions and keyrings land under /etc and /usr/share
@@ -87,11 +100,47 @@ module Fluxion::Executor
     # alive it runs without stopping to ask.
     SUDO_WORD = /(?:^|[\s;&|(`])sudo(?:\s|$)/
 
-    # An inline script is written to a temporary file when it runs, so its
-    # text is in no argv.
-    private def self.inline_sudo?(step : ShellScriptStep, item : StepItem) : Bool
+    # Nobody writes a bootstrap script without a `sudo` in it somewhere, and
+    # the text of a script is in no argv: an inline one is written to a
+    # temporary file when it runs, and a file is only named. Missed here, the
+    # script's sudo asks for the password by itself in the middle of the run
+    # — from a background process group, which the terminal stops dead.
+    #
+    # A script fetched from a URL is not read: that is a download, and this
+    # is asked before anything may touch the network. `sudo: true` on the
+    # item or `policy.requireSudo: true` says it for those.
+    private def self.script_calls_sudo?(step : ShellScriptStep, item : StepItem) : Bool
       script = step.scripts.find { |candidate| candidate.name == item.key }
-      script.try(&.content).try { |text| SUDO_WORD.matches?(text) } || false
+      return false unless script
+
+      text = script.content || script.script.try { |path| readable_text(path) }
+      text.try { |body| SUDO_WORD.matches?(body) } || false
+    end
+
+    # A binstaller symlink marked `sudo: true`, as that tool's own profile
+    # spells it — or `sudo` as a word, which is a dotbot `shell:` directive.
+    DELEGATED_SUDO = /^\s*sudo:\s*true\b/m
+
+    # The delegated tools escalate by themselves: binstaller runs `sudo ln`
+    # for a symlink its config marks, dotbot runs whatever its `shell:`
+    # directives say. Their configs are plain files, so they are read the
+    # same way a script is. The item's key is the config it stands for.
+    private def self.delegated_config_calls_sudo?(step : Step, item : StepItem) : Bool
+      return false unless step.delegated_configs.includes?(item.key)
+
+      readable_text(item.key).try { |body| DELEGATED_SUDO.matches?(body) || SUDO_WORD.matches?(body) } || false
+    end
+
+    # Larger than any script or config a person wrote; a file beyond it is
+    # not read to find out.
+    MAX_SCANNED_BYTES = 1_i64 * 1024 * 1024
+
+    private def self.readable_text(path : String) : String?
+      info = File.info?(path)
+      return unless info && info.file? && info.size <= MAX_SCANNED_BYTES
+      File.read(path)
+    rescue File::Error
+      nil
     end
 
     private def self.mentions_sudo?(argv : Array(String)) : Bool

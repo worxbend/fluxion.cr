@@ -82,10 +82,16 @@ module Fluxion::Executor
     # Artifacts and signatures.
     MAX_ARTIFACT_BYTES = 1_i64 * 1024 * 1024 * 1024
 
-    # Checksum documents and repository keys — small by nature, so a large one
-    # means something is wrong.
-    MAX_TEXT_BYTES = 1_i64 * 1024 * 1024
-    MAX_KEY_BYTES  = 16_i64 * 1024 * 1024
+    # Repository keys — small by nature, so a large one means something is
+    # wrong.
+    MAX_KEY_BYTES = 16_i64 * 1024 * 1024
+
+    # Installer scripts fetched at a pinned digest. Most are a few kilobytes,
+    # but not all: a self-extracting installer is a shell header with its
+    # payload appended, and Miniforge's is 130 MB. The digest decides whether
+    # one may run, so the ceiling is only there to bound what a wrong URL can
+    # put on the disk before the digest is known.
+    MAX_SCRIPT_BYTES = 512_i64 * 1024 * 1024
 
     CONNECT_TIMEOUT = 30.seconds
 
@@ -172,8 +178,7 @@ module Fluxion::Executor
     # Deliberately absent: `download_text`, which fetched a checksums file.
     #
     # Its only caller was the supplemental checksum-document check on
-    # `binary-downloads`, and it went with that kind. `MAX_TEXT_BYTES` stays: it
-    # is the ceiling the toolchain and oh-my-zsh installers download under.
+    # `binary-downloads`, and it went with that kind.
 
     # Validates transport rules. Applied to the request URL and again to the
     # final URL after redirects.

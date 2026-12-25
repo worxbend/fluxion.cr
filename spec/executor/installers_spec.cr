@@ -124,6 +124,21 @@ describe Fluxion::Executor::ToolchainExecutor do
     runner.commands.should be_empty
   end
 
+  it "runs an installer that carries its payload with it" do
+    # Miniforge's installer is a shell header with a 130 MB archive behind it.
+    # Under the one-megabyte ceiling installers used to be fetched with, it
+    # failed as "exceeds the maximum size" before its digest was ever looked at.
+    body = "#!/bin/sh\nexit 0\n" + "x" * (2 * 1024 * 1024)
+    runner = Fluxion::Executor::FakeShellRunner.new
+    step = toolchain(Fluxion::ToolchainKind::Generic, body, install_args: ["-b"], shell: Fluxion::ShellKind::Bash)
+
+    result = run_toolchain(step, body, runner)
+
+    result.should be_a(Fluxion::StepResult::Success)
+    runner.argv.first.first.should eq("bash")
+    runner.argv.first.last.should eq("-b")
+  end
+
   it "re-runs when the installer is re-pinned" do
     one = Fluxion::State::Fingerprint.of(Fluxion::Phase.new("p",
       [toolchain(Fluxion::ToolchainKind::Rustup, "a")] of Fluxion::Step))

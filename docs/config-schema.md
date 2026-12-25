@@ -2201,6 +2201,22 @@ non-interactive flag in `installArgs`.
 A `GENERIC` step without `creates` or a `probeCommand` can never be seen to be
 installed, and runs on every apply.
 
+The installer may be up to 512 MiB. Most are a few kilobytes, but a
+self-extracting one carries its payload behind the shell header — Miniforge's
+is 130 MB — and it is fetched, checked against `sha256` and run like any other:
+
+```yaml
+- name: miniforge
+  kind: toolchain
+  spec:
+    kind: GENERIC
+    installScriptUrl: https://github.com/conda-forge/miniforge/releases/download/26.11.0-0/Miniforge3-26.11.0-0-Linux-x86_64.sh
+    sha256: 40056e9f80834988db372dd68fe3c62d1dde98ea1d83d47c68e3850e64d188d7
+    shell: bash
+    installArgs: [-b, -p, "${HOME}/.miniforge3"]   # -b: accept the licence, ask nothing
+    creates: ~/.miniforge3/bin/conda
+```
+
 What the toolchain installs is on `PATH` for the following steps of the same
 run. `--no-modify-path` (rustup) or `?rcupdate=false` (SDKMAN) keep the
 installer out of your shell startup files without changing that.

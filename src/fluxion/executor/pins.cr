@@ -120,16 +120,21 @@ module Fluxion::Executor
     def digest(url : String) : String
       path = File.tempname("fluxion-pin")
       begin
-        Downloader.new(Downloader::MAX_TEXT_BYTES, @transport).download(url, path)
+        Downloader.new(Downloader::MAX_SCRIPT_BYTES, @transport).download(url, path)
       ensure
         File.delete(path) rescue nil
       end
     end
 
     # The commit the remote's default branch is at.
+    #
+    # Asked from `/`: `ls-remote` with a URL needs no repository, but git
+    # looks for one around the working directory all the same and gives up on
+    # one it cannot read — a worktree whose main checkout is not mounted, as
+    # in a container — before it has asked the remote anything.
     def head(url : String) : String
       result = @runner.run(Command.new(
-        ["git", "-c", "protocol.file.allow=never", "ls-remote", "--", url, "HEAD"],
+        ["git", "-C", "/", "-c", "protocol.file.allow=never", "ls-remote", "--", url, "HEAD"],
         env: {"GIT_TERMINAL_PROMPT" => "0"}, timeout: GIT_TIMEOUT))
       commit = result.stdout.split(/\s+/).first?.try(&.downcase)
       return commit if result.success? && commit && commit.matches?(COMMIT)

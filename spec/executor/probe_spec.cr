@@ -408,6 +408,26 @@ describe Fluxion::Executor::GitConfigProbe do
       .to_s.should eq("drifted: is old@example.test, want me@example.test")
   end
 
+  # `--get` answers with the last value only, and the other one is still in
+  # effect for git.
+  it "reports a key with several values as drift, even when the last is the wanted one" do
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("git")
+      .on("git config --global --get-all", 0, "old@example.test\nme@example.test\n")
+
+    Fluxion::Executor::GitConfigProbe.new
+      .probe(git_config_item("user.email", "me@example.test"), runner)
+      .to_s.should eq("drifted: has 2 values (old@example.test, me@example.test), want me@example.test")
+  end
+
+  it "is satisfied by an empty value when an empty value is what was declared" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("git").on("git config", 0, "\n")
+
+    Fluxion::Executor::GitConfigProbe.new
+      .probe(git_config_item("core.pager", ""), runner)
+      .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+  end
+
   it "asks from / for the global scope" do
     runner = Fluxion::Executor::FakeShellRunner.new.available("git").on("git config", 1, "")
 

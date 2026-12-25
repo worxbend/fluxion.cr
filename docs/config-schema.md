@@ -1910,9 +1910,17 @@ but useless group hides that.
 Every key must be `section.key`; a bare key is rejected here because
 `git config` would reject it too, and a config diagnostic is easier to read than
 a runtime failure. Each key is set individually and probed with
-`git config --get`, so `status` and `diff` report drift per key, with both
+`git config --get-all`, so `status` and `diff` report drift per key, with both
 values: `drifted: is old@example.com, want you@example.com`. `system` scope
 writes `/etc/gitconfig` and uses sudo.
+
+A key has the one value the profile gives it. It is written with
+`git config --replace-all`, so a key that had collected several values — a
+hand edit, a tool that appends to `credential.helper` or `safe.directory` —
+ends up with the declared one, and until then reads as
+`drifted: has 2 values (…)`. There is no way to declare a key with several
+values; write those with a `commands` step. An empty value (`core.pager: ""`)
+is a value, and is satisfied once git has it.
 
 `global` and `system` are read and written from `/`, not from the directory
 Fluxion was started in: git looks for a repository even for those scopes, and

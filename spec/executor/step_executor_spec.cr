@@ -246,7 +246,9 @@ end
 describe "git-config" do
   it "sets one key at a time so drift is reportable per key" do
     step = Fluxion::GitConfigStep.new("identity", {"user.email" => "me@example.test"})
-    argv_for(step).should eq([["git", "config", "--global", "user.email", "me@example.test"]])
+    # --replace-all: a key that had collected several values is otherwise
+    # refused by git, on every apply.
+    argv_for(step).should eq([["git", "config", "--global", "--replace-all", "user.email", "me@example.test"]])
   end
 
   it "escalates for system scope" do

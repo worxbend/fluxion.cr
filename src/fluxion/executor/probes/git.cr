@@ -72,22 +72,30 @@ module Fluxion::Executor
 
       # From `/` for the scopes that are about no repository — see `GitScope`.
       working_dir = step.try { |config| GitScope.working_dir(config.scope) } || (scope == "local" ? nil : "/")
-      result = runner.run(Command.new(["git", "config", "--#{scope}", "--get", key],
+      # Every value, not `--get`'s last one: a key with two values whose last
+      # happens to be the wanted one is not converged, the other is still in
+      # effect for git.
+      result = runner.run(Command.new(["git", "config", "--#{scope}", "--get-all", key],
         working_dir: working_dir, timeout: PROBE_TIMEOUT))
       unless result.success?
-        # `git config --get` exits 1 for "that key is not set", which is a real
-        # answer. Any other code — 128 when `--local` is used outside a work
+        # `git config --get-all` exits 1 for "that key is not set", which is a
+        # real answer. Any other code — 128 when `--local` is used outside a work
         # tree — means the question was never answered, and reporting that as
         # absence would tell the user a key is missing that may well be set.
         return InstallationStatus::NotInstalled.new(item.key) if result.exit_code == 1
         return InstallationStatus::Unknown.new(item.key,
-          "git config --#{scope} --get exited #{result.exit_code}")
+          "git config --#{scope} --get-all exited #{result.exit_code}")
       end
 
-      current = result.stdout.strip
-      return InstallationStatus::NotInstalled.new(item.key) if current.empty?
-      return InstallationStatus::InstalledByProbe.new(item.key, current) if desired.nil? || current == desired
-      InstallationStatus::NotInstalled.new(item.key, "drifted: is #{current}, want #{desired}")
+      values = result.stdout.chomp.split('\n').map(&.strip)
+      current = values.last? || ""
+      if values.size > 1
+        return InstallationStatus::NotInstalled.new(item.key,
+          "drifted: has #{values.size} values (#{values.join(", ")}), want #{desired || "one"}")
+      end
+      # Set to nothing is set: git answered, with an empty line.
+      return InstallationStatus::InstalledByProbe.new(item.key, current.presence) if desired.nil? || current == desired
+      InstallationStatus::NotInstalled.new(item.key, "drifted: is #{current.presence || "empty"}, want #{desired}")
     end
   end
 end

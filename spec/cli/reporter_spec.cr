@@ -136,6 +136,21 @@ describe Fluxion::CLI::Reporter do
     render(events).should contain("pacman is locked by another process")
   end
 
+  it "always shows why pacman was run a second time, with different arguments" do
+    Fluxion::Executor::PackagesExecutor::STALE_SYNC_NOTICE.should match(Fluxion::CLI::Reporter::NOTICE)
+    Fluxion::Executor::PacmanLock::STALE_MESSAGE.should match(Fluxion::CLI::Reporter::NOTICE)
+
+    text = render([
+      Event.phase_started("base"), Event.step_started("tools"), Event.item_started("tools", "tree"),
+      Event.item_output("tools", "tree", "resolving dependencies..."),
+      Event.item_output("tools", "tree", Fluxion::Executor::PackagesExecutor::STALE_SYNC_NOTICE),
+      Event.item_completed("tools", "tree", Result::Success.new("tree")),
+    ])
+
+    text.should contain("refreshing, upgrading and installing in one transaction (pacman -Syu)")
+    text.should_not contain("resolving dependencies")
+  end
+
   it "says a phase has nothing in it instead of printing an empty one" do
     text = render([Event.phase_started("base"), Event.phase_completed("base")])
     text.should contain("[SKIP] base has no steps for this host")

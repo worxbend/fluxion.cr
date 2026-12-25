@@ -332,3 +332,19 @@ describe Fluxion::PacmanRepositoryStep do
     first.content_digest.should_not eq(disabled.content_digest)
   end
 end
+
+describe "what the pacman repository executor says while it works" do
+  it "is shown without --show-output: it replaces pacman.conf and upgrades the system" do
+    with_config("[options]\n") do |config|
+      said = [] of String
+      executor = Fluxion::Executor::PacmanRepositoryExecutor.new
+      step = repository(config)
+      executor.execute(step, executor.items(step).first, ConfigRunner.new) { |line| said << line }
+
+      shown = said.select(&.matches?(Fluxion::CLI::Reporter::NOTICE))
+      shown.size.should eq(2)
+      shown.first.should eq("writing #{config}; the previous version is kept as #{config}.fluxion-backup")
+      shown.last.should contain("pacman -Syu")
+    end
+  end
+end

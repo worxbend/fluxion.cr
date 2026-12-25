@@ -1,3 +1,6 @@
+# An item key is the destination as the profile writes it, tilde and all, so
+# the quoted tildes below are meant literally.
+# shellcheck disable=SC2088
 v300=1ff32085b2b30956fbab58b1520d84d95f18d48d
 v310=7bdb7ca33c9cc6440a600202b50142f401b6fe21
 repos=("$HOME/.tmux/plugins/tpm" "$HOME/e2e-repos/older" "$HOME/e2e-repos/interrupted" "$HOME/e2e-repos/empty-dir")

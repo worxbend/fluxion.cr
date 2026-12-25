@@ -316,6 +316,24 @@ describe Fluxion::CLI::StatusCommand do
       invoke(["diff", "--exit-code"], ONE_OFF, store).exit_code.should eq(Fluxion::CLI::ExitCode::Success)
     end
   end
+
+  it "does not count a record of something no longer declared as out of sync" do
+    pending! "apply refuses to run as root" if Fluxion::Host.root?
+
+    with_state do |store|
+      invoke(["apply", "--no-tui"], ONE_OFF, store)
+      store.update("one-off") do |document|
+        document.record(Fluxion::State::ItemRecord.new(
+          profile: "one-off", step: "dropped", item_key: "old-tool",
+          item_type: "package", completed_at: Time.utc))
+      end
+
+      result = invoke(["diff", "--exit-code", "--format", "json"], ONE_OFF, store)
+
+      result.json["summary"]["stateOnly"].as_i.should eq(1)
+      result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+    end
+  end
 end
 
 describe Fluxion::CLI::PlanCommand do
@@ -325,6 +343,14 @@ describe Fluxion::CLI::PlanCommand do
 
       result.stdout.should match(/relogin\s+stops the run once/)
       result.stdout.should contain("Plan: 2 to run · 0 up to date · 0 unknown")
+    end
+  end
+
+  it "gives the reason a guarded step would be skipped right now" do
+    with_state do |store|
+      result = invoke(["plan"], GUARDED, store)
+
+      result.stdout.should contain("skipped: when.jq is not on PATH")
     end
   end
 

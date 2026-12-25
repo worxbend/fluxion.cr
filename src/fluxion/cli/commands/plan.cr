@@ -32,6 +32,7 @@ module Fluxion::CLI
     @probe = true
     @profile_name : String?
     @statuses = {} of {String, String} => String
+    @unmet = {} of String => String
 
     def register(parser : OptionParser) : Nil
       format_option(parser, [Format::Text, Format::Table, Format::Tree, Format::Json]) { |value| @format = value }
@@ -42,7 +43,10 @@ module Fluxion::CLI
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
       profile = load_profile
-      @statuses = host_statuses(profile) if @probe
+      if @probe
+        @statuses = host_statuses(profile)
+        @unmet = unmet_guards(profile)
+      end
 
       case @format
       when .json?  then render_json(profile)
@@ -71,6 +75,25 @@ module Fluxion::CLI
       end
     end
 
+    # Why each guarded step would be skipped if the run reached it now, by
+    # step name. Asked the way the orchestrator asks: the phase's guard, then
+    # the step's own, commands on PATH included.
+    private def unmet_guards(profile : Profile) : Hash(String, String)
+      facts = deps.host_facts
+      runner = deps.runner
+      reason = ->(condition : Condition?) do
+        condition.try(&.unmet_reason(facts) { |command| runner.command_exists?(command) })
+      end
+
+      profile.phases.each_with_object({} of String => String) do |phase, unmet|
+        phase_reason = reason.call(phase.condition).try { |why| "phase #{phase.name} when.#{why}" }
+        phase.steps.each do |step|
+          why = phase_reason || reason.call(step.condition).try { |text| "when.#{text}" }
+          unmet[step.name] = why if why
+        end
+      end
+    end
+
     # An interrupt is not work to be done or skipped, and the report holds no
     # entry for it. Any other item the report left out is one whose `when`
     # does not hold on this host right now — `apply` asks again when it gets
@@ -78,7 +101,7 @@ module Fluxion::CLI
     private def status_of(step : Step, item : ItemRef) : String
       return WOULD_RUN unless @probe
       return CHECKPOINT if step.halts?
-      @statuses[{item.step_name, item.key}]? || NOT_NOW
+      @statuses[{item.step_name, item.key}]? || @unmet[step.name]?.try { |why| "skipped: #{why}" } || NOT_NOW
     end
 
     private def styled(status : String) : String

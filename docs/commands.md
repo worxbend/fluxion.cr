@@ -63,7 +63,7 @@ Scripts branch on these, so they are fixed:
 75 is only ever reported for a run in which nothing failed. A run that reaches
 a checkpoint after a failure exits 5: a wrapper that treats 75 as "log out and
 carry on" must not be told that over a broken step. `status --exit-code` and
-`diff --exit-code` exit 1 when the host differs from the profile.
+`diff --exit-code` exit 1 when the host does not match the profile.
 
 ---
 
@@ -298,7 +298,7 @@ reach for first and it should not be one character away from a real run.
 
 The execution plan, without touching the host. Each item is marked with what
 an `apply` would do with it on this machine — `would run`, `up to date`,
-`unknown` (its probe could not answer) or `skipped: when is not met` — and the
+`unknown` (its probe could not answer) or `skipped: when.<reason>` — and the
 text view ends with a tally:
 
 ```text
@@ -335,7 +335,7 @@ fluxion status --summary --format json
 --state-only      Only state entries the profile no longer declares
 --version-drift   Only items whose live version differs from state
 --failed          Missing, unknown, and version-drift together
---exit-code       Exit 1 when anything is missing, unknown, drifted or left over
+--exit-code       Exit 1 when anything is missing, unknown or drifted
 --format=FORMAT   text (default), json
 --profile=NAME    State name [default: the profile's metadata.name]
 ```
@@ -372,8 +372,10 @@ fluxion diff --format json
 fluxion diff --exit-code && echo "in sync"
 ```
 
-`--exit-code` exits 1 when there is anything to list and 0 when the host
-matches the profile.
+`--exit-code` exits 1 when anything the profile declares is missing, unknown
+or drifted, and 0 when the host matches the profile. State-only entries —
+records of items the profile no longer declares — are listed but do not
+count: they are nothing an `apply` would act on.
 
 ## `explain`
 

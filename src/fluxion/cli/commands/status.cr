@@ -237,14 +237,19 @@ module Fluxion::CLI
 
     # `--exit-code`, for the two commands that answer "is this host in sync".
     protected def exit_code_option(parser : OptionParser) : Nil
-      parser.on("--exit-code", "Exit 1 when anything differs from the profile") { @exit_code = true }
+      parser.on("--exit-code", "Exit 1 when the host does not match the profile") { @exit_code = true }
     end
 
     # What a script asking "is this machine in sync?" branches on. Opt-in, so
     # the many callers that only want the listing keep their exit 0.
+    #
+    # A state-only entry does not count. It is a record of something the
+    # profile no longer declares — worth listing, but nothing `apply` would
+    # act on, so counting it would leave a machine "out of sync" for good the
+    # day a package was dropped from the profile.
     protected def exit_code_for(report : StatusReport) : ExitCode
       return ExitCode::Success unless @exit_code
-      report.changes.empty? ? ExitCode::Success : ExitCode::GeneralFailure
+      report.changes.all?(&.classification.state_only?) ? ExitCode::Success : ExitCode::GeneralFailure
     end
 
     protected def build_report : StatusReport

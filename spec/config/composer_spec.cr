@@ -384,4 +384,47 @@ describe Fluxion::Config::Overlay do
       result.error_messages.should contain("error x.yaml: spec.vras: unknown field 'vras' (did you mean 'vars'?)")
     end
   end
+
+  describe "where a diagnostic points" do
+    it "names the line of a mistake in a single file, shorthand included" do
+      result = ProfileHelpers.parse(<<-YAML, ProfileHelpers.arch_host)
+        apiVersion: fluxion.dev/v1alpha1
+        kind: WorkstationProfile
+        metadata:
+          name: lines
+        spec:
+          polcy: {}
+          steps:
+            - name: tools
+              pacman-packages: [git]
+            - name: broken
+              kind: commands
+              spec:
+                commands:
+                  - {run: "true", sudoo: true}
+        YAML
+
+      placed = result.errors.to_h { |error| {error.path, {error.line, error.column}} }
+      placed["spec.polcy"].should eq({6, 3})
+      placed["spec.steps[1].spec.commands[0].sudoo"].should eq({14, 27})
+    end
+
+    it "points at the nearest thing that was written when the path itself was not" do
+      # `packages` is required and missing: the step's spec is where to look.
+      result = ProfileHelpers.parse(ProfileHelpers.manifest("- name: tools\n  kind: pacman-packages\n  spec:\n    timeout: 5m"))
+      missing = result.errors.find!(&.path.ends_with?("spec.packages"))
+      missing.position.should_not be_nil
+    end
+
+    it "counts lines in the file that holds the mistake when there are several" do
+      overlay = overlay("extra", "phases:\n  - name: packages\n    steps:\n      - name: cli\n        spec:\n          pakages: [fzf]")
+      result = ProfileHelpers.with_files({"base.yaml" => BASE, "extra.yaml" => overlay}) do |directory|
+        Fluxion::Config::Loader.load_composed([directory], ProfileHelpers.arch_host)
+      end
+
+      found = result.diagnostics.find!(&.message.includes?("unknown field 'pakages'"))
+      found.path.should end_with("extra.yaml: spec.phases[0].steps[0].spec.pakages")
+      {found.line, found.column}.should eq({11, 13})
+    end
+  end
 end

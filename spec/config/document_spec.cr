@@ -108,6 +108,30 @@ describe Fluxion::Config::Document do
     end
   end
 
+  describe "locations" do
+    it "records the line and column of every key and list element, by its path" do
+      located = Fluxion::Config::Document.parse_located(<<-YAML).first
+        spec:
+          phases:
+            - name: base
+              steps:
+                - pacman-packages: [git, zsh]
+        YAML
+
+      located.locations["spec"].should eq({1, 1})
+      located.locations["spec.phases[0]"].should eq({3, 7})
+      located.locations["spec.phases[0].steps"].should eq({4, 7})
+      located.locations["spec.phases[0].steps[0].['pacman-packages'][1]"].should eq({5, 34})
+    end
+
+    it "keeps the tables of several documents apart, with lines counted through the file" do
+      first, second = Fluxion::Config::Document.parse_located("a: 1\n---\nb:\n  - x\n")
+
+      first.locations.keys.should eq(["a"])
+      second.locations.should eq({"b" => {3, 1}, "b[0]" => {4, 5}})
+    end
+  end
+
   it "returns every document so the caller can say how many it found" do
     Fluxion::Config::Document.parse_all("a: 1\n---\nb: 2\n").size.should eq(2)
     Fluxion::Config::Document.parse_all("").should be_empty

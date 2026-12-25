@@ -28,15 +28,61 @@ module Fluxion::Config
   module Document
     extend self
 
+    # Line and column, counted from one, of everything written in a document,
+    # by the path a diagnostic names it with (`Node.child_path`).
+    alias Locations = Hash(String, {Int32, Int32})
+
+    # A document and where each part of it sits in its file.
+    record Located, document : YAML::Any, locations : Locations
+
     # Every document in `content`, in order. A profile file holds exactly one
     # today; the list is returned so a caller can say how many it found
     # instead of silently reading the first.
     def parse_all(content : String) : Array(YAML::Any)
-      LiteralParser.new(content, &.parse_all)
+      parse_located(content).map(&.document)
+    end
+
+    # The same, each with its locations, so that a diagnostic can name the
+    # line as well as the path — a path like `spec.phases[3].steps[11]` means
+    # counting list items in a long profile.
+    def parse_located(content : String) : Array(Located)
+      LiteralParser.new(content) do |parser|
+        documents = parser.parse_all
+        documents.map_with_index { |document, index| Located.new(document, parser.locations[index]) }
+      end
     end
 
     # :nodoc:
     class LiteralParser < YAML::Schema::Core::Parser
+      # One table per document, in the order the documents were read.
+      getter locations = [] of Locations
+
+      # The path of the node being parsed.
+      @path = ""
+
+      def new_document : YAML::Any
+        @locations << Locations.new
+        @path = ""
+        super
+      end
+
+      # The stock implementation, noting where each element starts.
+      protected def parse_sequence
+        sequence = anchor new_sequence
+        parent = @path
+        index = 0
+
+        parse_sequence(sequence) do
+          @path = "#{parent}[#{index}]"
+          @locations.last[@path] = @pull_parser.location
+          add_to_sequence(sequence, parse_node)
+          index += 1
+        end
+
+        @path = parent
+        sequence
+      end
+
       def new_scalar : YAML::Any
         text = @pull_parser.value
         plain = @pull_parser.scalar_style.plain? && @pull_parser.tag.nil?
@@ -51,12 +97,18 @@ module Fluxion::Config
         mapping = anchor new_mapping
         raw_mapping = mapping.as_h
         declared = Set(YAML::Any).new
+        parent = @path
 
         parse_mapping(mapping) do
           tag = @pull_parser.tag
           line, column = @pull_parser.location
           key = parse_key
+          key.as_s?.try do |name|
+            @path = Node.child_path(parent, name)
+            @locations.last[@path] = {line, column}
+          end
           value = parse_node
+          @path = parent
 
           if key.raw == "<<" && tag != "tag:yaml.org,2002:str" && merge(raw_mapping, value, declared)
             next

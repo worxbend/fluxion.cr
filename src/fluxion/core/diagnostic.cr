@@ -31,7 +31,26 @@ module Fluxion
     # plain validation errors, which are identified by their path and message.
     getter rule : String?
 
-    def initialize(@severity : Severity, @path : String, @message : String, @hint : String? = nil, @rule : String? = nil)
+    # Where the path was written in its file, counted from one. Nil when the
+    # diagnostic is not about a place in a file that was read.
+    getter line : Int32?
+    getter column : Int32?
+
+    def initialize(@severity : Severity, @path : String, @message : String, @hint : String? = nil,
+                   @rule : String? = nil, @line : Int32? = nil, @column : Int32? = nil)
+    end
+
+    # The same finding, placed in its file.
+    def at(position : {Int32, Int32}?) : self
+      return self unless position
+      Diagnostic.new(@severity, @path, @message, @hint, @rule, position[0], position[1])
+    end
+
+    # "line 14, column 9", for the views that print it. Kept out of `to_s`,
+    # which is the one-line form: the path already says which file.
+    def position : String?
+      line, column = @line, @column
+      "line #{line}, column #{column}" if line && column
     end
 
     def self.error(path : String, message : String, hint : String? = nil, rule : String? = nil) : self

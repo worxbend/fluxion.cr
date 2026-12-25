@@ -129,7 +129,8 @@ module Fluxion::Config
 
     private def explain_skipped(found : Diagnostic, member : Composition::Member) : Diagnostic
       note = "found in overlay '#{member.name}', which this host skips (#{member.skipped})"
-      Diagnostic.new(found.severity, found.path, found.message, [found.hint, note].compact.join("; "), found.rule)
+      Diagnostic.new(found.severity, found.path, found.message, [found.hint, note].compact.join("; "), found.rule,
+        found.line, found.column)
     end
 
     # The directory relative paths in the profile resolve against: the one

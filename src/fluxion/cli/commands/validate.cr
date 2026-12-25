@@ -67,6 +67,9 @@ module Fluxion::CLI
 
       String.build do |io|
         io << label << ' ' << Style.dim(diagnostic.path) << ": " << diagnostic.message
+        # On a line of its own: the path line is what scripts match, and the
+        # path already names the file when there is more than one.
+        diagnostic.position.try { |position| io << '\n' << "        " << Style.dim("at #{position}") }
         diagnostic.hint.try { |hint| io << '\n' << "        " << Style.dim(hint) }
       end
     end
@@ -86,6 +89,8 @@ module Fluxion::CLI
             "path"     => diagnostic.path,
             "message"  => diagnostic.message,
             "hint"     => diagnostic.hint,
+            "line"     => diagnostic.line,
+            "column"   => diagnostic.column,
           }
         end,
       }.to_json)

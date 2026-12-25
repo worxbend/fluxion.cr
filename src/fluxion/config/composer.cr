@@ -63,7 +63,7 @@ module Fluxion::Config
       start_over(found)
       profile = found.profile
       alone = found.overlays.empty?
-      base = Origins::Document.new(alone ? nil : profile.label, expand(profile, alone))
+      base = Origins::Document.new(alone ? nil : profile.label, expand(profile, alone), profile.locations)
       origins = Origins.new(base)
       @members << Composition::Member.new(profile.label, profile.kind || "", profile.name || "")
 
@@ -202,16 +202,16 @@ module Fluxion::Config
     private def expand(source : Source, alone : Bool) : Sugar::Expansion
       found = DiagnosticCollector.new
       expansion = Sugar.expand(source.document, found)
-      found.diagnostics.each do |diagnostic|
-        path = alone ? diagnostic.path : "#{source.label}: #{diagnostic.path}"
-        @diagnostics << Diagnostic.new(diagnostic.severity, path, diagnostic.message, diagnostic.hint)
-      end
+      # Reported against the document as written, so placed in it as is.
+      written = Origins::Document.new(alone ? nil : source.label, Sugar::Expansion.new(source.document, Set(String).new, false),
+        source.locations)
+      found.diagnostics.each { |diagnostic| @diagnostics << written.written(diagnostic) }
       expansion
     end
 
     private def apply(document : YAML::Any, source : Source, origins : Origins,
                       forced : String?, company : Company) : YAML::Any
-      overlay = Origins::Document.new(source.label, expand(source, false))
+      overlay = Origins::Document.new(source.label, expand(source, false), source.locations)
       name = source.name || "<unnamed>"
       reason = check(overlay)
       if forced == name || company.every?
@@ -249,9 +249,7 @@ module Fluxion::Config
       end
       reason = unmet_reason(context, root["spec"]["when"])
 
-      found.diagnostics.each do |diagnostic|
-        @diagnostics << Diagnostic.new(diagnostic.severity, overlay.written(diagnostic.path), diagnostic.message, diagnostic.hint)
-      end
+      found.diagnostics.each { |diagnostic| @diagnostics << overlay.written(diagnostic) }
       reason
     end
 

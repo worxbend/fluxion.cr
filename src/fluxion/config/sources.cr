@@ -4,7 +4,11 @@ module Fluxion::Config
   # `label` is how diagnostics name it: the path as it was given, with the
   # document's number when its file holds several. `dir` is the directory of
   # the real file, which relative paths inside the document resolve against.
-  record Source, label : String, dir : String, document : YAML::Any do
+  #
+  # `locations` says where in its file each part of the document was written;
+  # empty for a document that was built rather than read.
+  record Source, label : String, dir : String, document : YAML::Any,
+    locations : Document::Locations = Document::Locations.new do
     # Checked before anything is parsed rather than collected as a diagnostic,
     # because a document without a header is not a profile at all and every
     # field-level complaint that followed would be noise.
@@ -88,7 +92,7 @@ module Fluxion::Config
       refuse(label, "config exceeds maximum size of #{MAX_CONFIG_BYTES} bytes") if content.bytesize > MAX_CONFIG_BYTES
 
       documents = begin
-        Document.parse_all(content)
+        Document.parse_located(content)
       rescue error : YAML::ParseException
         refuse(label, "YAML parse error: #{error.message}")
       end
@@ -96,11 +100,11 @@ module Fluxion::Config
       # A `---` with nothing after it is not a document anyone meant. A file
       # with nothing in it at all is kept as one empty document, so that it
       # is refused as empty rather than passed over.
-      documents = documents.reject(&.raw.nil?)
+      documents = documents.reject(&.document.raw.nil?)
       return [Source.new(label, dir, YAML::Any.new(nil))] if documents.empty?
 
-      documents.map_with_index do |document, index|
-        Source.new(documents.size > 1 ? "#{label}##{index + 1}" : label, dir, document)
+      documents.map_with_index do |located, index|
+        Source.new(documents.size > 1 ? "#{label}##{index + 1}" : label, dir, located.document, located.locations)
       end
     end
 

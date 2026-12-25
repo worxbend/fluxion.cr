@@ -37,6 +37,7 @@ spec:
               - fzf
               - jq
               - tree
+              - flatpak
 
         - name: dev-tools
           kind: pacman-packages
@@ -64,6 +65,11 @@ spec:
       execution:
         continueOnError: true
       steps:
+        - name: aur-helper
+          kind: aur-helper
+          spec:
+            helper: paru
+
         - name: aur-extras
           kind: aur-packages
           execution:

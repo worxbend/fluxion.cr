@@ -18,13 +18,15 @@ spec:
     configDir: ${HOME}/.config/fluxion/examples
     binDir: ${HOME}/.local/bin
   sources:
+    # Set up just before the first step that uses flatpak — which is after the
+    # pacman step below has installed it.
     flatpak:
       - name: flathub
         kind: flatpak-remote
         spec:
           remote: flathub
           url: https://flathub.org/repo/flathub.flatpakrepo
-          system: true
+          scope: system
           checksum:
             algorithm: sha256
             value: 3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a
@@ -55,7 +57,17 @@ spec:
               - bat
               - zsh
               - podman
+              - flatpak
 
+        # paru from a pacman repository where one carries it (CachyOS does);
+        # built from the AUR with makepkg on plain Arch.
+        - name: aur-helper
+          kind: aur-helper
+          spec:
+            helper: paru
+
+        # Listing a package here is the decision to trust its PKGBUILD:
+        # nothing is shown for review during an unattended run.
         - name: aur-desktop-tools
           kind: aur-packages
           when:
@@ -63,7 +75,6 @@ spec:
               oneOf:
                 - arch
                 - endeavouros
-            commandExists: paru
           spec:
             packageManager: paru
             packages:
@@ -91,6 +102,7 @@ spec:
                 - endeavouros
           spec:
             remote: flathub
+            scope: system
             apps:
               - com.github.tchx84.Flatseal
               - org.mozilla.firefox

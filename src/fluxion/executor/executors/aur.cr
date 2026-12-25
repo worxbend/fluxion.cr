@@ -28,8 +28,8 @@ module Fluxion::Executor
   # Three cases, cheapest first:
   #
   # 1. The helper is on PATH: nothing to do.
-  # 2. A configured pacman repository carries it (CachyOS, EndeavourOS,
-  #    anything with chaotic-aur): `pacman -S`.
+  # 2. A configured pacman repository carries it — CachyOS's does, and a
+  #    third-party repository the user added may: `pacman -S`.
   # 3. Otherwise it is built from the AUR the way the Arch wiki describes,
   #    with makepkg — as the invoking user, never as root, which makepkg
   #    refuses anyway. Only the two pacman calls around the build are

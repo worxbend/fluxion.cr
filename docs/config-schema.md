@@ -577,9 +577,9 @@ minutes.
 Makes sure the helper is on `PATH`, by the cheapest means that works:
 
 1. It already is: nothing happens.
-2. A configured pacman repository has a package of that name (CachyOS and
-   EndeavourOS do; so does any system with chaotic-aur):
-   `pacman -S --needed --noconfirm HELPER`.
+2. A configured pacman repository has a package of that name — the `cachyos`
+   repository has both paru and yay, and a third-party repository you added
+   may: `pacman -S --needed --noconfirm HELPER`.
 3. Otherwise it is built from the AUR, as the Arch wiki describes:
    `pacman -S --needed base-devel git`, `git clone
    https://aur.archlinux.org/PACKAGE.git` into a scratch directory, the

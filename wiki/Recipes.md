@@ -191,7 +191,7 @@ spec:
             apps: [com.github.tchx84.Flatseal]
 ```
 
-`aur-helper` installs paru from a pacman repository where one has it — CachyOS
+`aur-helper` installs paru from a pacman repository where one has it — CachyOS's
 does — and builds `paru-bin` with makepkg on plain Arch. The `sources` entry is
 not applied up front: it runs right before the `apps` step, by which time the
 `base` step has installed flatpak.

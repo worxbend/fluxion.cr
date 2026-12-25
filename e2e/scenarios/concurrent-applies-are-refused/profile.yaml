@@ -1,0 +1,27 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-concurrent-applies
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: slow
+      steps:
+        - name: slow-work
+          kind: commands
+          spec:
+            commands:
+              - name: takes-a-while
+                run: "touch $HOME/slow-started; sleep 5; echo slow >> $HOME/slow.log"
+              - name: slow-second
+                run: "echo second >> $HOME/slow.log"
+    - name: quick
+      steps:
+        - name: quick-work
+          kind: commands
+          spec:
+            commands:
+              - name: quick-command
+                run: "echo quick >> $HOME/quick.log"

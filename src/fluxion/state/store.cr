@@ -213,7 +213,10 @@ module Fluxion::State
 
     getter root : String
 
-    def initialize(@root : String = Store.default_root)
+    # A store given a root of its own keeps its locks there too; the default
+    # one keeps them under `Paths.lock_root`.
+    def initialize(@root : String = Store.default_root, lock_root : String? = nil)
+      @lock_root = lock_root || (@root == Store.default_root ? Paths.lock_root : @root)
     end
 
     def self.default_root : String
@@ -376,6 +379,91 @@ module Fluxion::State
 
       AtomicFile.write(file, document.to_pretty_json,
         mode: FILE_MODE, description: "state file #{file}")
+    end
+
+    # Another process holds the profile's state: an apply is under way.
+    class Busy < ExecutionError
+    end
+
+    # Held for as long as a process may write a profile's state. Released by
+    # `release`, and by the kernel however the process ends.
+    class Lock
+      def initialize(@file : File? = nil)
+      end
+
+      def release : Nil
+        @file.try(&.close)
+        @file = nil
+      rescue IO::Error
+        # The descriptor is gone either way, and the lock with it.
+      end
+    end
+
+    def lock_path(profile : String) : String
+      File.join(@lock_root, "#{safe_profile(profile)}.lock")
+    end
+
+    # Takes the profile's state for this process, or raises `Busy`.
+    #
+    # Every write is the whole document, from the copy the writer read when
+    # it started. Two applies of one profile — a second terminal, the TUI
+    # beside a plain run — therefore each wrote the other's records away:
+    # the one-off commands the other had run were forgotten and ran again,
+    # and a checkpoint it had passed stopped the next run a second time.
+    # `state forget` during a run was undone the same way.
+    #
+    # An advisory lock on a file of its own: the state file is replaced by
+    # rename on every write, so a lock on it would be on an inode that is
+    # gone a moment later. The file stays when the lock is released, on
+    # purpose — removing it would let two processes each lock a different
+    # file of the same name.
+    #
+    # Never waits. The other run may be forty minutes from done, and both
+    # would then have changed the machine from the same starting point.
+    #
+    # A directory that cannot be written is not a reason to refuse: state
+    # cannot be saved there either, which the run says in its own words.
+    def lock(profile : String) : Lock
+      file = open_lock_file(lock_path(profile))
+      return Lock.new unless file
+
+      begin
+        file.flock_exclusive(blocking: false)
+      rescue IO::Error
+        holder = file.rewind.gets_to_end.strip
+        file.close
+        raise Busy.new(busy_message(profile, holder))
+      end
+
+      # For the message the next process prints. The lock is the flock, not
+      # this number: a pid left behind by a run that has ended locks nothing.
+      file.truncate
+      file.print(Process.pid)
+      file.flush
+      Lock.new(file)
+    end
+
+    private def open_lock_file(path : String) : File?
+      Dir.mkdir_p(@lock_root, DIRECTORY_MODE) unless Dir.exists?(@lock_root)
+      File.open(path, "a+", perm: File::Permissions.new(FILE_MODE))
+    rescue IO::Error
+      nil
+    end
+
+    def locked(profile : String, & : -> T) : T forall T
+      held = lock(profile)
+      begin
+        yield
+      ensure
+        held.release
+      end
+    end
+
+    private def busy_message(profile : String, holder : String) : String
+      who = holder.matches?(/\A\d+\z/) ? " (pid #{holder})" : ""
+      "Another fluxion is applying profile '#{profile}'#{who}. " \
+      "Two runs would each overwrite what the other records. " \
+      "Nothing was changed. Wait for it to finish, or stop it, and run again."
     end
 
     def update(profile : String, & : Document -> _) : Document

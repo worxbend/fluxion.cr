@@ -77,6 +77,17 @@ module Fluxion::CLI
 
       refuse_foreign_steps(profile) unless options.read_only? || @allow_foreign
 
+      # Before the selector and the password prompt: a second apply of the
+      # same profile should hear that it is the second one first.
+      state_lock = options.read_only? ? State::Store::Lock.new : deps.store.lock(options.profile_name)
+      begin
+        execute(profile, options, arguments)
+      ensure
+        state_lock.release
+      end
+    end
+
+    private def execute(profile : Profile, options : Executor::RunOptions, arguments : Array(String)) : ExitCode
       # The TUI needs a real terminal on both ends. In CI, a pipe, or a build
       # tool it is not available regardless of the flag, so a run never blocks
       # on a UI nobody can see. Decided before the handler is installed, because

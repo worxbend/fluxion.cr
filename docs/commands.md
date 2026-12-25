@@ -100,6 +100,9 @@ a checkpoint after a failure exits 5: a wrapper that treats 75 as "log out and
 carry on" must not be told that over a broken step. Such a run does not use
 the checkpoint up — the next clean run stops there with 75.
 
+5 is also what a second `apply` of a profile gets while the first is still
+running; see [`apply` converges](#apply-converges).
+
 ---
 
 ## `apply`
@@ -161,6 +164,15 @@ find out, and nothing else: package queries, each `probeCommand`, each
 A sensitive `env` value (one whose name looks like a secret, or marked so) is
 left out of what state records; changing only such a value does not run the
 item again. `fluxion state forget --item NAME` does.
+
+Only one `apply` of a profile runs at a time. A second one — another
+terminal, a timer, the terminal UI beside a plain run — is refused before it
+does anything, with exit 5 and the first one's pid: each run writes the whole
+state file from the copy it started with, so two of them would lose each
+other's records. `state forget` and `state reset` are refused the same way
+while an apply is running. The read-only commands are not: `status`, `diff`,
+`plan` and `dry-run` work beside a run. Different profiles do not exclude
+each other; they share the package manager, whose lock Fluxion waits for.
 
 ### State
 

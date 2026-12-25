@@ -161,7 +161,9 @@ module Fluxion::CLI
           "Refusing to delete state for '#{profile}' without --force")
       end
 
-      store.reset(profile)
+      # Not under a run that is writing it: the run's next write would put
+      # everything back.
+      store.locked(profile) { store.reset(profile) }
       puts "#{Style.green(Symbols.success)} State reset for profile: #{profile}"
       ExitCode::Success
     end
@@ -212,8 +214,13 @@ module Fluxion::CLI
         return ExitCode::Success
       end
 
-      document = store.load(profile)
-      phase ? forget_phase(document, phase) : forget_item(document, item.not_nil!)
+      # An apply holds the whole document in memory and writes all of it
+      # back after its next item, so anything forgotten under it would
+      # return. Refused while one is running rather than silently undone.
+      store.locked(profile) do
+        document = store.load(profile)
+        phase ? forget_phase(document, phase) : forget_item(document, item.not_nil!)
+      end
     end
 
     # The profile is positional here as in `show`, `path` and `reset`;

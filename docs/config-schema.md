@@ -717,7 +717,9 @@ Three things feed it:
    `~/.deno/bin`, and `candidates/*/current/bin` under `$SDKMAN_DIR`
    (`~/.sdkman`). So `rustup` followed by `cargo-packages`, or `uv` followed by
    `tool-packages` with `backend: uv-tool`, works in one run with nothing
-   declared. A directory already on your `PATH` keeps its place.
+   declared. A directory already on your `PATH` keeps its place. `~/.local/bin`
+   is the one that does not wait to exist: an installer told to install there
+   may check that it is on `PATH` before creating it (dotenvx does).
 2. **`exports:`** on a `toolchain`, `shell-scripts` or `commands` step, for
    anything nobody could guess:
 

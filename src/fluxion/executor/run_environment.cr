@@ -16,7 +16,8 @@ module Fluxion::Executor
   #
   # Three sources, applied by `refresh` before and after every command:
   #
-  # * well-known per-user directories, once they exist;
+  # * well-known per-user directories, once they exist — and `~/.local/bin`
+  #   from the start;
   # * directories and variables a step declares under `exports:`;
   # * files a step asks to have sourced (`exports.files`,
   #   `postInstallEnvSource`), once they exist and whenever they change.
@@ -86,7 +87,21 @@ module Fluxion::Executor
     # declared file appeared or changed.
     def refresh : Nil
       source_changed_files
-      prepend_to_path((@@directories + well_known_directories).select { |directory| Dir.exists?(directory) })
+      prepend_to_path((@@directories + well_known_directories).select { |directory| on_path?(directory) })
+    end
+
+    # A directory that is not there yet is left off, with one exception.
+    # `~/.local/bin` is where an installer is told to put a tool when it is
+    # not to ask for root, and some check that the directory is on PATH
+    # before they create it: dotenvx refuses to install otherwise. Waiting
+    # for it to exist made that installer fail on a new machine and succeed
+    # on the second run, which is the failure this module is here to end.
+    private def on_path?(directory : String) : Bool
+      Dir.exists?(directory) || directory == user_bin
+    end
+
+    private def user_bin : String
+      File.join(Host.home, ".local", "bin")
     end
 
     # Entries already on PATH keep their place: the user ordered those.

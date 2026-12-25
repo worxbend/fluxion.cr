@@ -1,0 +1,24 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tui-report
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: work
+      steps:
+        - name: note
+          kind: commands
+          spec:
+            commands:
+              - name: count-runs
+                run: 'echo ran >> "$HOME/tui-runs"'
+        - name: settings
+          kind: file-writes
+          spec:
+            files:
+              - name: settings
+                destination: ${HOME}/.config/e2e-tui/settings.conf
+                content: "tui=1\n"

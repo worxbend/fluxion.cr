@@ -237,6 +237,27 @@ describe Fluxion::CLI::RunCounts do
 end
 
 describe Fluxion::CLI::RunReport do
+  it "repeats what a checkpoint asked for, once the interface that showed it has closed" do
+    record = Fluxion::CLI::RunRecord.new
+    summary = Fluxion::Executor::RunSummary.new
+    paused = Result::Paused.new("relogin", "Log out and back in, then run fluxion again.", 75)
+    summary.record(paused)
+    record.on_event(Event.item_completed("relogin", "relogin", paused))
+    counts = Fluxion::CLI::RunCounts.from(summary, record, PROFILE)
+    report = Fluxion::CLI::RunReport.new(summary, counts, record, nil, false)
+
+    after_tui = IO::Memory.new
+    plain = IO::Memory.new
+    Fluxion::CLI::Style.with_color(false) do
+      report.print(after_tui, details: true)
+      report.print(plain)
+    end
+
+    after_tui.to_s.should match(/Paused at relogin: Log out and back in, then run fluxion again\.$/m)
+    # The plain reporter has already printed it under the item.
+    plain.to_s.should_not contain("Log out and back in")
+  end
+
   it "prints every category, the failed items, and the log path when something failed" do
     record = Fluxion::CLI::RunRecord.new
     summary = Fluxion::Executor::RunSummary.new

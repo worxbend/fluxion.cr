@@ -1,0 +1,31 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tui-failing
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: work
+      steps:
+        - name: scripts
+          kind: commands
+          spec:
+            # A `commands` step tolerates a failed item by default, and then
+            # no phase is failed or blocked for the report to list.
+            continueOnError: false
+            commands:
+              - name: quiet-success
+                run: "echo quiet-success-output"
+              - name: noisy-failure
+                run: "for i in $(seq 1 40); do echo \"noise line $i\"; done; echo 'fatal: the disk is on fire' >&2; exit 7"
+    - name: after
+      dependsOn: [work]
+      steps:
+        - name: never-runs
+          kind: commands
+          spec:
+            commands:
+              - name: touch-after
+                run: "touch $HOME/after-ran"

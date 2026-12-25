@@ -283,6 +283,7 @@ module Fluxion::CLI
       io.puts
       io.puts "#{Style.bold("Summary:")} #{tally.join(Style.dim(" · "))}"
       print_failures(io, details)
+      print_pauses(io) if details
 
       unless @summary.failed_phases.empty?
         io.puts Style.red("Failed phases: #{@summary.failed_phases.join(", ")}")
@@ -308,6 +309,18 @@ module Fluxion::CLI
       parts << (@counts.failed > 0 ? Style.red("#{@counts.failed} failed") : Style.dim("0 failed"))
       parts << Style.bold_yellow("#{@counts.paused} paused") if @counts.paused > 0
       parts
+    end
+
+    # A checkpoint's message is the instruction it stopped the run to give —
+    # log out, reboot, plug the key in. The plain reporter prints it under
+    # the item; the TUI showed it and has closed, and "Resume with:" alone
+    # would have the user resume without doing what was asked first.
+    private def print_pauses(io : IO) : Nil
+      @record.items.each do |entry|
+        result = entry.result.as?(StepResult::Paused)
+        next unless result
+        io.puts "#{Style.bold_yellow("#{Symbols.paused} Paused at #{entry.step}:")} #{result.message}"
+      end
     end
 
     private def print_failures(io : IO, details : Bool) : Nil

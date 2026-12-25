@@ -1,0 +1,17 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tui-untouched
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: work
+      steps:
+        - name: marker
+          kind: commands
+          spec:
+            commands:
+              - name: write-marker
+                run: 'touch "$HOME/tui-untouched"'

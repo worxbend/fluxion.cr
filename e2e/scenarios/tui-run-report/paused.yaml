@@ -1,0 +1,27 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tui-paused
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: session
+      steps:
+        - name: before
+          kind: commands
+          spec:
+            commands:
+              - name: write-before
+                run: 'echo before >> "$HOME/paused-before"'
+        - name: relogin
+          kind: interrupt
+          spec:
+            message: "Log out and back in, then run fluxion again."
+        - name: after
+          kind: commands
+          spec:
+            commands:
+              - name: write-after
+                run: 'echo after >> "$HOME/paused-after"'

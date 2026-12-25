@@ -316,7 +316,14 @@ module Fluxion::CLI
       # way a shell has it to ask for a password.
       session = nil.as(Executor::SudoSession?)
       authorize = ->(selected : Profile) do
-        session = acquire_privileges(selected, options, orchestrator, cancellation, tui: true)
+        session = begin
+          acquire_privileges(selected, options, orchestrator, cancellation, tui: true)
+        rescue error : Failure
+          # As on the plain path: nothing ran, so the log would be a header
+          # and nothing else.
+          observation.discard
+          raise error
+        end
         nil
       end
 

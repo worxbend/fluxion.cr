@@ -1,0 +1,14 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: vm-guest
+spec:
+  # Patches the step 30-vm.yaml adds. Skipped here, like the overlay it
+  # builds on, and not an error for that.
+  when: {virtualization: vm, hostname: guest}
+  phases:
+    - name: base
+      steps:
+        - name: base-commands
+          spec:
+            commands: ['printf guest > "$HOME/guest"']

@@ -1,0 +1,8 @@
+@ order
+$ fluxion render -c "$S/profile" --no-origins | grep -n 'who:'
+~ who: common
+
+@ skipped-overlays-are-listed
+$ fluxion plan -c "$S/profile"
+~ vm +when\.virtualization is container, needs vm
+~ vm-guest +when\.

@@ -53,7 +53,7 @@ module Fluxion::Config
     EXTENSIONS = {".yaml", ".yml"}
 
     def initialize
-      @read = Set(String).new
+      @read = {} of String => Array(Source)
     end
 
     def self.refuse(path : String, reason : String) : NoReturn
@@ -69,8 +69,17 @@ module Fluxion::Config
     def read(path : String) : Array(Source)
       return directory(path) if File.directory?(path)
       real = File.realpath(path) rescue path
-      return [] of Source unless @read.add?(real)
-      Sources.parse(content(path), path, File.dirname(real))
+      return [] of Source if @read.has_key?(real)
+      @read[real] = Sources.parse(content(path), path, File.dirname(real))
+    end
+
+    # The documents of the file at `path`, whether or not it has been read
+    # before — the same ones, so a caller can tell that it has them already.
+    # For `spec.include`, which gives a file its place in the order even when
+    # a directory given to `-c` supplied the file first.
+    def documents(path : String) : Array(Source)
+      real = File.realpath(path) rescue path
+      @read[real]? || read(path)
     end
 
     # Splits `content` into its documents. Public for a profile that is

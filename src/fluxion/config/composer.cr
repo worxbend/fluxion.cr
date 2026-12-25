@@ -44,9 +44,21 @@ module Fluxion::Config
       @members = [] of Composition::Member
     end
 
+    # Which other overlays a forced one is merged alongside.
+    enum Company
+      # Those this host selects: the profile as it is here.
+      Selected
+      # Those with no `when` of their own, which every host has.
+      Unguarded
+      # Every one, whatever its `when` says.
+      Every
+    end
+
     # `forced` names an overlay to merge whatever its `when` says, which is
-    # how an overlay this host skips still gets validated.
-    def compose(forced : String? = nil) : Composition
+    # how an overlay this host skips still gets validated. `company` says
+    # what it is merged with; see `Loader#skipped_overlay_errors` for why
+    # that is asked more than one way.
+    def compose(forced : String? = nil, company : Company = Company::Selected) : Composition
       found = reading
       start_over(found)
       profile = found.profile
@@ -56,7 +68,7 @@ module Fluxion::Config
       @members << Composition::Member.new(profile.label, profile.kind || "", profile.name || "")
 
       document = without_include(base.expansion.document)
-      found.overlays.each { |overlay| document = apply(document, overlay, origins, forced) }
+      found.overlays.each { |overlay| document = apply(document, overlay, origins, forced, company) }
       Composition.new(document, origins, profile.dir, @diagnostics.diagnostics, @skipped, @members)
     end
 
@@ -64,7 +76,10 @@ module Fluxion::Config
       @reading ||= begin
         @sources.each(&.require_header!)
         profile = the_profile(@sources)
-        overlays = included(profile) + @sources.select(&.overlay?)
+        # An included file keeps the place its include gives it, also when a
+        # directory given to `-c` holds it and so supplied it first.
+        listed = included(profile).uniq(&.label)
+        overlays = listed + @sources.select(&.overlay?).reject { |source| listed.any?(&.label.== source.label) }
         reject_duplicates(overlays)
         Reading.new(profile, overlays, @diagnostics.diagnostics.dup, @skipped.dup)
       end
@@ -164,7 +179,7 @@ module Fluxion::Config
     end
 
     private def include_sources(path : String, profile : Source) : Array(Source)
-      sources = @reader.read(path)
+      sources = @reader.documents(path)
       sources.each(&.require_header!)
       sources.reject(&.overlay?).first?.try do |stray|
         Sources.refuse(stray.label, "is included by #{profile.label} and must be a " \
@@ -194,11 +209,16 @@ module Fluxion::Config
       expansion
     end
 
-    private def apply(document : YAML::Any, source : Source, origins : Origins, forced : String?) : YAML::Any
+    private def apply(document : YAML::Any, source : Source, origins : Origins,
+                      forced : String?, company : Company) : YAML::Any
       overlay = Origins::Document.new(source.label, expand(source, false))
       name = source.name || "<unnamed>"
       reason = check(overlay)
-      reason = nil if forced == name
+      if forced == name || company.every?
+        reason = nil
+      elsif company.unguarded? && guarded?(source)
+        reason ||= "left out of this trial"
+      end
 
       @members << Composition::Member.new(source.label, Manifest::OVERLAY_KIND, name, reason)
       if reason
@@ -206,6 +226,11 @@ module Fluxion::Config
         return document
       end
       Overlay.new(origins, @diagnostics).merge(document, overlay)
+    end
+
+    private def guarded?(source : Source) : Bool
+      guard = Tree.child(Tree.child(source.document, "spec"), "when")
+      !guard.nil? && !guard.raw.nil?
     end
 
     # Validates the parts of an overlay that are not merged — its header and

@@ -1,0 +1,7 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: site
+spec:
+  vars:
+    who: site

@@ -1,0 +1,59 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-sudo-password-session
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: before
+      steps:
+        - name: cli-tools
+          kind: pacman-packages
+          spec:
+            packages:
+              - tree
+    # Longer than sudo keeps a credential here (setup.sh makes that twelve
+    # seconds), and nothing in it touches sudo: the stretch of a real run
+    # where a download or a build lets the password expire.
+    - name: long-unprivileged-work
+      dependsOn: [before]
+      steps:
+        - name: slow-build
+          kind: commands
+          spec:
+            commands:
+              - name: wait-past-the-timestamp
+                run: "test -f $HOME/e2e-slow-done || { sleep 20 && touch $HOME/e2e-slow-done; }"
+                timeout: 2m
+            probeCommand: "test -f $HOME/e2e-slow-done"
+    - name: after
+      dependsOn: [long-unprivileged-work]
+      steps:
+        - name: root-directory
+          kind: commands
+          spec:
+            commands:
+              - name: opt-dir
+                argv: [sudo, install, -d, -m, "0755", /opt/e2e-session]
+            probeCommand: "test -d /opt/e2e-session"
+        # What an AUR helper does at the end of a build: a plain `sudo`, not
+        # Fluxion's `sudo -n`, from a process of its own. It prompts if the
+        # session is gone, and the scenario counts prompts.
+        - name: helper-calls-sudo-itself
+          kind: commands
+          spec:
+            commands:
+              - name: nested-sudo
+                run: "test -d /opt/e2e-session-nested || sudo install -d -m 0755 /opt/e2e-session-nested"
+            probeCommand: "test -d /opt/e2e-session-nested"
+        - name: system-file
+          kind: file-writes
+          spec:
+            files:
+              - name: etc-file
+                destination: /etc/e2e-sudo-session.conf
+                content: |
+                  written=as-root
+                mode: "0644"

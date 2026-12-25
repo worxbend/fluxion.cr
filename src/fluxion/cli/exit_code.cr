@@ -27,6 +27,12 @@ module Fluxion::CLI
     # profile may choose its own value here.
     Paused = 75
 
+    # A step needs root and sudo would not grant it: no terminal to ask for
+    # the password on, a wrong password, or a sudoers policy that keeps no
+    # session. Decided before anything is changed, so this code also means
+    # "nothing was applied". The value is `EX_NOPERM` from sysexits.h.
+    PrivilegeError = 77
+
     # Stopped at a safe boundary after the user interrupted. Follows the shell
     # convention of 128 + SIGINT.
     Cancelled = 130

@@ -1,0 +1,38 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-sudo-password-refusals
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    # Needs no root, and comes first: if Fluxion starts work before it knows
+    # it can get root for the rest, this is the step that gives it away.
+    - name: user
+      steps:
+        - name: user-marker
+          kind: commands
+          spec:
+            commands:
+              - name: touch-marker
+                run: "test -f $HOME/e2e-user-marker || touch $HOME/e2e-user-marker"
+            probeCommand: "test -f $HOME/e2e-user-marker"
+    - name: system
+      dependsOn: [user]
+      steps:
+        - name: cli-tools
+          kind: pacman-packages
+          spec:
+            packages:
+              - tree
+              - lsof
+        - name: system-file
+          kind: file-writes
+          spec:
+            files:
+              - name: etc-file
+                destination: /etc/e2e-sudo-refusals.conf
+                content: |
+                  written=as-root
+                mode: "0644"

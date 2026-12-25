@@ -187,8 +187,15 @@ These are deliberate, and each has a reason:
 - **It will not trust `PATH` for anything privileged.** A `sudo` step becomes
   `sudo -n -- <resolved target>`, where the target is a real path under a
   root-owned system directory with no writable ancestor.
-- **It will not apply as root.** There is no safe way to drop back to your
-  account for the steps that must not be root-owned.
+- **It asks for your sudo password once, or not at all.** Before anything
+  changes it works out whether the selected steps need root; if they do and
+  sudo wants a password, sudo asks for it once and the session is kept alive
+  for the whole run. With nobody to ask it stops, exit 77, having changed
+  nothing. Fluxion never sees the password. See
+  [docs/privileges.md](docs/privileges.md).
+- **It will not apply as root** unless told to. There is no safe way to drop
+  back to your account for the steps that must not be root-owned;
+  `--allow-root` is for a root login that means root.
 - **It will not prompt mid-run.** Items marked `confirm` need `--yes` up front.
   A run that waits for input is a run that hangs unattended.
 - **It will not guess.** An unanswerable probe reports *unknown*, not
@@ -199,6 +206,7 @@ These are deliberate, and each has a reason:
 
 - [Command reference](docs/commands.md)
 - [Config schema](docs/config-schema.md)
+- [Privileges](docs/privileges.md)
 - [Registries](docs/registry.md)
 - [Architecture](docs/architecture.md)
 - [Development](docs/development.md)

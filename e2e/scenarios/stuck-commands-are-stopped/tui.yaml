@@ -1,0 +1,18 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-stuck-in-the-tui
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: sleeper
+      steps:
+        - name: napping
+          kind: commands
+          spec:
+            commands:
+              - name: sleep-as-root
+                argv: [sudo, sleep, "3611"]
+                timeout: 10m

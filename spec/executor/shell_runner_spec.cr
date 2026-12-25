@@ -58,6 +58,38 @@ describe Fluxion::Executor::SystemShellRunner do
     result.stderr.should contain("timed out")
   end
 
+  it "stops what a timed-out command started, not only the command" do
+    marker = File.tempname("fluxion-runner-child")
+    script = "/bin/sleep 71 & echo $! > #{marker}; /bin/sleep 72"
+
+    result = runner.run(command("/bin/sh", "-c", script, timeout: 300.milliseconds))
+
+    result.exit_code.should eq(Fluxion::Executor::SystemShellRunner::TIMEOUT_EXIT_CODE)
+    result.stderr.should_not contain("could not be stopped")
+    Process.exists?(File.read(marker).strip.to_i64).should be_false
+  ensure
+    File.delete?(marker) if marker
+  end
+
+  it "reports a command a signal killed as 128 plus the signal, the way a shell does" do
+    result = runner.run(command("/bin/sh", "-c", "kill -TERM $$"))
+    result.exit_code.should eq(128 + Signal::TERM.value)
+  end
+
+  it "stops the commands in flight when asked to, and lets their runs return" do
+    done = Channel(Fluxion::ProcessResult).new
+    spawn { done.send(runner.run(command("/bin/sleep", "73", timeout: 1.minute))) }
+    until Fluxion::Executor::SystemShellRunner.running?
+      sleep 10.milliseconds
+    end
+
+    Fluxion::Executor::SystemShellRunner.stop_running
+    result = done.receive
+
+    result.exit_code.should eq(128 + Signal::INT.value)
+    Fluxion::Executor::SystemShellRunner.running?.should be_false
+  end
+
   it "reports a missing executable rather than raising" do
     result = runner.run(command("/definitely/missing/fluxion-binary"))
     result.success?.should be_false
@@ -156,17 +188,26 @@ describe Fluxion::Executor::Sudo do
   end
 
   it "rewrites a privileged command to a non-interactive form with a resolved target" do
-    pending! "no trusted sudo on this host" unless Fluxion::Executor::Sudo.available?
+    # The toolchain image these specs run in has no sudo, a workstation does;
+    # either way the answer is checked rather than skipped.
+    unless Fluxion::Executor::Sudo.available?
+      expect_raises(Fluxion::ExecutionError, /sudo is not available from a trusted root-owned system directory/) do
+        Fluxion::Executor::Sudo.for_effect(["sudo", "env", "A=1"], root: false)
+      end
+      next
+    end
 
-    effect = Fluxion::Executor::Sudo.for_effect(["sudo", "env", "A=1"])
-    effect[0].should end_with("sudo")
+    effect = Fluxion::Executor::Sudo.for_effect(["sudo", "env", "A=1"], root: false)
     # `-n` is what stops a privileged step from silently waiting for a password
     # on a terminal nobody is watching.
-    effect[1].should eq("-n")
-    effect[2].should eq("--")
-    effect[3].should start_with('/')
-    effect[3].should end_with("env")
-    effect[4].should eq("A=1")
+    effect.should eq([Fluxion::Executor::Sudo.resolve("sudo"), "-n", "--",
+                      Fluxion::Executor::Sudo.resolve("env"), "A=1"])
+  end
+
+  it "drops sudo, and still resolves the target, when already root" do
+    effect = Fluxion::Executor::Sudo.for_effect(["sudo", "env", "A=1"], root: true)
+
+    effect.should eq([Fluxion::Executor::Sudo.resolve("env"), "A=1"])
   end
 
   it "refuses a privileged command with no target" do
@@ -194,9 +235,9 @@ describe Fluxion::Executor::Sudo do
   end
 
   it "resolves a system executable to its real path" do
-    pending! "no trusted sudo on this host" unless Fluxion::Executor::Sudo.available?
-
-    resolved = Fluxion::Executor::Sudo.resolve("sudo")
+    # `env` rather than `sudo`: every host has it, so this never has to be
+    # skipped for want of the thing being resolved.
+    resolved = Fluxion::Executor::Sudo.resolve("env")
     resolved.should eq(File.realpath(resolved))
     File.info(resolved).owner_id.should eq("0")
   end

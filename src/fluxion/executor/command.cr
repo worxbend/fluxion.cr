@@ -44,7 +44,9 @@ module Fluxion::Executor
   # * A privileged effect always becomes `sudo -n -- <target> ...`. `-n` means
   #   it can never sit waiting for a password on a terminal nobody is watching:
   #   with no cached credential the command fails immediately instead of
-  #   hanging.
+  #   hanging. The password is asked for once, before the run, by
+  #   `SudoSession`, which then keeps the credential alive; no command ever
+  #   prompts for itself.
   # * The target is resolved to a real path under a root-owned system
   #   directory. Otherwise a writable directory earlier on `PATH` would decide
   #   what runs as root.
@@ -63,7 +65,11 @@ module Fluxion::Executor
     end
 
     # Turns a `sudo ...` marker into the command actually executed.
-    def for_effect(argv : Array(String)) : Array(String)
+    #
+    # Already root, there is nothing to escalate to, and going through sudo
+    # anyway would make the run depend on a package a container or a fresh
+    # install as root need not have. The target is resolved all the same.
+    def for_effect(argv : Array(String), root : Bool = Host.root?) : Array(String)
       return argv unless invocation?(argv)
 
       target_index = effect_target_index(argv)
@@ -73,7 +79,8 @@ module Fluxion::Executor
       end
 
       target = resolve(argv[target_index])
-      [executable, "-n", "--", target] + argv[(target_index + 1)..]
+      rest = argv[(target_index + 1)..]
+      root ? [target] + rest : [executable, "-n", "--", target] + rest
     end
 
     private def effect_target_index(argv : Array(String)) : Int32?

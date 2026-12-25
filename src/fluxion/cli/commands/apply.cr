@@ -29,6 +29,7 @@ module Fluxion::CLI
     @only_phases = [] of String
     @from_phase : String?
     @profile_name = "default"
+    @allow_root = false
 
     def register(parser : OptionParser) : Nil
       parser.on("--dry-run", "Show what would happen without changing anything") { @dry_run = true }
@@ -42,6 +43,7 @@ module Fluxion::CLI
       parser.on("--probe-only", "Probe without installing anything") { @probe_only = true }
       parser.on("--show-output", "Echo each command's own output") { @stream_output = true }
       parser.on("--profile=NAME", "State profile name [default: default]") { |value| @profile_name = value }
+      parser.on("--allow-root", "Apply to root's own account when run as root") { @allow_root = true }
     end
 
     def run(arguments : Array(String)) : ExitCode
@@ -59,13 +61,7 @@ module Fluxion::CLI
         profile_name: @profile_name,
       )
 
-      # A run that mutates the host as root has no way to drop back to the
-      # user's account for the steps that must not be root-owned, so it is
-      # refused rather than producing a half-root home directory.
-      if !options.read_only? && Host.root?
-        raise Failure.external(
-          "Refusing to apply as root: run as your own user and let Fluxion escalate per step")
-      end
+      refuse_root unless options.read_only?
 
       # The TUI needs a real terminal on both ends. In CI, a pipe, or a build
       # tool it is not available regardless of the flag, so a run never blocks
@@ -73,7 +69,8 @@ module Fluxion::CLI
       # what an interrupt may print depends on who owns the screen.
       use_tui = @globals.use_tui? && TUI::App.available?
 
-      cancellation = install_interrupt_handler(use_tui)
+      cancellation = CancellationSignal.new
+      watch_interrupts(cancellation, use_tui)
       orchestrator = Executor::Orchestrator.new(
         deps.runner,
         state: deps.store,
@@ -84,11 +81,123 @@ module Fluxion::CLI
       end
 
       header(profile, options)
-      reporter = Reporter.new(@output, @stream_output)
-      summary = orchestrator.run(profile, options, reporter, cancellation)
-      reporter.print_summary(summary)
+      session = acquire_privileges(profile, options, orchestrator, cancellation, tui: false)
+      begin
+        reporter = Reporter.new(@output, @stream_output)
+        summary = orchestrator.run(profile, options, reporter, cancellation)
+        reporter.print_summary(summary)
+      ensure
+        session.try(&.stop)
+      end
 
       exit_code_for(summary, cancellation, options.read_only?)
+    end
+
+    # A live run as root has no way to drop back to the user's account for the
+    # steps that must not be root-owned — dotfiles, shells, toolchains — so by
+    # default it is refused rather than producing a half-root home directory.
+    #
+    # Two different situations hide behind uid 0, and they get different
+    # answers. `sudo fluxion apply` is a mistake: the user wanted their own
+    # account set up and would get root's, with `HOME` and the target user
+    # pointing at different people. A real root login — a container build, a
+    # fresh install before any user exists — can mean it, and `--allow-root`
+    # is how it says so; everything then applies to root, and nothing goes
+    # through sudo.
+    private def refuse_root : Nil
+      return unless Host.root?
+
+      invoker = ENV["SUDO_USER"]?
+      if invoker && !invoker.empty? && invoker != "root"
+        raise Failure.invalid_input(
+          "Refusing to apply through sudo: that would set up root's account, not #{invoker}'s. " \
+          "Run `fluxion apply` as #{invoker}; it asks sudo for the password itself, once, when a step needs root.")
+      end
+      return if @allow_root
+
+      raise Failure.invalid_input(
+        "Refusing to apply as root: every user-level step (dotfiles, shell, toolchains) would land in root's account. " \
+        "Run fluxion as your own user and let it use sudo for the steps that need root, " \
+        "or pass --allow-root to apply this profile to root itself.")
+    end
+
+    # Gets the run its sudo credential before anything is changed, and returns
+    # the session keeping it alive — nil when the run needs none.
+    #
+    # `policy.requireSudo` overrides what the steps say in both directions:
+    # `true` asks even when no step visibly needs root (a script that calls
+    # sudo somewhere this cannot see), `false` never asks and leaves each
+    # `sudo -n` to succeed or fail by the sudoers rules alone — for an account
+    # whose NOPASSWD rules cover exactly the commands the profile runs.
+    private def acquire_privileges(profile : Profile, options : Executor::RunOptions,
+                                   orchestrator : Executor::Orchestrator,
+                                   cancellation : CancellationSignal, tui : Bool) : Executor::SudoSession?
+      return if options.read_only? || Host.root? || profile.policy.require_sudo == false
+
+      requirement = root_requirement(profile, options, orchestrator)
+      return unless requirement.needed? || profile.policy.require_sudo == true
+
+      interrupted = false
+      # Ctrl-C at the prompt reaches sudo as well, which gives up by itself.
+      # All that is left to do here is remember it, so the run ends as
+      # "cancelled" rather than "wrong password".
+      Process.on_terminate { |_reason| interrupted = true }
+      session = Executor::SudoSession.new(deps.sudo,
+        before_prompt: -> { announce_prompt(requirement) },
+        interrupted: -> { interrupted })
+      begin
+        session.acquire
+      rescue error : Executor::SudoSession::Unavailable
+        raise privilege_failure(error, requirement)
+      ensure
+        watch_interrupts(cancellation, tui)
+      end
+      session
+    end
+
+    # A profile with nothing left to do as root should not ask for a password
+    # just to find that out. Where the run is going to skip what a probe calls
+    # installed, the same probes decide here — but only once it is known that
+    # sudo would actually ask, so a passwordless account pays nothing for it.
+    private def root_requirement(profile : Profile, options : Executor::RunOptions,
+                                 orchestrator : Executor::Orchestrator) : Executor::RootRequirement
+      steps = profile.source_setups.map(&.step) +
+              orchestrator.selected_phases(profile, options).flat_map(&.steps)
+      declared = Executor::RootRequirement.of(steps, orchestrator.executors)
+      return declared if !declared.needed? || !options.mode.probes? || deps.sudo.ready?
+
+      Executor::RootRequirement.of(steps, orchestrator.executors) do |item|
+        !orchestrator.probes.probe(item, deps.runner).installed?
+      end
+    end
+
+    # On stderr: it has to be read by the person at the terminal even when
+    # stdout is going to a file.
+    private def announce_prompt(requirement : Executor::RootRequirement) : Nil
+      @error_output.puts "#{Style.bold_yellow(needing_root(requirement))}."
+      @error_output.puts "sudo will ask for your password once. Fluxion never sees it, " \
+                         "and keeps the sudo session alive until the run ends."
+      @error_output.flush
+    end
+
+    private def privilege_failure(error : Executor::SudoSession::Unavailable,
+                                  requirement : Executor::RootRequirement) : Failure
+      message = "#{error.message} Nothing was changed."
+      return Failure.new(ExitCode::Cancelled, message) if error.refusal.cancelled?
+
+      Failure.new(ExitCode::PrivilegeError, "#{needing_root(requirement)}, but #{message}")
+    end
+
+    NAMED_STEPS = 3
+
+    private def needing_root(requirement : Executor::RootRequirement) : String
+      steps = requirement.steps
+      return "This profile asks for sudo up front (policy.requireSudo)" if steps.empty?
+
+      named = steps.first(NAMED_STEPS).join(", ")
+      more = steps.size - NAMED_STEPS
+      named += " and #{more} more" if more > 0
+      "#{steps.size} #{Text.singular_or_plural(steps.size, "step")} #{steps.size == 1 ? "needs" : "need"} root (#{named})"
     end
 
     private def run_with_tui(profile : Profile, options : Executor::RunOptions,
@@ -100,7 +209,20 @@ module Fluxion::CLI
       # to know where state lives.
       resume = TUI::Resume.load(deps.store, profile, options.profile_name)
 
-      outcome = TUI::App.new(profile, options, resume).run(orchestrator, cancellation)
+      # After the selector, because what needs root is decided by what was
+      # selected; before the run screen, because sudo needs the terminal the
+      # way a shell has it to ask for a password.
+      session = nil.as(Executor::SudoSession?)
+      authorize = ->(selected : Profile) do
+        session = acquire_privileges(selected, options, orchestrator, cancellation, tui: true)
+        nil
+      end
+
+      outcome = begin
+        TUI::App.new(profile, options, resume).run(orchestrator, cancellation, authorize)
+      ensure
+        session.try(&.stop)
+      end
       # Nil means the user backed out of the selector, which is a decision
       # rather than a failure.
       return ExitCode::Success unless outcome
@@ -122,11 +244,19 @@ module Fluxion::CLI
       puts
     end
 
-    # The first interrupt asks for a clean stop at the next item boundary; the
-    # second gives up on that and exits, because a user pressing Ctrl-C twice
-    # has stopped caring about a tidy shutdown.
-    private def install_interrupt_handler(tui : Bool = false) : CancellationSignal
-      signal = CancellationSignal.new
+    # Three interrupts, each less patient than the one before.
+    #
+    # The first asks for a clean stop at the next item boundary. The second
+    # stops the command that is running — an item can be a forty-minute build,
+    # and "after the current step" is then no answer — but stops it properly:
+    # interrupted the way Ctrl-C would, given time to clean up, its children
+    # with it, so no pacman is left behind holding the database lock. The run
+    # then ends through the same clean path as the first. The third exits.
+    #
+    # Installed more than once in a run — the sudo prompt borrows the signal
+    # while it is up — so the signal object is the caller's, not made here.
+    private def watch_interrupts(signal : CancellationSignal, tui : Bool) : Nil
+      stopping = false
 
       Process.on_terminate do |_reason|
         if signal.cancel
@@ -139,14 +269,18 @@ module Fluxion::CLI
 
           @error_output.puts
           @error_output.puts Style.bold_yellow(
-            "Stopping after the current step; press Ctrl-C again to quit now.")
+            "Stopping after the current step; press Ctrl-C again to interrupt it.")
+        elsif !stopping && Executor::SystemShellRunner.running?
+          stopping = true
+          @error_output.puts Style.bold_yellow("Interrupting the running command…") unless tui
+          # On a fiber of its own: stopping waits for the command to go, and a
+          # handler that waits would hold back the third interrupt.
+          spawn { Executor::SystemShellRunner.stop_running }
         else
           @error_output.puts Style.red("Interrupted.") unless tui
           exit ExitCode::Cancelled.value
         end
       end
-
-      signal
     end
 
     private def exit_code_for(summary : Executor::RunSummary, cancellation : CancellationSignal,

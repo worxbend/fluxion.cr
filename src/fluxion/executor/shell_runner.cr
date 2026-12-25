@@ -49,8 +49,25 @@ module Fluxion::Executor
     # open, so a truncated tail is never mistaken for the end of the story.
     TRUNCATED_DRAIN = "[output truncated: the pipe was still open when the drain budget ran out]"
 
-    # How long to wait after asking a process to stop before killing it.
-    TERMINATION_GRACE = 5.seconds
+    # Commands in flight, by pid, with the argv each was started from. A class
+    # variable rather than runner state because what it mirrors is the process
+    # table: `apply` builds one runner, wraps it in others, and an interrupt
+    # arrives on a fiber that holds none of them.
+    @@running = {} of Int64 => Array(String)
+
+    # Stops every command that is running right now, the way a timeout would,
+    # and returns once they are gone. The commands' own `run` calls then return
+    # with whatever exit status being interrupted gave them.
+    #
+    # For the second Ctrl-C: the first asks the run to stop after the current
+    # item, and an item can be a forty-minute build.
+    def self.stop_running : Nil
+      @@running.dup.each { |pid, argv| ProcessStopper.for(pid, argv).stop }
+    end
+
+    def self.running? : Bool
+      !@@running.empty?
+    end
 
     # How long to keep the output pipe open after the process has exited so the
     # reading fiber can finish what is still sitting in it.
@@ -105,7 +122,7 @@ module Fluxion::Executor
       # across that boundary.
       progress = Progress.new
       pump = spawn_pump(reader, capture, sanitizer, sink, progress)
-      exit_code = await(process, command.timeout)
+      exit_code, survivors = supervise(process, argv, command.timeout)
 
       # Measured before the drain below, so a command that leaves a daemon
       # holding the pipe is not reported as having taken the drain's time.
@@ -134,7 +151,7 @@ module Fluxion::Executor
 
       if exit_code.nil?
         return ProcessResult.new(TIMEOUT_EXIT_CODE, capture.to_s,
-          "Process timed out after #{command.timeout}", elapsed)
+          timeout_message(command.timeout, survivors), elapsed)
       end
 
       ProcessResult.new(exit_code, capture.to_s, "", elapsed)
@@ -224,46 +241,47 @@ module Fluxion::Executor
       done
     end
 
-    # Waits for exit, returning nil on timeout after stopping the process.
-    private def await(process : Process, timeout : Time::Span) : Int32?
+    # Waits for exit while the command is on record as running. Returns its
+    # exit code, or nil and whatever outlived the attempt to stop it when the
+    # timeout ran out.
+    private def supervise(process : Process, argv : Array(String),
+                          timeout : Time::Span) : {Int32?, Array(ProcessTree::Member)}
+      @@running[process.pid] = argv
+      await(process, argv, timeout)
+    ensure
+      @@running.delete(process.pid)
+    end
+
+    private def await(process : Process, argv : Array(String),
+                      timeout : Time::Span) : {Int32?, Array(ProcessTree::Member)}
       result = Channel(Process::Status).new(1)
       spawn { result.send(process.wait) rescue nil }
 
       select
       when status = result.receive
-        status.exit_code
+        {exit_code_of(status), [] of ProcessTree::Member}
       when timeout(timeout)
-        terminate(process, result)
-        nil
+        {nil, ProcessStopper.for(process.pid, argv).stop}
       end
     end
 
-    # Signals the whole process group: a package manager that spawned children
-    # would otherwise leave them running after Fluxion gave up on it.
-    #
-    # The grace period is spent waiting on the exit channel rather than in a
-    # `sleep`, for two reasons. A process that honours TERM is reaped the
-    # moment it does, instead of being killed several seconds later for no
-    # reason; and the caller previously sat out the grace period twice — once
-    # sleeping here, once waiting for the exit afterwards — so giving up on a
-    # command took twice as long as `TERMINATION_GRACE` claims.
-    private def terminate(process : Process, exited : Channel(Process::Status)) : Nil
-      process.signal(Signal::TERM) rescue nil
+    # A command a signal killed has no exit code of its own, and asking
+    # `Process::Status` for one raises. That is an ordinary way for a command
+    # to end here — Ctrl-C on a terminal reaches it directly, and so does the
+    # second interrupt through `stop_running` — so it is reported the way a
+    # shell would: 128 plus the signal number.
+    private def exit_code_of(status : Process::Status) : Int32
+      status.exit_code? || 128 + (status.exit_signal?.try(&.value) || 0)
+    end
 
-      select
-      when exited.receive
-        return
-      when timeout(TERMINATION_GRACE)
-      end
+    private def timeout_message(timeout : Time::Span, survivors : Array(ProcessTree::Member)) : String
+      message = "Process timed out after #{timeout}"
+      return message if survivors.empty?
 
-      process.signal(Signal::KILL) rescue nil
-
-      select
-      when exited.receive
-      when timeout(TERMINATION_GRACE)
-      end
-    rescue
-      # The process already exited between the timeout and the signal.
+      # Said out loud because the alternative is a later step failing on a
+      # lock with nothing to connect it to this one.
+      "#{message}; still running and could not be stopped: " \
+      "#{Text.singular_or_plural(survivors.size, "pid")} #{survivors.map(&.pid).join(", ")}"
     end
 
     # Keeps the first and last of a stream, with a marker for what was dropped.

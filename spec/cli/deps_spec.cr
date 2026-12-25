@@ -39,6 +39,32 @@ private def invoke(arguments : Array(String), deps : Fluxion::CLI::Deps) : Invoc
   Invocation.new(code, output.to_s, errors.to_s)
 end
 
+private NEEDS_ROOT = <<-YAML
+  apiVersion: initkit.io/v1alpha1
+  kind: WorkstationProfile
+  metadata:
+    name: deps-spec-root
+  spec:
+    target:
+      os:
+        distribution: fedora
+    phases:
+      - name: base
+        steps:
+          - name: tools
+            kind: commands
+            spec:
+              commands: ["true"]
+      - name: system
+        steps:
+          - name: root-directory
+            kind: commands
+            spec:
+              commands:
+                - name: mkdir
+                  argv: [sudo, install, -d, /opt/deps-spec]
+  YAML
+
 private ONE_COMMAND = <<-YAML
   apiVersion: initkit.io/v1alpha1
   kind: WorkstationProfile
@@ -111,6 +137,118 @@ describe Fluxion::CLI::Deps do
 
           result.exit_code.should eq(Fluxion::CLI::ExitCode::ExternalDependencyError)
           result.stdout.should contain("1 failed")
+        end
+      end
+    end
+
+    it "refuses before running anything when a step needs root and sudo cannot be had" do
+      pending! "apply refuses to run as root" if Fluxion::Host.root?
+
+      runner = Fluxion::Executor::FakeShellRunner.new
+      sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: false, askpass: false)
+
+      with_state do |store|
+        with_profile(NEEDS_ROOT) do |path|
+          result = invoke(["apply", "--no-tui", "-c", path],
+            Fluxion::CLI::Deps.new(runner: runner, store: store, sudo: sudo))
+
+          result.exit_code.should eq(Fluxion::CLI::ExitCode::PrivilegeError)
+          result.exit_code.value.should eq(77)
+          result.stderr.should contain("1 step needs root (root-directory)")
+          result.stderr.should contain("Nothing was changed")
+          # Not even the unprivileged step that comes first.
+          runner.commands.should be_empty
+        end
+      end
+    end
+
+    it "asks sudo once, then runs everything, when the password is accepted" do
+      pending! "apply refuses to run as root" if Fluxion::Host.root?
+
+      runner = Fluxion::Executor::FakeShellRunner.new
+      sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: true)
+
+      with_state do |store|
+        with_profile(NEEDS_ROOT) do |path|
+          result = invoke(["apply", "--no-tui", "-c", path],
+            Fluxion::CLI::Deps.new(runner: runner, store: store, sudo: sudo))
+
+          result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+          sudo.asked.count(:terminal).should eq(1)
+          result.stderr.should contain("sudo will ask for your password once")
+          runner.ran?("sudo install -d /opt/deps-spec").should be_true
+        end
+      end
+    end
+
+    it "never touches sudo when nothing selected needs root" do
+      pending! "apply refuses to run as root" if Fluxion::Host.root?
+
+      runner = Fluxion::Executor::FakeShellRunner.new
+      sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: false)
+
+      with_state do |store|
+        with_profile(NEEDS_ROOT) do |path|
+          result = invoke(["apply", "--no-tui", "--phase", "base", "-c", path],
+            Fluxion::CLI::Deps.new(runner: runner, store: store, sudo: sudo))
+
+          result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+          sudo.asked.should be_empty
+        end
+      end
+    end
+
+    it "never touches sudo for a dry run" do
+      runner = Fluxion::Executor::FakeShellRunner.new
+      sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: false)
+
+      with_state do |store|
+        with_profile(NEEDS_ROOT) do |path|
+          result = invoke(["dry-run", "--no-tui", "-c", path],
+            Fluxion::CLI::Deps.new(runner: runner, store: store, sudo: sudo))
+
+          result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+          sudo.asked.should be_empty
+        end
+      end
+    end
+
+    it "leaves sudo alone when the profile says requireSudo: false" do
+      pending! "apply refuses to run as root" if Fluxion::Host.root?
+
+      runner = Fluxion::Executor::FakeShellRunner.new
+      sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: false)
+      profile = NEEDS_ROOT.sub("  phases:\n", "  policy:\n    requireSudo: false\n  phases:\n")
+      profile.should contain("requireSudo")
+
+      with_state do |store|
+        with_profile(profile) do |path|
+          result = invoke(["apply", "--no-tui", "-c", path],
+            Fluxion::CLI::Deps.new(runner: runner, store: store, sudo: sudo))
+
+          result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+          sudo.asked.should be_empty
+          runner.ran?("sudo install -d /opt/deps-spec").should be_true
+        end
+      end
+    end
+
+    it "asks up front for a profile that says requireSudo: true, whatever its steps look like" do
+      pending! "apply refuses to run as root" if Fluxion::Host.root?
+
+      runner = Fluxion::Executor::FakeShellRunner.new
+      sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: false)
+      profile = ONE_COMMAND.sub("  phases:\n", "  policy:\n    requireSudo: true\n  phases:\n")
+      profile.should contain("requireSudo")
+
+      with_state do |store|
+        with_profile(profile) do |path|
+          result = invoke(["apply", "--no-tui", "-c", path],
+            Fluxion::CLI::Deps.new(runner: runner, store: store, sudo: sudo))
+
+          result.exit_code.should eq(Fluxion::CLI::ExitCode::PrivilegeError)
+          result.stderr.should contain("policy.requireSudo")
+          runner.commands.should be_empty
         end
       end
     end
@@ -215,6 +353,41 @@ describe Fluxion::CLI::Deps do
           result = invoke(["state", "show"], deps)
           result.stdout.should contain("true")
         end
+      end
+    end
+  end
+
+  describe "doctor, on what apply would find when it asks for root" do
+    it "passes an account that needs no password" do
+      pending! "doctor reports root itself, not sudo" if Fluxion::Host.root?
+
+      with_profile(ONE_COMMAND) do |path|
+        sudo = Fluxion::Executor::FakeSudo.new(passwordless: true)
+        result = invoke(["doctor", "-c", path], Fluxion::CLI::Deps.new(sudo: sudo))
+        result.stdout.should match(/\[pass\] sudo\s+ready, no password needed/)
+      end
+    end
+
+    it "says a password will be asked for once, where there is a terminal to ask on" do
+      pending! "doctor reports root itself, not sudo" if Fluxion::Host.root?
+
+      with_profile(ONE_COMMAND) do |path|
+        sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: true)
+        result = invoke(["doctor", "-c", path], Fluxion::CLI::Deps.new(sudo: sudo))
+        result.stdout.should match(/\[pass\] sudo\s+apply will ask for your password once/)
+        # Reporting is all it does.
+        sudo.asked.should eq([:ready])
+      end
+    end
+
+    it "warns where an apply that needs root could not get it" do
+      pending! "doctor reports root itself, not sudo" if Fluxion::Host.root?
+
+      with_profile(ONE_COMMAND) do |path|
+        sudo = Fluxion::Executor::FakeSudo.new(passwordless: false, terminal: false, askpass: false)
+        result = invoke(["doctor", "-c", path], Fluxion::CLI::Deps.new(sudo: sudo))
+        result.stdout.should match(/\[warn\] sudo\s+needs a password, and there is no terminal and no SUDO_ASKPASS/)
+        result.stdout.should contain("exit 77")
       end
     end
   end

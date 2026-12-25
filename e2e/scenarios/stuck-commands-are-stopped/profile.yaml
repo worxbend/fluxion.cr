@@ -1,0 +1,54 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-stuck-commands
+spec:
+  target:
+    os:
+      distribution: arch
+  # Four commands that never finish, each with a short timeout, each in a
+  # phase of its own so one giving up does not stop the next from being tried.
+  # The sleeps have a duration apiece so the survivors can be told apart.
+  phases:
+    - name: privileged-command
+      steps:
+        - name: root-sleep
+          kind: commands
+          spec:
+            commands:
+              - name: sleep-as-root
+                argv: [sudo, sleep, "3601"]
+                timeout: 3s
+    - name: script-with-children
+      steps:
+        - name: user-script
+          kind: commands
+          spec:
+            commands:
+              - name: background-and-foreground
+                run: "sleep 3602 & sleep 3603"
+                timeout: 3s
+    - name: privileged-script-with-children
+      steps:
+        - name: root-script
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: root-children
+                shell: bash
+                sudo: true
+                timeout: 3s
+                content: |
+                  sleep 3604 &
+                  sleep 3605
+    # setup.sh points pacman at a mirror that accepts the connection and never
+    # answers, so this sits in its download holding the database lock.
+    - name: package-manager
+      steps:
+        - name: stuck-pacman
+          kind: commands
+          spec:
+            commands:
+              - name: pacman-on-a-dead-mirror
+                argv: [sudo, pacman, -S, --noconfirm, lsof]
+                timeout: 5s

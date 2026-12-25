@@ -58,6 +58,7 @@ Scripts branch on these, so they are fixed:
 | 4 | Local filesystem or stream failure |
 | 5 | Something outside Fluxion failed |
 | 75 | Stopped at an explicit checkpoint — not a failure |
+| 77 | A step needs root and sudo would not grant it; nothing was changed — see [privileges](privileges.md) |
 | 130 | Stopped at a safe boundary after an interrupt |
 
 ---
@@ -82,20 +83,31 @@ fluxion apply --from-phase development --skip-already-installed
 --probe-only              Probe and report, install nothing
 --show-output             Echo each command's own output
 --profile=NAME            State profile name [default: default]
+--allow-root              Apply to root's own account when run as root
 ```
 
 With a real terminal on both ends, `apply` opens the selector first — see
 [the terminal UI](#the-terminal-ui). Use `--no-tui` for plain output, which
 happens automatically in CI or a pipe.
 
-`apply` refuses to run as root: there is no safe way to drop back to your
-account for the steps that must not be root-owned.
+When a selected step needs root and sudo wants a password, `apply` has sudo
+ask for it once, before anything is changed, and keeps that sudo session
+alive until the run ends. Where nobody can be asked — no terminal, no
+`SUDO_ASKPASS` — it stops with exit 77 instead, having changed nothing.
+[privileges.md](privileges.md) has the whole model.
+
+`apply` refuses to run as root, and through `sudo`: there is no safe way to
+drop back to your account for the steps that must not be root-owned. A real
+root login — a container build, a fresh install — may pass `--allow-root` to
+apply the profile to root itself.
 
 Items marked `confirm` need `--yes`. Fluxion does not prompt for them in
 either mode — a run that waits for input is a run that hangs unattended.
 
 The first Ctrl-C asks for a clean stop at the next item boundary and records
-where to resume; the second exits immediately.
+where to resume. The second stops the command that is running — interrupted
+first, so a package manager releases its lock, and its children with it —
+and the run then ends the same clean way. A third exits immediately.
 
 ## The terminal UI
 
@@ -129,7 +141,13 @@ the selector has counted every item it will touch, so the bar can say how much
 is behind you and roughly how long is left.
 
 `q` means "stop after the current item" while the run is going and "close this"
-once it is over. The screen is held after the run finishes, so the summary and
+once it is over. Pressed again while the run is still stopping, it interrupts
+the command that item is running — see
+[stopping a privileged command](privileges.md#stopping-a-privileged-command).
+
+When a selected step needs root and sudo wants a password, the prompt comes
+between the two screens: the selector gives the terminal back, sudo asks on
+the ordinary screen, and the run view opens once it has its answer. The screen is held after the run finishes, so the summary and
 every step's output are still there to read.
 
 ### Keys
@@ -150,7 +168,7 @@ full list, or `space` and wait to see what can be pressed next.
 | `?` | The full keybinding list |
 | `space` | The which-key menu |
 | `<leader>ut` | Next colour palette |
-| `q` | Leave, or stop the run |
+| `q` | Leave, or stop the run; a second `q` stops the running command too |
 
 On the selector:
 
@@ -287,6 +305,11 @@ fluxion doctor
 Checks the config, host detection, the state directory, `sudo`, every command
 the profile's steps require, configured shells, and that each delegated
 installer config exists. Any failing check exits 5.
+
+The `sudo` line says what `apply` would find when it asks for root: ready
+without a password, a password that will be asked for once on this terminal
+or fetched from `SUDO_ASKPASS`, or — as a warning — a password with nowhere
+to ask for it. `doctor` itself never prompts.
 
 A delegated config that is missing is a warning rather than a failure: one is
 routinely produced by an earlier phase of the same run, and this is the command

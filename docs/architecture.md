@@ -150,6 +150,15 @@ password on a terminal nobody is watching. The target is resolved to a real
 path under a root-owned system directory with no group- or other-writable
 ancestor, because a writable parent means the file can be swapped.
 
+The password is asked for once, before the run, by `Executor::SudoSession`:
+`RootRequirement` reads from the executors' own commands whether any selected
+step needs root, sudo itself does the asking, and a background fiber renews
+the cached credential until the run ends. `ProcessStopper` is the other half:
+a command given up on is interrupted, then terminated, then killed, as a
+whole process tree read from `/proc`, with root-owned members reached through
+`sudo -n kill`. [privileges.md](privileges.md) is the user-facing account of
+both, including why a process group was not the answer.
+
 **Privileged installs.** Staged under a root-owned anchor, digest re-verified
 *there*, then moved into place. A world-writable temp directory is exactly
 where a swap would happen. Without a digest to re-verify, the privileged path

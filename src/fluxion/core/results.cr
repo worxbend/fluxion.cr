@@ -80,9 +80,23 @@ module Fluxion
 
     struct DryRun < StepResult
       getter item : String
+
+      # Every word the item would run, in order. One command's argv when the
+      # item is one command; `commands` keeps several apart.
       getter would_execute : Array(String)
 
+      # The commands the item would run, one argv each. An item is often more
+      # than one — create the directory, then write the file — and printed
+      # from `would_execute` they read as a single command that takes
+      # `write` as an argument to `mkdir`.
+      getter commands : Array(Array(String))
+
       def initialize(@item : String, @would_execute : Array(String))
+        @commands = @would_execute.empty? ? [] of Array(String) : [@would_execute]
+      end
+
+      def initialize(@item : String, @commands : Array(Array(String)))
+        @would_execute = @commands.flatten
       end
     end
 

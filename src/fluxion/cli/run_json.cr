@@ -47,6 +47,7 @@ module Fluxion::CLI
         json.field "reason", result.reason
       when StepResult::DryRun
         json.field "command", result.would_execute
+        json.field "commands", result.commands
       when StepResult::Paused
         json.field "exitCode", result.exit_code
         json.field "message", result.message

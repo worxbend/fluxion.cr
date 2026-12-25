@@ -151,6 +151,19 @@ describe Fluxion::CLI::Reporter do
     text.should_not contain("resolving dependencies")
   end
 
+  it "prints each command of a preview on a line of its own" do
+    # Joined, `mkdir -p /etc/app write /etc/app/conf content` read as one
+    # command, with `write` an argument to mkdir.
+    text = render([
+      Event.phase_started("base"), Event.step_started("files"), Event.item_started("files", "/etc/app/conf"),
+      Event.item_completed("files", "/etc/app/conf",
+        Result::DryRun.new("/etc/app/conf", [%w[mkdir -p /etc/app], %w[write /etc/app/conf content]])),
+    ])
+
+    text.should match(/^ +\$ mkdir -p \/etc\/app$/m)
+    text.should match(/^ +\$ write \/etc\/app\/conf content$/m)
+  end
+
   it "says a phase has nothing in it instead of printing an empty one" do
     text = render([Event.phase_started("base"), Event.phase_completed("base")])
     text.should contain("[SKIP] base has no steps for this host")

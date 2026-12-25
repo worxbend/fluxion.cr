@@ -89,7 +89,7 @@ module Fluxion::CLI
       when StepResult::Skipped
         stamp event, "#{label}: skipped: #{result.reason}"
       when StepResult::DryRun
-        stamp event, "#{label}: would run: #{result.would_execute.join(' ')}"
+        stamp event, "#{label}: would run: #{result.commands.join("; ", &.join(' '))}"
       when StepResult::Paused
         stamp event, "#{label}: paused (exit #{result.exit_code}): #{result.message}"
       when StepResult::Failure

@@ -207,8 +207,7 @@ module Fluxion::CLI
         finish "#{Style.dim(Symbols.skipped)} #{Style.dim("skipped: #{result.reason}")}"
       when StepResult::DryRun
         finish Style.cyan("would run")
-        preview = result.would_execute
-        @output.puts "        #{Style.dim("$ #{preview.join(' ')}")}" unless preview.empty?
+        result.commands.each { |command| @output.puts "        #{Style.dim("$ #{command.join(' ')}")}" }
       when StepResult::Paused
         finish "#{Style.bold_yellow(Symbols.paused)} #{Style.bold_yellow("paused")}"
         @output.puts "        #{result.message}"

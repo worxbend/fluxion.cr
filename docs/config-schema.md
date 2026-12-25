@@ -858,11 +858,23 @@ an entry declares no checksum; `fluxion doctor` checks it exists.
 ```
 
 `usermod -aG` exits 0 while the *running session* still lacks the group —
-`docker ps` keeps saying permission denied until the user logs out. Fluxion
-detects that by comparing `id -nG` (this process's own credentials, fixed at
-login) against `id -nG <user>` (re-read from the group database) and raises a
-restart checkpoint when they disagree. Set `logoutCheckpoint: false` for
-containers and image builds, where there is no session to log out of.
+`docker ps` keeps saying permission denied until the user logs out. Put the
+step in a phase with `restartPolicy: prompt-logout` (see
+[`restartPolicy`](#restartpolicy)) to have the run stop there and say so.
+`logoutCheckpoint` and `checkpointMessage` are accepted for profiles that
+already carry them, but nothing reads them yet: on their own they do not stop
+the run.
+
+The user is `user:` when given, the invoking user (`SUDO_USER`) when Fluxion
+runs under sudo, and otherwise the account the process runs as, looked up by
+uid — so it is right in a service, a cron job or `docker exec`, where neither
+`USER` nor `LOGNAME` is set.
+
+A member is left alone: the probe reads `id -nG <user>`, and `usermod -aG` for
+a group the user is already in changes neither `/etc/group` nor
+`/etc/gshadow`. A group that does not exist fails the item with
+`group 'x' does not exist; install the package that provides it or set
+createMissing: true` — nothing is created unless the profile asks.
 
 Membership is append-only. There is no removal syntax, and `-docker` or
 `!docker` are rejected rather than ignored: silently dropping a user out of a
@@ -872,8 +884,6 @@ group they depend on is a worse failure than having to run `gpasswd -d` by hand.
 `libvirt`, `kvm`) are created by their own package, so a missing one usually
 means a typo or a package that was not installed — and quietly creating a real
 but useless group hides that.
-
-When Fluxion itself runs under `sudo`, `SUDO_USER` is used rather than `root`.
 
 ### `git-config`
 
@@ -1166,13 +1176,26 @@ mutable tag — anything that can move would make the digest meaningless.
 - name: zsh-default
   kind: default-shell
   spec:
-    shell: /bin/zsh             # `shellPath` is accepted as an alias
-    probeCommand: "getent passwd $USER | cut -d: -f7 | grep -q zsh"
+    shell: /usr/bin/zsh         # `shellPath` is accepted as an alias
 ```
 
-The shell must be an absolute path to an executable. Live execution runs
-`sudo chsh -s <shell> <target-user>` through the same authenticated runner as
-every other privileged effect.
+The shell must be an absolute path to an executable that `/etc/shells` lists.
+`chsh` run by root only warns about an unlisted shell and changes it anyway,
+which leaves an account that display managers and `su` may refuse, so Fluxion
+checks first and fails the item without touching the account. Installing a
+shell's package is what lists it; on Arch `zsh` lists both `/bin/zsh` and
+`/usr/bin/zsh`.
+
+Live execution runs `sudo chsh -s <shell> <target-user>` — through sudo and
+naming the user, because plain `chsh` asks for the user's password on the
+terminal. The target user is resolved as for [`user-groups`](#user-groups).
+
+The built-in probe reads the account's shell with `getent passwd`, so
+`status` reports `drifted: is /bin/bash, want /usr/bin/zsh`, and a
+`probeCommand` is not needed. The same file reached through a symlinked
+directory counts as the same shell (`/bin/zsh` and `/usr/bin/zsh` where `/bin`
+links to `/usr/bin`); a different name does not, even when one is a link to
+the other, as `sh` is to `bash`.
 
 ### Repository kinds
 

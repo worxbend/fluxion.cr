@@ -13,7 +13,7 @@ module Fluxion::Executor
     def commands(step : Step, item : StepItem) : Array(Command)
       groups = step.as(UserGroupsStep)
       _, group = UserGroupsStep.split_item_key(item.key)
-      user = Host.target_user(groups.user)
+      user = Host.require_target_user(groups.user)
 
       commands = [] of Command
       commands << Command.new(["sudo", "groupadd", "-f", group], timeout: TIMEOUT) if groups.create_missing?

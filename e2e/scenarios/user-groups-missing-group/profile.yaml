@@ -1,0 +1,15 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-user-groups-missing-group
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: account
+      steps:
+        - name: groups
+          kind: user-groups
+          spec:
+            groups: [e2e-no-such-group]

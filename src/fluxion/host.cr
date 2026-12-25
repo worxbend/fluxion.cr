@@ -1,3 +1,5 @@
+require "system/user"
+
 module Fluxion
   # Crystal exposes no effective-UID accessor, and the distinction matters:
   # under `sudo` the real UID is still the user's while the effective one is
@@ -149,6 +151,14 @@ module Fluxion
     #
     # Under `sudo` the invoking user is what matters: installing a shell for
     # root when the user ran `sudo fluxion` is never what they meant.
+    #
+    # Otherwise it is whoever the process runs as, read from the account
+    # database by uid. `USER` and `LOGNAME` are only what a login shell
+    # happened to export: `docker exec --user`, a systemd service and a cron
+    # job set neither, and this used to answer "" there — which went straight
+    # into `usermod -aG docker ""` and `chsh -s /bin/zsh ""`. They remain the
+    # fallback for a uid with no passwd entry. Still "" when nothing knows;
+    # `require_target_user` is for callers that cannot proceed without one.
     def target_user(configured : String? = nil) : String
       return configured if configured && !configured.empty?
 
@@ -157,7 +167,26 @@ module Fluxion
         return sudo_user if sudo_user && SAFE_USERNAME.matches?(sudo_user)
       end
 
-      ENV["USER"]? || ENV["LOGNAME"]? || ""
+      account_name || ENV["USER"]?.presence || ENV["LOGNAME"]?.presence || ""
+    end
+
+    # `target_user`, or an error that says what to do — for the commands that
+    # would otherwise be handed an empty user name.
+    def require_target_user(configured : String? = nil) : String
+      user = target_user(configured)
+      return user unless user.empty?
+
+      raise ExecutionError.new(
+        "cannot tell which user to act on: uid #{effective_uid} has no passwd entry " \
+        "and neither USER nor LOGNAME is set")
+    end
+
+    # The passwd entry for the effective uid, when there is one.
+    def account_name : String?
+      System::User.find_by?(id: effective_uid).try(&.username)
+    rescue
+      # A uid with no entry makes some libcs raise rather than answer nil.
+      nil
     end
 
     SAFE_USERNAME = /\A[a-z_][a-z0-9_-]{0,31}\z/

@@ -2,9 +2,10 @@ module Fluxion
   # `type: user-groups` — add a user to supplementary groups.
   #
   # `usermod -aG` exits 0 while the running session still lacks the group, so
-  # this step compares the process's own credentials against the group database
-  # and raises a logout checkpoint when they disagree. Without that, `docker ps`
-  # keeps saying permission denied and nothing explains why.
+  # `docker ps` keeps saying permission denied until the user logs in again.
+  # `logout_checkpoint?` and `checkpoint_message` were meant to stop the run
+  # there; nothing reads them. The stop that does exist is the phase's
+  # `restartPolicy: prompt-logout`, which is what the documentation points at.
   class UserGroupsStep < Step
     getter groups : Array(String)
 

@@ -98,8 +98,14 @@ spec:
 ```
 
 A package list installs in one transaction, and one package per process when
-that fails, so one bad name never loses the rest of the list. Phases run in dependency order, and a phase whose dependency failed is
+that fails, so one bad name never loses the rest of the list. Phases run in
+dependency order, and a phase whose dependency failed on a required step is
 reported as blocked rather than silently skipped.
+
+`fluxion apply` converges: it asks the machine before it runs anything and
+skips what is already there, so applying a profile twice does nothing the
+second time, and applying it after removing a package puts the package back.
+`--force` runs everything regardless.
 
 Steps carry `when` rules, so one profile can do the right thing on Fedora and on
 Arch — see [docs/config-schema.md](docs/config-schema.md).
@@ -131,7 +137,7 @@ gives your editor completion for all of it.
 
 | Command | What it does |
 |---|---|
-| `apply` | Execute a profile |
+| `apply` | Make the host match a profile; safe to repeat |
 | `dry-run` | The same traversal with mutation switched off |
 | `plan` | The execution plan, as text, table, tree, or JSON |
 | `status` | What is installed, missing, unknown, or drifted |

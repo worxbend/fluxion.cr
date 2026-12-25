@@ -42,7 +42,7 @@ For completion and validation in an editor, see
 |---|---:|---|
 | `apiVersion` | yes | `fluxion.dev/v1alpha1`, or the older `initkit.io/v1alpha1`. |
 | `kind` | yes | `WorkstationProfile`. (`ProfileOverlay` documents patch one; see [Composition](#composition-several-files-one-profile).) |
-| `metadata.name` | yes | Profile identity, used for state, reporting, and resume checks. Must not be blank or contain spaces. |
+| `metadata.name` | yes | Profile identity. State is kept per name (`~/.local/share/fluxion/<name>.state.json`), so two profiles on one machine need two names. Must not be blank or contain spaces. |
 | `metadata.labels` | no | Free-form string map. Accepted for your own bookkeeping; Fluxion does not read it. |
 | `spec.target` | no | Declared target OS. Inferred from the host when left out. |
 | `spec.policy` | no | Profile-level execution defaults. |
@@ -571,14 +571,34 @@ spec:
 | `steps` | yes | At least one step. |
 
 Phases are topologically sorted by `dependsOn`, so declaration order is a
-convenience rather than the contract. A phase with
-`execution.continueOnError: false` hard-fails on its first failed step and
-blocks the phases that depend on it. With the default `true`, failures are
-reported but the phase completes and its dependents can still run.
+convenience rather than the contract.
 
-A phase whose `when` is unmet contributes no steps, but each of its steps is
-still reported as skipped with `phase <name> when.<reason>`. A step that
-vanished from `plan` entirely would look like it was never in the profile.
+What a failure stops depends on what failed:
+
+- An item of a step with `continueOnError: true` — the default for package
+  lists and `commands` — is tolerated: the step, the phase and the phases that
+  depend on it carry on.
+- A step with `continueOnError: false` is required. When one of its items
+  fails the step stops, the phase is failed, and every phase that depends on
+  it — directly or through another — is blocked. The failed phase's remaining
+  steps still run.
+- A phase with `execution.continueOnError: false` ends at its first failed
+  item of either sort, failed, and blocks its dependents.
+
+Every failure is reported and makes `apply` exit 5, tolerated or not.
+
+A phase whose `when` names a host fact this machine does not match
+(`distribution`, `osFamily`, `architecture`, …) contributes no steps, but each
+of its steps is still reported as skipped with `phase <name> when.<reason>`. A
+step that vanished from `plan` entirely would look like it was never in the
+profile.
+
+The `commands` and `commandExists` parts of a `when` — on a phase or on a
+step — are asked when the run reaches that phase or step, not when the profile
+is loaded. A phase guarded on `commandExists: flatpak` therefore runs in the
+same `apply` as the earlier phase that installs flatpak; if the tool is still
+missing when the run gets there, its items are reported as skipped with the
+reason and nothing that depends on the phase is blocked.
 
 ### `restartPolicy`
 
@@ -601,17 +621,17 @@ restartPolicy:
 
 `prompt-logout` records completed state, emits a restart-required event, and
 stops so the user can log out and resume deterministically. `apply` then exits
-75, the checkpoint code, so a wrapper running several profiles knows to stop.
-Because the phase is recorded as completed, the next `--skip-already-installed`
-run skips it and does not ask again.
+75, the checkpoint code, so a wrapper running several profiles knows to stop,
+and prints the command to run after logging back in. That next `apply` finds
+every item of the phase already done, so the phase has nothing to ask a logout
+for and the run carries on to the phases after it.
 `requires-new-shell` runs later effects through a fresh login shell wrapper, so
 tools installed into shell startup paths are visible to what follows.
 
 A phase that ran nothing never carries its restart policy: it has nothing for
-the user to log out of. That covers a phase skipped whole, and also one that
-was entered but whose every item was skipped (by a probe under `--re-probe`,
-or from state when the phase holds an assert and so is never skipped whole) or
-that only re-checked asserts. Such a phase is recorded as completed and the run
+the user to log out of. That covers a phase whose `when` is unmet, and also
+one whose every item was skipped (by a probe, or from state for an item with
+no probe) or that only re-checked asserts. Such a phase is recorded as completed and the run
 carries on to the next one. A malformed policy is still reported.
 
 A `prompt-logout` phase that changed the host and then failed or was stopped
@@ -647,7 +667,7 @@ installs:
 | `kind` | yes | One of the ids in the kind table. Surrounding space and case are normalized before lookup. |
 | `description` | no | One line, shown in plans and reports. |
 | `enabled` | no | `false` leaves the step out of the plan. It is still validated, and listed among the skipped entries as `disabled (enabled: false)`. Mostly set from an overlay. |
-| `when` | no | Host condition for this step. |
+| `when` | no | Host condition for this step. Host facts are settled when the profile loads; `commands` / `commandExists` are asked when the run reaches the step, so they see tools installed earlier in the same run. |
 | `execution.continueOnError` | no | Overrides the kind default and `spec.continueOnError`. |
 | `spec` | all but Control | The kind-specific payload. |
 
@@ -656,8 +676,8 @@ Step names are unique profile-wide because they are the handle for
 two different things would make each of those ambiguous.
 
 `spec.probeCommand` is accepted by every kind that has an observable footprint.
-It answers "is this already here" without changing anything, which is what makes
-`--skip-already-installed` and `status` meaningful.
+It answers "is this already here" without changing anything, which is what lets
+`apply` skip the step when it is already done and `status` report it.
 
 A `probeCommand` describes the whole step, not any one item of it. During an
 apply it is asked once, before the first item of the step that it answers for
@@ -990,9 +1010,13 @@ The system package managers. Each takes `packages`, an optional
 
 An action may be a bare string or an object with `action` and `args`.
 
+Actions prepare for the install, so they run when — and only when — at least
+one package of the step is going to be installed; a step whose packages are
+all present runs nothing. They are not recorded in state, and `status` lists
+them as installed with `runs when this step installs a package`.
+
 Actions run first, one process each. The packages that still need installing —
-everything, or with `--skip-already-installed`/`--re-probe` only what the probes
-report missing — then go into one `install` transaction. If that fails, each is
+only what the probes report missing, or everything under `--force` — then go into one `install` transaction. If that fails, each is
 installed in its own process, so a bad name fails only its own item. Each
 package is reported and recorded as its own item either way; the batch's output
 and time are shown against the first package in it.
@@ -1470,8 +1494,7 @@ At least one setting must be present; a step that declares none is a
 configuration mistake, not a no-op. Every setting has a built-in probe that
 reads the current value back — `timedatectl show -p NTP|LocalRTC|Timezone`,
 `hostnamectl --static`, and `localectl status` for each locale variable — so
-under `--skip-already-installed` or `--re-probe` only what actually differs is
-applied, and `status` shows each setting as installed or missing rather than
+only what actually differs is applied, and `status` shows each setting as installed or missing rather than
 unknown. No `probeCommand` is needed; a typed probe takes precedence over one.
 Where the tools cannot answer (a container without systemd), the setting is
 reported unknown and applied.
@@ -1494,6 +1517,13 @@ them. `distUpgrade` and `refreshOnly` are mutually exclusive: one asks for the
 largest possible upgrade and the other for none at all. `distUpgrade` is
 required on rolling releases such as openSUSE Tumbleweed, where a plain `update`
 is the wrong verb.
+
+A system update is never "done": it is not recorded in state and runs on
+every `apply`, and `status` shows it as installed with `runs on every apply`
+rather than as something missing. To run it only when there is something to
+upgrade, give the step a `probeCommand` that exits 0 when the system is
+current — `probeCommand: "! checkupdates >/dev/null"` with `pacman-contrib`
+installed, for example; the probe then decides like any other.
 
 `dnf check-update` exits **100** when updates are available. That is a successful
 outcome and is treated as one — otherwise a refresh step would fail on exactly
@@ -1581,8 +1611,9 @@ requirement with an operator such as `^0.10` is not). The `cargo` asked is the
 one on `PATH`, else the one rustup installs into `$CARGO_HOME/bin`
 (`~/.cargo/bin` when unset), so a shell that has not sourced `~/.cargo/env` still
 gets an answer; with neither, the answer is unknown. The other backends have no built-in probe: their items
-are unknown to `status` and rerun under `--re-probe` unless the step has a
-`probeCommand`, which then answers for every package in the step.
+run once and are then skipped on the record of that run (`status` shows them
+as applied, from state) unless the step has a `probeCommand`, which then
+answers for every package in the step.
 
 ### `toolchain`
 
@@ -1678,9 +1709,8 @@ holds exactly the declared `source` line and, when `signingKeyUrl` is set, the
 `keyring` exists and is not empty. A file at the same path with any other
 content — a vendor package's own line, a hand-written one signed by another
 keyring — is reported as missing, so `status` shows the drift and a run that
-probes the item rewrites it with the declared source and keyring. A plain
-`--skip-already-installed` run still trusts a completion recorded in state;
-`--re-probe` does not.
+probes the item — every `apply` but a `--force`d one — rewrites it with the
+declared source and keyring.
 
 Source options are restricted to `arch` and exactly one `signed-by`, and
 `signed-by` must match the absolute `keyring` path — otherwise the profile
@@ -1804,16 +1834,27 @@ Control kinds describe an interaction rather than an installation, so their
     instructions:
       - Reopen a terminal.
       - Run the resume command printed by Fluxion.
-    resumeFrom: next             # next (default) | current
     exitCode: 75                 # default: 75, between 0 and 255
 ```
 
-Writes a resumable checkpoint and stops cleanly. `resumeFrom: next` records the
-interrupt step as complete; `current` resumes at it.
+Stops the run so you can do what only you can — log out, reboot — and prints
+the command that carries on (`Resume with: fluxion apply -c …`).
 
-Fluxion records the profile's identity and a fingerprint of its configuration in
-state, so a later apply refuses to resume against state written for something
-else. Use `fluxion state reset --force` when discarding it is what you mean.
+A checkpoint stops a run **once**. Reaching it is recorded in state
+(`passedCheckpoints`), so the next `apply` skips what is already done, walks
+past the checkpoint, and runs the steps after it — the rest of its own phase
+and the phases behind. `fluxion state forget --item <step name>` arms it
+again; a machine with no state for the profile stops at it the first time,
+like any other.
+
+If an earlier step of the same phase failed, the run does not stop at the
+checkpoint and does not mark it passed: the phase fails there, `apply` exits 5
+rather than `exitCode`, and the checkpoint is still ahead once the failure is
+fixed. A dry run describes the checkpoint and carries on to describe what
+follows it.
+
+`resumeFrom` (`next` | `current`) is still accepted so existing profiles load,
+and has no effect: both spellings now mean what is described above.
 
 ### `shell-reload`
 
@@ -1845,7 +1886,7 @@ the step and stops the phase unless the phase allows continuation. A profile
 that supplies its own `message` is telling the user how to fix the machine,
 which is the point.
 
-An assert runs on every apply, including `--skip-already-installed` ones. Its
+An assert runs on every apply, converged or not. Its
 pass is never written to state, and a phase that holds an assert is never
 skipped as already complete — the other steps in that phase are still skipped
 item by item from state or their probes. A guard that stops holding fails the

@@ -6,6 +6,9 @@ module Fluxion::Executor
   # "installed" for an item means its declared state holds, and here the
   # declared state is that the package is not there.
   class PackageRemovalProbe < Probe
+    # How a satisfied removal reads wherever a status is printed.
+    ABSENT = "already absent"
+
     def initialize(@packages : Probe = PackageProbe.new, @flatpaks : Probe = FlatpakProbe.new)
     end
 
@@ -15,7 +18,7 @@ module Fluxion::Executor
 
     def probe(item : StepItem, runner : ShellRunner) : InstallationStatus
       case status = presence(item, runner)
-      when InstallationStatus::NotInstalled then InstallationStatus::InstalledByProbe.new(item.key)
+      when InstallationStatus::NotInstalled then InstallationStatus::InstalledByProbe.new(item.key, description: ABSENT)
       when .installed?                      then InstallationStatus::NotInstalled.new(item.key)
       else                                       status
       end

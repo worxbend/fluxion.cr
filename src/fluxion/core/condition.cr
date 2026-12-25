@@ -121,6 +121,18 @@ module Fluxion
       @branches.any?(&.depends_on_path?)
     end
 
+    # The first requirement the host itself does not meet, leaving aside
+    # whether any command is on PATH.
+    #
+    # This is the part of a guard that is settled the moment the profile is
+    # loaded: a machine does not change distribution half-way through a run.
+    # What is on PATH does change — the phase before may be the one that
+    # installs the tool — so the command checks are answered when the entry
+    # is about to run, by `unmet_reason`.
+    def unmet_host_reason(facts : HostFacts) : String?
+      unmet_reason(facts, ->(_command : String) { true })
+    end
+
     # Evaluates against detected host facts. The PATH lookup is injected so
     # `plan` can evaluate conditions without an executor and so specs can drive
     # it deterministically.

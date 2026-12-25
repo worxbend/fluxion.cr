@@ -25,6 +25,7 @@ module Fluxion::Executor
       @probes : ProbeRegistry = ProbeRegistry.default,
       @state : State::Store? = nil,
       @lock_pause : (Time::Span -> Nil)? = nil,
+      @host : HostFacts? = nil,
     )
     end
 
@@ -36,8 +37,17 @@ module Fluxion::Executor
       # Every package manager command of the run waits out a lock another
       # process holds instead of failing on it; see `LockWaitingRunner`.
       runner = LockWaitingRunner.new(@runner, cancellation, pause: @lock_pause)
-      Traversal.new(runner, @executors, @probes, options, listener, cancellation, recorder)
-        .walk(profile, phases)
+      Traversal.new(runner, @executors, @probes, options, listener, cancellation, recorder,
+        @host || Host.facts).walk(profile, phases)
+    end
+
+    # A `--phase` or `--from-phase` that names no phase of the profile.
+    #
+    # Its own class because of who has to tell it apart: it is still an
+    # `ExecutionError` to everything that rescues those, but the CLI reports
+    # it as bad input (exit 2) rather than as something outside Fluxion having
+    # failed (exit 5) — nothing ran, and the fix is on the command line.
+    class UnknownPhaseError < ExecutionError
     end
 
     private def select_phases(profile : Profile, options : RunOptions) : Array(Phase)
@@ -46,7 +56,7 @@ module Fluxion::Executor
       unless options.only_phases.empty?
         unknown = options.only_phases.reject { |name| profile.phase?(name) }
         unless unknown.empty?
-          raise ExecutionError.new(
+          raise UnknownPhaseError.new(
             "Unknown #{Text.singular_or_plural(unknown.size, "phase")}: #{unknown.join(", ")}. " \
             "Valid phases: #{profile.phases.map(&.name).join(", ")}")
         end
@@ -56,7 +66,7 @@ module Fluxion::Executor
       if from = options.from_phase
         index = phases.index { |phase| phase.name == from }
         unless index
-          raise ExecutionError.new(
+          raise UnknownPhaseError.new(
             "Unknown phase: #{from}. Valid phases: #{profile.phases.map(&.name).join(", ")}")
         end
         return phases[index..]
@@ -84,41 +94,56 @@ module Fluxion::Executor
         @listener : ExecutionListener,
         @cancellation : CancellationSignal,
         @recorder : Recorder,
+        @host : HostFacts,
       )
         @summary = RunSummary.new
-        @batch = StepBatch.new
+        @batch = StepBatch.new([] of StepItem)
         @phase_changed_host = false
+        @phase_tolerated_failures = false
       end
 
       def walk(profile : Profile, phases : Array(Phase)) : RunSummary
-        # Buffered state is flushed even when an error escapes the traversal
-        # below. `Recorder` deliberately holds every successful item in memory
-        # and writes once, so without this a run that installed fifty packages
-        # and then hit an unexpected failure recorded none of them — leaving
-        # `--skip-already-installed` useless exactly when it matters most, and
-        # no resume point for a run that got most of the way through.
+        # Before anything touches the host: a state file that cannot be read
+        # is the one thing that says which one-off commands already ran.
+        @recorder.check_state!
+
         begin
           # A source setup configures a repository the packages that follow
           # depend on, so it runs first and a failure there stops the run.
           return @summary unless source_setups_succeeded?(profile)
 
           run_phases(phases)
-
-          # Clearing the resume point says "there is nothing left to do". A
-          # cancelled run reaches here with no phases selected — a profile whose
-          # every phase was filtered out — and has plenty left to do.
-          if @summary.next_phase.nil? && @summary.ok? && !@cancellation.cancelled?
-            @recorder.resume_at(nil)
-          end
+          clear_resume_point if finished_everything?
         ensure
-          @recorder.flush
+          # State is written as each item finishes, so there is nothing to
+          # flush here — only what went wrong doing so to pass on.
+          @recorder.warnings.each { |warning| @summary.warn(warning) }
         end
 
         @summary
       end
 
-      # The phase traversal proper: ordering, blocking, fingerprint skips, and
-      # what each outcome means for the rest of the run.
+      # Clearing the resume point says "there is nothing left to do". A
+      # cancelled run reaches here with no phases selected — a profile whose
+      # every phase was filtered out — and has plenty left to do. So has a run
+      # restricted with `--phase` or `--from-phase`: it finished what it was
+      # asked for, which says nothing about the rest of the profile.
+      private def finished_everything? : Bool
+        @summary.next_phase.nil? && @summary.ok? && !@cancellation.cancelled? &&
+          @options.only_phases.empty? && @options.from_phase.nil?
+      end
+
+      private def clear_resume_point : Nil
+        @recorder.resume_at(nil)
+      end
+
+      # The phase traversal proper: ordering, blocking, guards, and what each
+      # outcome means for the rest of the run.
+      #
+      # No phase is skipped whole on the strength of state. A phase recorded
+      # as completed used to be, which is how a package removed after the run
+      # stayed "done": every item is offered to its probe instead, and a
+      # converged phase costs its probes and nothing else.
       private def run_phases(phases : Array(Phase)) : Nil
         phases.each do |phase|
           if @cancellation.cancelled?
@@ -132,21 +157,23 @@ module Fluxion::Executor
             next
           end
 
-          fingerprint = State::Fingerprint.of(phase)
-          if @recorder.already_completed?(phase, fingerprint)
-            # A completed phase is only skipped while its fingerprint still
-            # matches, so editing a package list makes it run again rather than
-            # being silently considered done.
-            @listener.on_event(ExecutionEvent.phase_started(phase.name))
-            @listener.on_event(ExecutionEvent.phase_completed(phase.name))
+          if reason = unmet_reason(phase.condition)
+            skip_phase(phase, reason)
             next
           end
 
+          fingerprint = State::Fingerprint.of(phase)
           outcome = run_phase(phase)
           settle_logout(phase, outcome)
           case outcome
           in PhaseOutcome::Completed
             @recorder.phase_completed(phase, fingerprint)
+            next
+          in PhaseOutcome::Degraded
+            # Ran to its end with failures the profile said to tolerate. Not
+            # recorded as completed, because it is not; not in `failed_phases`
+            # either, because nothing that depends on it is blocked.
+            @recorder.phase_failed(phase, fingerprint)
             next
           in PhaseOutcome::Failed
             @recorder.phase_failed(phase, fingerprint)
@@ -154,19 +181,23 @@ module Fluxion::Executor
             @listener.on_event(ExecutionEvent.phase_failed(phase.name))
             next
           in PhaseOutcome::LogoutRequired
-            # The phase ran to the end, so it is recorded as completed like any
-            # other: the documented contract of `prompt-logout`. Without this
-            # the phase was never marked done, so every later run re-ran it and
-            # asked for a logout again, and `--skip-already-installed` could
-            # never skip it.
-            @recorder.phase_completed(phase, fingerprint)
+            # The phase ran to the end, so it is recorded like any other that
+            # did — completed, unless it carried failures it tolerated.
+            if @phase_tolerated_failures
+              @recorder.phase_failed(phase, fingerprint)
+            else
+              @recorder.phase_completed(phase, fingerprint)
+            end
             @summary.logout_required = true
             stop_before_next(phases, phase)
             break
           in PhaseOutcome::Halted
-            # An interrupt step: a resume point is recorded, then the run stops
-            # cleanly.
-            stop_before_next(phases, phase)
+            # An interrupt step. The checkpoint itself is on record as passed,
+            # so the resume point is this same phase: the next run walks it
+            # again, skips what is done, passes the checkpoint and reaches the
+            # steps after it.
+            @summary.next_phase = phase.name
+            @recorder.resume_at(phase.name)
             break
           in PhaseOutcome::Cancelled
             cancel_at(phase.name)
@@ -183,15 +214,11 @@ module Fluxion::Executor
       # The single exit for cancellation, so every path that notices the signal
       # records the same resume point and announces it the same way.
       #
-      # The two arms above used to do half of this each: the one between phases
-      # emitted the event without writing the resume point to the state file,
-      # and the one for a phase interrupted mid-flight wrote the resume point
-      # without emitting anything. The second is the path a real Ctrl-C almost
-      # always takes — the signal arrives while a step is running, not in the
-      # window between two phases — and `ExecutionEvent.cancelled` is the only
-      # thing that makes `CLI::Reporter` print "Stopped at your request; state
-      # was saved" and the TUI show its cancellation notice. So the common
-      # interruption saved a resume point that nothing ever told the user about.
+      # `ExecutionEvent.cancelled` is the only thing that makes
+      # `CLI::Reporter` print "Stopped at your request; state was saved" and
+      # the TUI show its cancellation notice, and a real Ctrl-C almost always
+      # arrives while a step is running rather than between two phases — so
+      # both paths come through here.
       private def cancel_at(phase_name : String) : Nil
         @summary.next_phase = phase_name
         @recorder.resume_at(phase_name)
@@ -210,66 +237,171 @@ module Fluxion::Executor
         end
       end
 
+      # Why a `when` guard does not hold right now, or nil when it does (or
+      # there is none).
+      #
+      # Asked when the phase or step is about to run, through the same runner
+      # that runs the commands, so a guard on a tool sees what the run has
+      # installed so far. The host facts in it were already checked when the
+      # profile was loaded and cannot have changed since.
+      private def unmet_reason(condition : Condition?) : String?
+        reason = condition.try(&.unmet_reason(@host) { |command| @runner.command_exists?(command) })
+        return unless reason
+
+        # A preview installs nothing, so a tool an earlier step would have
+        # provided is still missing when the guard is asked. Saying only
+        # "skipped" would be describing the preview, not the apply.
+        @options.read_only? ? "when.#{reason} (yet; asked again when an apply gets here)" : "when.#{reason}"
+      end
+
+      # A phase whose guard is unmet did nothing wrong and nothing at all: it
+      # is neither failed nor recorded, and what depends on it still runs.
+      private def skip_phase(phase : Phase, reason : String) : Nil
+        @listener.on_event(ExecutionEvent.phase_started(phase.name))
+        phase.steps.each { |step| skip_step(step, "phase #{phase.name} #{reason}") }
+        @listener.on_event(ExecutionEvent.phase_completed(phase.name))
+      end
+
+      # Reports every item of a step as skipped, for the one reason they share.
+      private def skip_step(step : Step, reason : String) : Nil
+        @listener.on_event(ExecutionEvent.step_started(step.name))
+        keys = step.items.map(&.key)
+        keys = [step.name] if keys.empty?
+        keys.each do |key|
+          @listener.on_event(ExecutionEvent.item_started(step.name, key))
+          result = StepResult::Skipped.new(key, reason)
+          @listener.on_event(ExecutionEvent.item_completed(step.name, key, result))
+          @summary.record(result)
+        end
+        @listener.on_event(ExecutionEvent.step_completed(step.name))
+      end
+
+      # What a failure stops depends on how the profile declared the thing
+      # that failed:
+      #
+      # * An item of a step with `continueOnError: true` — the default for a
+      #   list of independent things, such as packages — is tolerated. The
+      #   rest of the step, the phase and its dependents carry on; the failure
+      #   is still counted, and still fails the run's exit code.
+      # * A step with `continueOnError: false` is required. Its remaining
+      #   items do not run, the phase is failed, and every phase that depends
+      #   on it is blocked.
+      # * A phase with `execution.continueOnError: false` tolerates nothing:
+      #   the first failure of either sort ends the phase there. With the
+      #   default `true` its remaining steps still run.
+      #
+      # It used to be that any failed item failed the phase and blocked its
+      # dependents, so one mistyped package name in `base` stopped the desktop,
+      # development and dotfiles phases from being attempted at all.
       private def run_phase(phase : Phase) : PhaseOutcome
         @listener.on_event(ExecutionEvent.phase_started(phase.name))
         failed = false
         @phase_changed_host = false
+        @phase_tolerated_failures = false
 
         phase.steps.each do |step|
           return PhaseOutcome::Cancelled if @cancellation.cancelled?
 
-          # An interrupt is a control step, not work: it records where to resume
-          # and stops, rather than running anything.
-          #
-          # A preview describes it instead of obeying it. Stopping here would
-          # leave everything after the checkpoint undescribed, which is the
-          # opposite of what a dry run is for.
           if step.is_a?(InterruptStep)
-            next preview_interrupt(step) if @options.read_only?
-            halt(step)
-            return PhaseOutcome::Halted
+            case checkpoint(step, failed || @phase_tolerated_failures)
+            in Checkpoint::Passed  then next
+            in Checkpoint::Stopped then return PhaseOutcome::Halted
+            in Checkpoint::Refused then return PhaseOutcome::Failed
+            end
+          end
+
+          if reason = unmet_reason(step.condition)
+            skip_step(step, reason)
+            next
           end
 
           step_failed = step_failed?(step)
-          failed ||= step_failed
 
           # Asked after every step, including the last, because the check at the
           # top of the loop cannot see a cancellation that arrived *during* a
           # step: `step_failed?` abandons its item loop on the signal and
           # reports `false` — nothing failed — which is indistinguishable from
           # every item having run. Without this the phase would be announced and
-          # recorded as completed, fingerprint and all, and the next
-          # `--skip-already-installed` run would skip the items that never ran.
+          # recorded as completed.
           #
-          # It comes before the `Failed` return because a signal that arrives
+          # It comes before the failure handling because a signal that arrives
           # during a step which also had a failed item is still a stop the user
           # asked for: the `Failed` arm in `run_phases` records no resume point,
           # while a phase stopped part-way through has to be resumable from
           # itself.
           return PhaseOutcome::Cancelled if @cancellation.cancelled?
-          return PhaseOutcome::Failed if step_failed && !phase.continue_on_step_error?
+          next unless step_failed
+
+          if required?(step) || !phase.continue_on_step_error?
+            failed = true
+          else
+            @phase_tolerated_failures = true
+          end
+          return PhaseOutcome::Failed unless phase.continue_on_step_error?
         end
 
-        # Before the logout branch below for the same reason: the `LogoutRequired` arm
-        # points the resume at the phase *after* this one.
+        # Before the logout branch below: a failed phase points no resume at
+        # the phase after it.
         return PhaseOutcome::Failed if failed
 
         @listener.on_event(ExecutionEvent.phase_completed(phase.name))
 
-        # A phase that ran nothing has nothing for the user to log out of: every
-        # item skipped on a probe or on state, or only asserts re-checked. It
-        # used to ask anyway, so `--re-probe` (which never skips a phase whole)
-        # and any phase holding an assert (never skipped whole either) stopped
-        # at the checkpoint with exit 75 on every run of a converged host.
-        # Unless an earlier run changed the host and stopped before the end of
-        # the phase: that logout is still owed (see `settle_logout`).
+        # A phase that ran nothing has nothing for the user to log out of:
+        # every item skipped on a probe or on state, or only asserts
+        # re-checked. Asking anyway would stop a converged host at the
+        # checkpoint with exit 75 on every run. Unless an earlier run changed
+        # the host and stopped before the end of the phase: that logout is
+        # still owed (see `settle_logout`).
         policy = phase.restart_policy
         if policy.is_a?(RestartPolicy::PromptLogout) && (@phase_changed_host || @recorder.logout_owed?(phase))
           @listener.on_event(ExecutionEvent.restart_required(phase.name, policy.message))
           return PhaseOutcome::LogoutRequired
         end
 
-        PhaseOutcome::Completed
+        @phase_tolerated_failures ? PhaseOutcome::Degraded : PhaseOutcome::Completed
+      end
+
+      # Whether a failure in this step fails its phase. A kind nothing can
+      # carry out always does: that is not one package failing to install.
+      private def required?(step : Step) : Bool
+        !step.continue_on_error? || @executors.for(step).nil?
+      end
+
+      # An interrupt is a control step, not work: it stops the run so the user
+      # can do what only they can — log out, reboot — and run Fluxion again.
+      #
+      # It stops a run once. Reaching it is recorded, and the next run walks
+      # straight past it to the steps behind. Before that record existed the
+      # next run stopped at the same place again, on every run, and nothing
+      # after an interrupt in its phase could ever be reached.
+      #
+      # A preview describes it instead of obeying it: stopping there would
+      # leave everything after the checkpoint undescribed, which is the
+      # opposite of what a dry run is for.
+      private def checkpoint(step : InterruptStep, phase_has_failures : Bool) : Checkpoint
+        if @recorder.checkpoint_passed?(step)
+          report_single_item(step.name, StepResult::Skipped.new(step.name, "checkpoint already passed"))
+          return Checkpoint::Passed
+        end
+
+        if @options.read_only?
+          preview_interrupt(step)
+          return Checkpoint::Passed
+        end
+
+        # "Log out and carry on" is the wrong advice when what came before
+        # the checkpoint did not all work, and marking the checkpoint passed
+        # would let the next run sail past it. The phase fails here instead;
+        # the checkpoint is still ahead once the failure is fixed.
+        if phase_has_failures
+          report_single_item(step.name, StepResult::Skipped.new(step.name,
+            "checkpoint not reached: an earlier step of this phase failed"))
+          return Checkpoint::Refused
+        end
+
+        halt(step)
+        @recorder.checkpoint_reached(step)
+        Checkpoint::Stopped
       end
 
       private def preview_interrupt(step : InterruptStep) : Nil
@@ -295,7 +427,7 @@ module Fluxion::Executor
         @listener.on_event(ExecutionEvent.step_started(step.name))
         any_failed = false
         items = executor.items(step)
-        @batch = StepBatch.new
+        @batch = StepBatch.new(items)
 
         begin
           items.each_with_index do |item, index|
@@ -332,7 +464,7 @@ module Fluxion::Executor
         end
 
         if decision = skip_decision(item)
-          return completed(step.name, item.key, StepResult::Skipped.new(item.key, decision.to_s))
+          return completed(step.name, item.key, StepResult::Skipped.new(item.key, decision))
         end
 
         batch = plan_batch(step, item, executor, later)
@@ -387,7 +519,7 @@ module Fluxion::Executor
       # it of every later item before those items are reached, and a batch
       # that has just installed them must not be answered by a fresh probe
       # that would call them skipped.
-      private def skip_decision(item : StepItem) : InstallationStatus?
+      private def skip_decision(item : StepItem) : String?
         return unless @options.mode.probes?
 
         @batch.decisions.fetch(item.key) do
@@ -395,13 +527,42 @@ module Fluxion::Executor
         end
       end
 
-      private def decide_skip(item : StepItem) : InstallationStatus?
-        if recorded = @recorder.recorded(item)
-          return recorded
+      # Why this item need not run, or nil when it must.
+      #
+      # The host first. Where a probe answers, its answer is the whole answer:
+      # present means skip, absent means run, and what state remembers does
+      # not come into it — state trusted over the host is how a package
+      # removed by hand stayed "installed".
+      #
+      # State speaks only when the host cannot: for an item nothing can probe
+      # (a command with no `probeCommand` has no footprint to look for), and
+      # for one whose probe could not answer this time. Having run it once,
+      # for the same content, is then the only evidence there is, and running
+      # a one-off command again on no evidence is worse than trusting it.
+      private def decide_skip(item : StepItem) : String?
+        return preparation_skip(item) if item.item_type.package_action?
+
+        if @probes.probeable?(item)
+          status = probe(item)
+          return status.to_s if status.installed?
+          return if status.is_a?(InstallationStatus::NotInstalled)
         end
 
-        status = probe(item)
-        status.installed? ? status : nil
+        @recorder.recorded(item).try do |record|
+          "already applied (recorded #{record.installed_at.to_s("%Y-%m-%d")}; no probe to ask)"
+        end
+      end
+
+      # A pre-install action — `pacman -Syu`, `apt-get update` — prepares for
+      # the packages of its step, so it runs exactly when one of them is going
+      # to be installed. It has no state of its own to be "done" in: recorded
+      # once, it was skipped for ever, and the package added to the list a
+      # month later was installed against a month-old database.
+      private def preparation_skip(action : StepItem) : String?
+        packages = @batch.items.reject(&.item_type.package_action?)
+        return if packages.any? { |package| skip_decision(package).nil? }
+
+        "nothing to install"
       end
 
       # A step's own `probeCommand` answers for the whole step, so it is asked
@@ -482,8 +643,19 @@ module Fluxion::Executor
         @summary.record(result)
       end
 
+      private enum Checkpoint
+        # Not a stop: already passed on an earlier run, or only previewed.
+        Passed
+        # Stopped the run, and recorded as passed for the next one.
+        Stopped
+        # Not reached, because the phase had failures before it.
+        Refused
+      end
+
       private enum PhaseOutcome
         Completed
+        # Ran to the end with failures the profile tolerates.
+        Degraded
         Failed
         LogoutRequired
         Halted

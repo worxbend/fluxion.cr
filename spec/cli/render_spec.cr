@@ -133,7 +133,7 @@ describe "plan for a composed profile" do
               "  steps:\n    - name: debloat\n      pacman-packages: {state: absent, packages: [nano]}\n"
     ProfileHelpers.with_files({"base.yaml" => BASE.sub("token: ${FLUXION_SPEC_UNSET_TOKEN}", "a: b"),
                                "laptop.yaml" => LAPTOP, "removal.yaml" => removal}) do |directory|
-      result = invoke(["plan", "-c", directory])
+      result = invoke(["plan", "--no-probe", "-c", directory])
 
       result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
       result.stdout.should match(/package-removal — debloat\n +\S+ remove nano +would run/)

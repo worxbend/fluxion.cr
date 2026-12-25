@@ -46,6 +46,14 @@ describe Fluxion::Executor::PackageRemovalProbe do
       .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
   end
 
+  # The status is what a converging apply prints as the skip reason.
+  it "words a satisfied removal as absent, not as installed" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 1)
+
+    probe.probe(item_of(removal(Fluxion::PackageManager::Pacman, %w[tree]), "tree"), runner)
+      .to_s.should eq("already absent")
+  end
+
   it "has work to do while the package is installed" do
     runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 0, "tree 2.2.1-1\n")
 

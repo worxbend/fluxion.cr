@@ -1,0 +1,30 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-kill-9
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: first
+      steps:
+        - name: early-work
+          kind: commands
+          spec:
+            commands:
+              - name: count-early-run
+                run: "echo early >> $HOME/early.log"
+        - name: early-package
+          kind: pacman-packages
+          spec:
+            packages: [tree]
+    - name: second
+      dependsOn: [first]
+      steps:
+        - name: long-work
+          kind: commands
+          spec:
+            commands:
+              - name: slow-command
+                run: "touch $HOME/slow-started; test -f $HOME/be-quick || sleep 600; touch $HOME/slow-finished"

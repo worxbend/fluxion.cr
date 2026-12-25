@@ -8,10 +8,19 @@ module Fluxion
     getter steps : Array(Step)
     getter restart_policy : RestartPolicy
 
-    # When false, the first failed step hard-fails the phase and blocks every
-    # phase that depends on it. Defaults to true so one bad package does not
-    # abandon the rest of a bootstrap.
+    # When false, the first failed item ends the phase there, fails it, and
+    # blocks every phase that depends on it. With the default true the phase
+    # runs to its end; whether it then counts as failed depends on what
+    # failed — see `Executor::Orchestrator`.
     getter? continue_on_step_error : Bool
+
+    # The phase's `when` guard. Nil when the phase declared none.
+    #
+    # Carried to the run rather than settled when the profile is loaded,
+    # because part of it can change while the run is under way: a guard on a
+    # command an earlier phase installs is unmet at load and met by the time
+    # this phase is reached.
+    getter condition : Condition?
 
     def initialize(
       @name : String,
@@ -20,6 +29,7 @@ module Fluxion
       @restart_policy : RestartPolicy = RestartPolicy::None.new,
       @continue_on_step_error : Bool = true,
       @description : String = "",
+      @condition : Condition? = nil,
     )
     end
 

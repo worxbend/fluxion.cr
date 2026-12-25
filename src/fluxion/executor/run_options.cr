@@ -1,24 +1,31 @@
 module Fluxion::Executor
-  # How much a run is allowed to trust prior knowledge.
+  # What a run asks before it runs an item.
   enum RunMode
-    # Run everything the profile declares, recording what succeeded.
-    RecordOnly
-    # Skip what state or a probe says is already there.
-    SkipInstalled
-    # Ignore state entirely and trust only live probes.
+    # Ask the host. An item its probe finds already satisfied is skipped; one
+    # that nothing can probe runs once and is then skipped for as long as
+    # state records it, for the same content. This is what `fluxion apply`
+    # does: the profile says how the machine should be, and a second apply of
+    # a machine that already is that way does nothing.
+    Converge
+    # Ask nothing and run everything, whatever the host or state say.
+    Force
+    # Ask the host only. State is ignored, so an item with no probe runs again.
     LiveReprobe
 
-    def self.from_options(skip_installed : Bool, reprobe : Bool) : self
-      return LiveReprobe if reprobe
-      skip_installed ? SkipInstalled : RecordOnly
+    def self.from_options(force : Bool, reprobe : Bool) : self
+      return Force if force
+      reprobe ? LiveReprobe : Converge
     end
 
     def probes? : Bool
-      !record_only?
+      !force?
     end
 
+    # Whether state may answer for an item. Only ever for one that has no
+    # probe: where the host can be asked, the host is the truth, and a record
+    # of having installed something says nothing about it still being there.
     def trusts_state? : Bool
-      skip_installed?
+      converge?
     end
   end
 
@@ -42,10 +49,12 @@ module Fluxion::Executor
     # Skip every phase before this one.
     getter from_phase : String?
 
+    # The name state is kept under: the profile's `metadata.name` unless
+    # `--profile` chose another.
     getter profile_name : String
 
     def initialize(
-      @mode : RunMode = RunMode::RecordOnly,
+      @mode : RunMode = RunMode::Converge,
       @dry_run : Bool = false,
       @probe_only : Bool = false,
       @approved : Bool = false,
@@ -73,9 +82,16 @@ module Fluxion::Executor
     property dry_run = 0
     property paused = 0
 
-    # Phases that failed, and phases blocked by a failed dependency.
+    # Phases that failed, and phases blocked by a failed dependency. A phase
+    # whose only failures were tolerated ones — items of a step that declared
+    # `continueOnError: true` — is in neither list: those failures are counted
+    # in `failed` and fail the run, but they block nothing.
     property failed_phases = [] of String
     property blocked_phases = [] of String
+
+    # Things the user has to hear about that are not an item's outcome: state
+    # that could not be read or written.
+    getter warnings = [] of String
 
     # Where to resume from, when the run stopped early.
     property next_phase : String?
@@ -112,6 +128,16 @@ module Fluxion::Executor
 
     def ok? : Bool
       @failed.zero? && @failed_phases.empty?
+    end
+
+    # True when the run stopped before the end of the profile and running it
+    # again is how to carry on: a checkpoint, a logout, a cancellation.
+    def resumable? : Bool
+      @paused > 0 || logout_required? || !@next_phase.nil?
+    end
+
+    def warn(message : String) : Nil
+      @warnings << message unless @warnings.includes?(message)
     end
 
     def to_s(io : IO) : Nil

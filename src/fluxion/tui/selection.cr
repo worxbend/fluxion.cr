@@ -144,6 +144,7 @@ module Fluxion::TUI
           restart_policy: phase.restart_policy,
           continue_on_step_error: phase.continue_on_step_error?,
           description: phase.description,
+          condition: phase.condition,
         )
       end
 

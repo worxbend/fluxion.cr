@@ -133,10 +133,19 @@ module Fluxion
       getter item : String
       getter detected_version : String?
 
-      def initialize(@item : String, @detected_version : String? = nil)
+      # Set when "installed" is the wrong word for a declared state that
+      # holds: a package declared `state: absent` and absent is satisfied,
+      # and a skip reason reading "installed" would say the opposite.
+      getter description : String?
+
+      def initialize(@item : String, @detected_version : String? = nil, @description : String? = nil)
       end
 
       def to_s(io : IO) : Nil
+        if description = @description
+          io << description
+          return
+        end
         io << "installed (probe"
         @detected_version.try { |value| io << ": " << value }
         io << ')'

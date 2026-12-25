@@ -46,14 +46,19 @@ fluxion apply
 
 ## Rerunning
 
-Fluxion records what worked. The second run is cheap:
+Run it again whenever you like:
 
 ```bash
-fluxion apply --skip-already-installed
+fluxion apply
 ```
 
-A completed phase is skipped only while its configuration is unchanged. Add a
-package and that phase runs again — it is not marked done forever.
+`apply` asks the machine before it does anything, and skips what is already
+there. A second run of an unchanged profile executes nothing; add a package
+and only that package is installed; remove one by hand and it comes back.
+Commands that Fluxion has no way to check run once and are remembered — give
+the step a `probeCommand` if you want the machine asked instead.
+
+`fluxion apply --force` runs everything regardless.
 
 ## Seeing where you are
 

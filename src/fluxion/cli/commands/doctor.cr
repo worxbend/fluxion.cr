@@ -25,10 +25,10 @@ module Fluxion::CLI
 
     record Check, level : Level, name : String, detail : String
 
-    @profile_name = "default"
+    @profile_name : String?
 
     def register(parser : OptionParser) : Nil
-      parser.on("--profile=NAME", "State profile name [default: default]") { |value| @profile_name = value }
+      parser.on("--profile=NAME", "State name [default: the profile's metadata.name]") { |value| @profile_name = value }
     end
 
     def run(arguments : Array(String)) : ExitCode

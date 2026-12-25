@@ -1,0 +1,22 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-drift
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: cli-tools
+          kind: pacman-packages
+          spec:
+            packages: [tree, bc]
+        - name: config
+          kind: file-writes
+          spec:
+            files:
+              - name: app-config
+                destination: ${HOME}/drift-app.conf
+                content: "managed=true\n"

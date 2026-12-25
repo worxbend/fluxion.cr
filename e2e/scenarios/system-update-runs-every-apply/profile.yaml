@@ -1,0 +1,22 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-system-update
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: update
+      steps:
+        - name: full-upgrade
+          kind: system-update
+          spec:
+            packageManager: pacman
+        # The pre-install form of the same thing: it prepares for an install,
+        # so it runs with one and not otherwise.
+        - name: tools-after-upgrade
+          kind: pacman-packages
+          spec:
+            actions: [sync-upgrade]
+            packages: [tree]

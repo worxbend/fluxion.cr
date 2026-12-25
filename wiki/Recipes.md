@@ -308,7 +308,9 @@ phases:
           shell: /bin/zsh
 ```
 
-Fluxion records what completed, prints the resume command, and stops cleanly.
+Fluxion records what completed, stops cleanly, and prints the command to run
+after logging back in (`Resume with: fluxion apply -c …`). That run skips what
+is done and carries on behind the checkpoint.
 
 ## Secrets in a step's environment
 

@@ -1,0 +1,17 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-home
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: setup
+      steps:
+        - name: tools
+          kind: commands
+          spec:
+            commands:
+              - name: note
+                run: "echo applied >> $HOME/applied.log"

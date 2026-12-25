@@ -144,6 +144,26 @@ module Fluxion::CLI
       raise Failure.configuration(error.message || "Config validation failed")
     end
 
+    # The name this profile's state is kept under: `--profile` when given,
+    # otherwise the profile's own `metadata.name`.
+    #
+    # It used to be the literal "default" for every profile, so two profiles
+    # applied on one machine wrote the same file — each saw the other's items
+    # as "no longer declared", and a one-off command in one could be skipped
+    # on the strength of a same-named one in the other.
+    protected def state_name(explicit : String?, profile : Profile) : String
+      explicit || State::Store.name_for(profile.name)
+    end
+
+    # The same, for the commands that work on a state file and need no
+    # profile to do it (`state`, `report`): they follow `-c` when it loads,
+    # so `fluxion state show` shows what `fluxion apply` just wrote.
+    protected def state_name(explicit : String?) : String
+      explicit || State::Store.name_for(load_profile.name)
+    rescue Error | File::Error
+      State::Store::DEFAULT_NAME
+    end
+
     # Loads without failing on diagnostics, for the commands that report them.
     protected def load_with_diagnostics : {Profile, Array(Diagnostic)}
       Config::Loader.load_with_diagnostics(@globals.resolved_config_paths, deps.host_facts)

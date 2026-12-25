@@ -62,7 +62,7 @@ module Fluxion::CLI
 
     def self.build(profile : Profile, runner : Executor::ShellRunner,
                    probes : Executor::ProbeRegistry, store : State::Store,
-                   profile_name : String) : self
+                   profile_name : String, host : HostFacts = Host.facts) : self
       # A state file that cannot be read is reported rather than replaced with
       # an empty document: the store raises only for reasons that matter — the
       # file is not a regular file, another account can write to it, its JSON
@@ -78,19 +78,23 @@ module Fluxion::CLI
       # order is preserved through both the sweep and the zip below, so the
       # report reads in the order the profile is written.
       items = [] of StepItem
+      seen = Set(String).new
       declared_steps(profile).each do |step|
         executor = registry.for(step)
         next unless executor
-        executor.items(step).each { |item| items << item }
+        executor.items(step).each do |item|
+          seen << identity(item.step_name, item.key, item.item_type.json_name)
+          # Declared, but not for this host as it stands: `apply` would skip
+          # it, so it is neither missing nor a change.
+          items << item if applies?(profile, step, host, runner)
+        end
       end
 
       statuses = Executor::ProbeSweep.probe_all(items, probes, runner)
 
       entries = [] of Entry
-      seen = Set(String).new
       items.each_with_index do |item, index|
-        seen << identity(item.step_name, item.key, item.item_type.json_name)
-        entries << classify(item, statuses[index], document)
+        entries << classify(item, statuses[index], document, probes.probeable?(item))
       end
 
       # Anything state remembers that the profile no longer declares. Worth
@@ -120,6 +124,17 @@ module Fluxion::CLI
       profile.source_setups.map(&.step) + profile.steps
     end
 
+    # Whether the step's `when` guard, and its phase's, hold right now — asked
+    # the way the orchestrator asks when it reaches the step, commands on PATH
+    # included.
+    private def self.applies?(profile : Profile, step : Step, host : HostFacts,
+                              runner : Executor::ShellRunner) : Bool
+      phase = profile.phases.find(&.steps.includes?(step))
+      [phase.try(&.condition), step.condition].compact.all? do |condition|
+        condition.matches?(host) { |command| runner.command_exists?(command) }
+      end
+    end
+
     private def self.identity(step : String, key : String, type : String) : String
       # A NUL separator, because a step name may contain a space or a
       # slash but never this.
@@ -127,23 +142,10 @@ module Fluxion::CLI
     end
 
     private def self.classify(item : StepItem, status : InstallationStatus,
-                              document : State::Document) : Entry
+                              document : State::Document, probeable : Bool) : Entry
       recorded = document.find(item.step_name, item.key, item.item_type.json_name)
 
-      # The three outcomes a probe can report. `InstalledFromState` is
-      # deliberately not among them: it is built only by the orchestrator's
-      # recorder, for skip decisions during a run, and `status` inspects the
-      # host rather than trusting what a previous run wrote down. State is
-      # still read here — as `recorded` above — but only to compare against
-      # what the probe found, never to assert that something is installed.
-      classification, detail, live = case status
-                                     when InstallationStatus::InstalledByProbe
-                                       {Classification::Installed, status.to_s, status.detected_version}
-                                     when InstallationStatus::Unknown
-                                       {Classification::Unknown, status.reason, nil}
-                                     else
-                                       {Classification::Missing, "not installed", nil}
-                                     end
+      classification, detail, live = probeable ? probed(status) : unprobed(item, document)
 
       # An assert is a check, not something installed, so its detail says
       # which way the check went — and, when it fails, what the profile says
@@ -171,6 +173,44 @@ module Fluxion::CLI
         classification, detail, recorded.try(&.version), live)
     end
 
+    # The three outcomes a probe can report: where the host can be asked, the
+    # host is the whole answer and what state remembers is only compared
+    # against it, never used to assert that something is installed.
+    private def self.probed(status : InstallationStatus) : {Classification, String, String?}
+      case status
+      when InstallationStatus::InstalledByProbe
+        {Classification::Installed, status.to_s, status.detected_version}
+      when InstallationStatus::Unknown
+        {Classification::Unknown, status.reason, nil}
+      else
+        {Classification::Missing, "not installed", nil}
+      end
+    end
+
+    # An item nothing can probe, answered the way `apply` decides it: applied
+    # if state records it for the same content, to be applied otherwise.
+    #
+    # These used to be `unknown` for ever — "no probe registered" — so a
+    # profile with one plain `commands` step could never be reported as
+    # converged, however many times it had been applied, and `diff` listed
+    # the command as a change `apply` was not going to make.
+    private def self.unprobed(item : StepItem, document : State::Document) : {Classification, String, String?}
+      step = item.step
+      if step && step.repeats_every_apply?
+        return {Classification::Installed, "runs on every apply", nil}
+      end
+      if item.item_type.package_action?
+        return {Classification::Installed, "runs when this step installs a package", nil}
+      end
+
+      if record = document.applied(item)
+        return {Classification::Installed,
+                "applied #{record.completed_at.to_s("%Y-%m-%d")} (no probe; from state)", nil}
+      end
+
+      {Classification::Missing, "not applied yet (no probe; runs once)", nil}
+    end
+
     def count(classification : Classification) : Int32
       @entries.count(&.classification.== classification)
     end
@@ -194,17 +234,36 @@ module Fluxion::CLI
   # Commands that report on the host without changing it.
   abstract class ReportingCommand < Command
     @format = Format::Text
-    @profile_name = "default"
+    @profile_name : String?
+    @exit_code = false
 
     def register(parser : OptionParser) : Nil
-      parser.on("--profile=NAME", "State profile name [default: default]") { |value| @profile_name = value }
+      parser.on("--profile=NAME", "State name [default: the profile's metadata.name]") { |value| @profile_name = value }
       format_option(parser, [Format::Text, Format::Json]) { |value| @format = value }
+    end
+
+    # `--exit-code`, for the two commands that answer "is this host in sync".
+    protected def exit_code_option(parser : OptionParser) : Nil
+      parser.on("--exit-code", "Exit 1 when the host does not match the profile") { @exit_code = true }
+    end
+
+    # What a script asking "is this machine in sync?" branches on. Opt-in, so
+    # the many callers that only want the listing keep their exit 0.
+    #
+    # A state-only entry does not count. It is a record of something the
+    # profile no longer declares — worth listing, but nothing `apply` would
+    # act on, so counting it would leave a machine "out of sync" for good the
+    # day a package was dropped from the profile.
+    protected def exit_code_for(report : StatusReport) : ExitCode
+      return ExitCode::Success unless @exit_code
+      report.changes.all?(&.classification.state_only?) ? ExitCode::Success : ExitCode::GeneralFailure
     end
 
     protected def build_report : StatusReport
       profile = load_profile
       StatusReport.build(profile, deps.runner,
-        Executor::ProbeRegistry.for_reports, deps.store, @profile_name)
+        Executor::ProbeRegistry.for_reports, deps.store, state_name(@profile_name, profile),
+        deps.host_facts)
     end
 
     protected def colour_for(classification : StatusReport::Classification, text : String) : String
@@ -252,7 +311,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion status [-c FILE] [--missing|--failed|--summary] [--format text|json]"
+      "fluxion status [-c FILE] [--missing|--failed|--summary] [--exit-code] [--format text|json]"
     end
 
     @summary_only = false
@@ -272,6 +331,7 @@ module Fluxion::CLI
         @filter = StatusReport::Classification::VersionDrift
       end
       parser.on("--failed", "Show missing, unknown, and version-drift items") { @failed = true }
+      exit_code_option(parser)
     end
 
     def run(arguments : Array(String)) : ExitCode
@@ -284,7 +344,7 @@ module Fluxion::CLI
       else             render_text(report, entries)
       end
 
-      ExitCode::Success
+      exit_code_for(report)
     end
 
     # The filters are deliberately not combinable: each answers one question,
@@ -364,7 +424,12 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion diff [-c FILE] [--format text|json]"
+      "fluxion diff [-c FILE] [--exit-code] [--format text|json]"
+    end
+
+    def register(parser : OptionParser) : Nil
+      super
+      exit_code_option(parser)
     end
 
     def run(arguments : Array(String)) : ExitCode
@@ -376,7 +441,7 @@ module Fluxion::CLI
       else             render_text(report)
       end
 
-      ExitCode::Success
+      exit_code_for(report)
     end
 
     private def render_text(report : StatusReport) : Nil

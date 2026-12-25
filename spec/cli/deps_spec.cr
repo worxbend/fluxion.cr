@@ -176,7 +176,9 @@ describe Fluxion::CLI::Deps do
           invoke(["apply", "--no-tui", "-c", path],
             Fluxion::CLI::Deps.new(runner: runner, store: store))
 
-          store.load("default").items.map(&.item_key).should contain("true")
+          # Under the profile's own name, not a "default" every profile shares.
+          store.load("deps-spec").items.map(&.item_key).should contain("true")
+          store.exists?("default").should be_false
         end
       end
     end
@@ -193,7 +195,7 @@ describe Fluxion::CLI::Deps do
           runner.commands.should be_empty
           # A read-only run records nothing: state claiming work was done would
           # make the next real run skip it.
-          store.exists?("default").should be_false
+          store.exists?("deps-spec").should be_false
         end
       end
     end
@@ -212,7 +214,8 @@ describe Fluxion::CLI::Deps do
           deps = Fluxion::CLI::Deps.new(runner: runner, store: store)
           invoke(["apply", "--no-tui", "-c", path], deps)
 
-          result = invoke(["state", "show"], deps)
+          # No name given: `state` follows `-c` to the profile's own state.
+          result = invoke(["state", "show", "-c", path], deps)
           result.stdout.should contain("true")
         end
       end

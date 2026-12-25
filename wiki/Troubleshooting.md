@@ -102,15 +102,18 @@ kinds` and your Fluxion version.
 
 ## A phase is "blocked"
 
-One of its dependencies failed. Fluxion does not run a phase whose prerequisites
-did not complete, because the result would be misleading.
+A phase it depends on failed: a step declared `continueOnError: false` did
+not succeed there, or the phase itself set `execution.continueOnError: false`.
+Fluxion does not run a phase whose prerequisites did not complete, because the
+result would be misleading. A failed item in a step that tolerates failures —
+one package of a list, by default — blocks nothing.
 
 ```bash
 fluxion status --failed
 ```
 
-Fix the failing phase, then rerun with `--skip-already-installed`; the work that
-succeeded is not repeated.
+Fix what failed, then run `fluxion apply` again; the work that succeeded is
+not repeated.
 
 ## The TUI does not appear
 
@@ -134,8 +137,10 @@ fluxion state forget --item git --step core-tools --type package
 fluxion state reset --force  # start over
 ```
 
-Resetting state does not uninstall anything. It only forgets, so the next run
-re-probes.
+State is one file per profile, named for the profile's `metadata.name`;
+`fluxion state path` prints it. Resetting it does not uninstall anything. It
+only forgets: the next run still asks the machine about everything it can
+check, and runs once more the commands it cannot.
 
 ## "\<name\> has not been synced yet"
 

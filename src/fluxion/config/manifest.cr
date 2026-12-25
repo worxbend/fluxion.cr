@@ -211,8 +211,12 @@ module Fluxion::Config
         # A phase whose `when` is unmet contributes no steps, but every one of
         # them is still recorded as skipped: a step that vanishes from `plan`
         # looks like it was never in the profile.
+        #
+        # Only the host facts are settled here. Whether a guard's commands are
+        # on PATH is asked when the phase is about to run, so a phase guarded
+        # on a tool an earlier phase installs runs in the same apply.
         condition = ConditionParser.parse(@context, entry["when"])
-        unmet = condition.try { |declared| @context.unmet_reason(declared) }.try { |reason| "when.#{reason}" }
+        unmet = condition.try(&.unmet_host_reason(@context.host)).try { |reason| "when.#{reason}" }
         unmet = DISABLED if @context.bool?(entry["enabled"]) == false
 
         steps_node = entry["steps"]
@@ -237,6 +241,7 @@ module Fluxion::Config
           restart_policy: restart_policy,
           continue_on_step_error: @context.bool(entry["execution"]["continueOnError"], true),
           description: @context.optional_string(entry["description"]) || "",
+          condition: unmet ? nil : condition,
         )
       end
 
@@ -310,7 +315,10 @@ module Fluxion::Config
       private def skip_reason(entry : Node, phase : String, phase_unmet : String?, condition : Condition?) : String?
         return "phase #{phase} #{phase_unmet}" if phase_unmet
         return DISABLED if @context.bool?(entry["enabled"]) == false
-        condition.try { |declared| @context.unmet_reason(declared) }.try { |unmet| "when.#{unmet}" }
+        # Host facts only: the step keeps its guard, and the run asks whether
+        # its commands are on PATH when it reaches the step — the step before
+        # may be the one that installs them.
+        condition.try(&.unmet_host_reason(@context.host)).try { |unmet| "when.#{unmet}" }
       end
 
       # A selected step that installs with a package manager this host's

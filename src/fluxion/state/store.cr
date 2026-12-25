@@ -105,6 +105,12 @@ module Fluxion::State
     @[JSON::Field(key: "pendingLogout")]
     property pending_logout : Array(String) = [] of String
 
+    # Interrupt steps that have already stopped a run, by step name. A
+    # checkpoint stops a run once; the run after it walks past. Optional in
+    # the file for the same reason as `pendingLogout`.
+    @[JSON::Field(key: "passedCheckpoints")]
+    property passed_checkpoints : Array(String) = [] of String
+
     def initialize(@profile_name : String,
                    @schema_version : Int32 = SCHEMA_VERSION,
                    @last_run_at : Time = Time.utc,
@@ -116,6 +122,25 @@ module Fluxion::State
 
     def find(step : String, key : String, type : String) : ItemRecord?
       @items.find(&.matches?(step, key, type))
+    end
+
+    # The record that says this item was applied, as the profile declares it
+    # now — or nil.
+    #
+    # A step whose work is decided by something outside its item keys — a
+    # delegated tool's config file, a shell script's inline body or remote
+    # sha256 pin, the command behind a named `commands` item — records a
+    # digest of that input, and is only still applied while the digest still
+    # matches. That digest is the only thing Fluxion writes to `checksum`; a
+    # state file that predates it, or one migrated from the Java
+    # implementation, holds something else and the item runs once more.
+    def applied(item : StepItem) : ItemRecord?
+      record = find(item.step_name, item.key, item.item_type.json_name)
+      return unless record
+
+      expected = item.step.try(&.content_digest)
+      return if expected && record.checksum != expected
+      record
     end
 
     def record(item : ItemRecord) : Nil
@@ -148,6 +173,12 @@ module Fluxion::State
       before - @items.size
     end
 
+    # Arms an interrupt checkpoint again, so it stops the next run. False when
+    # no run has stopped at it.
+    def forget_checkpoint(step : String) : Bool
+      !@passed_checkpoints.delete(step).nil?
+    end
+
     def forget_phase(name : String) : Bool
       before = @phases.size
       @phases.reject! { |phase| phase.phase == name }
@@ -156,7 +187,8 @@ module Fluxion::State
     end
 
     def any_recorded? : Bool
-      !@items.empty? || !@phases.empty? || !@next_phase.nil? || !@pending_logout.empty?
+      !@items.empty? || !@phases.empty? || !@next_phase.nil? || !@pending_logout.empty? ||
+        !@passed_checkpoints.empty?
     end
   end
 
@@ -167,6 +199,10 @@ module Fluxion::State
   # another account — it records what is installed on the machine, and a
   # writable one could make Fluxion skip work that was never done.
   class Store
+    # What an unnameable profile's state is kept under, and the one name every
+    # profile shared before state was keyed by `metadata.name`.
+    DEFAULT_NAME = "default"
+
     DIRECTORY_MODE = 0o700
     FILE_MODE      = 0o600
 
@@ -181,6 +217,18 @@ module Fluxion::State
 
     def self.default_root : String
       Paths.data_root
+    end
+
+    # The name a profile's state is kept under: its `metadata.name`, made
+    # safe for a filename.
+    #
+    # Characters outside the safe set become hyphens rather than an error:
+    # the name is the profile author's to choose, and "Dev Laptop" should not
+    # stop an apply. Two names that collapse to the same slug share a file,
+    # which is the price of not escaping.
+    def self.name_for(profile_name : String) : String
+      slug = profile_name.gsub(/[^A-Za-z0-9._-]+/, "-").gsub(/\.{2,}/, ".").strip("-._")
+      slug.empty? ? DEFAULT_NAME : slug
     end
 
     def path(profile : String) : String

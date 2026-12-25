@@ -20,7 +20,7 @@ module Fluxion::Executor
     # profile asks for.
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
       if @probe.probe(item, runner).installed?
-        return StepResult::Skipped.new(item.key, "already absent")
+        return StepResult::Skipped.new(item.key, PackageRemovalProbe::ABSENT)
       end
       run_commands(step, item, runner) { |line| sink.call(line) }
     end

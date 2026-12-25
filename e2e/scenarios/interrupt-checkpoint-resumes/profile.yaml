@@ -1,0 +1,36 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-interrupt-resume
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: session
+      steps:
+        - name: before-checkpoint
+          kind: commands
+          spec:
+            commands:
+              - name: write-a1
+                run: "echo a1 >> $HOME/a1.log"
+        - name: relogin
+          kind: interrupt
+          spec:
+            message: "Log out and back in, then run fluxion again."
+        - name: after-checkpoint
+          kind: commands
+          spec:
+            commands:
+              - name: write-a2
+                run: "echo a2 >> $HOME/a2.log"
+    - name: later
+      dependsOn: [session]
+      steps:
+        - name: later-work
+          kind: commands
+          spec:
+            commands:
+              - name: write-b
+                run: "echo b >> $HOME/b.log"

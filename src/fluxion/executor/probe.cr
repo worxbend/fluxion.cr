@@ -99,6 +99,15 @@ module Fluxion::Executor
       InstallationStatus::Unknown.new(item.key, "probe could not be executed: #{error.message}")
     end
 
+    # Whether anything here can ask the host about this item at all.
+    #
+    # False is not `Unknown`. A probe that could not answer this time may
+    # answer the next; an item nothing can probe never will be answered, and
+    # the record of having run it is the only evidence there is.
+    def probeable?(item : StepItem) : Bool
+      @probes.any?(&.supports?(item))
+    end
+
     # Whether the probe that answers for this item answers for its whole step.
     def answers_for_step?(item : StepItem) : Bool
       @probes.find(&.supports?(item)).try(&.answers_for_step?) || false

@@ -3,7 +3,10 @@ module Fluxion::CLI
   # host.
   #
   # Shares phase ordering and item expansion with `apply`, so what it prints
-  # is what would run rather than a separate description that can drift.
+  # is what would run rather than a separate description that can drift. And
+  # it asks the host, as `apply` does: every item used to be "would run",
+  # including the ones an apply was about to skip as already installed, so
+  # the plan for a converged machine read like the plan for a blank one.
   class PlanCommand < Command
     def name : String
       "plan"
@@ -14,18 +17,36 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion plan [-c FILE] [--format text|table|tree|json]"
+      "fluxion plan [-c FILE] [--no-probe] [--format text|table|tree|json]"
     end
 
+    # What `apply` would do with one item, as far as can be told without
+    # doing it.
+    WOULD_RUN  = "would run"
+    UP_TO_DATE = "up to date"
+    UNKNOWN    = "unknown"
+    NOT_NOW    = "skipped: when is not met"
+    CHECKPOINT = "stops the run once"
+
     @format = Format::Text
+    @probe = true
+    @profile_name : String?
+    @statuses = {} of {String, String} => String
+    @unmet = {} of String => String
 
     def register(parser : OptionParser) : Nil
       format_option(parser, [Format::Text, Format::Table, Format::Tree, Format::Json]) { |value| @format = value }
+      parser.on("--no-probe", "Do not ask the host: list every item as it is declared") { @probe = false }
+      parser.on("--profile=NAME", "State name [default: the profile's metadata.name]") { |value| @profile_name = value }
     end
 
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
       profile = load_profile
+      if @probe
+        @statuses = host_statuses(profile)
+        @unmet = unmet_guards(profile)
+      end
 
       case @format
       when .json?  then render_json(profile)
@@ -35,6 +56,60 @@ module Fluxion::CLI
       end
 
       ExitCode::Success
+    end
+
+    # Every declared item's status on this host, by step name and item key.
+    # The same report `status` and `diff` are views of, so the three cannot
+    # disagree about what is already there.
+    private def host_statuses(profile : Profile) : Hash({String, String}, String)
+      report = StatusReport.build(profile, deps.runner, Executor::ProbeRegistry.for_reports,
+        deps.store, state_name(@profile_name, profile), deps.host_facts)
+
+      report.entries.each_with_object({} of {String, String} => String) do |entry, statuses|
+        statuses[{entry.step, entry.key}] = case entry.classification
+                                            in .installed?, .version_drift? then UP_TO_DATE
+                                            in .missing?                    then WOULD_RUN
+                                            in .unknown?                    then UNKNOWN
+                                            in .state_only?                 then next
+                                            end
+      end
+    end
+
+    # Why each guarded step would be skipped if the run reached it now, by
+    # step name. Asked the way the orchestrator asks: the phase's guard, then
+    # the step's own, commands on PATH included.
+    private def unmet_guards(profile : Profile) : Hash(String, String)
+      facts = deps.host_facts
+      runner = deps.runner
+      reason = ->(condition : Condition?) do
+        condition.try(&.unmet_reason(facts) { |command| runner.command_exists?(command) })
+      end
+
+      profile.phases.each_with_object({} of String => String) do |phase, unmet|
+        phase_reason = reason.call(phase.condition).try { |why| "phase #{phase.name} when.#{why}" }
+        phase.steps.each do |step|
+          why = phase_reason || reason.call(step.condition).try { |text| "when.#{text}" }
+          unmet[step.name] = why if why
+        end
+      end
+    end
+
+    # An interrupt is not work to be done or skipped, and the report holds no
+    # entry for it. Any other item the report left out is one whose `when`
+    # does not hold on this host right now — `apply` asks again when it gets
+    # there.
+    private def status_of(step : Step, item : ItemRef) : String
+      return WOULD_RUN unless @probe
+      return CHECKPOINT if step.halts?
+      @statuses[{item.step_name, item.key}]? || @unmet[step.name]?.try { |why| "skipped: #{why}" } || NOT_NOW
+    end
+
+    private def styled(status : String) : String
+      case status
+      when UP_TO_DATE then Style.green(status)
+      when WOULD_RUN  then Style.cyan(status)
+      else                 Style.yellow(status)
+      end
     end
 
     # -- text ---------------------------------------------------------------
@@ -59,7 +134,7 @@ module Fluxion::CLI
         phase.steps.each do |step|
           puts "  #{Style.cyan(step.kind)} #{Style.dim("—")} #{step.name}"
           step.items.each do |item|
-            puts "    #{Style.dim(Symbols.bullet)} #{item.label}  #{Style.dim("would run")}"
+            puts "    #{Style.dim(Symbols.bullet)} #{item.label}  #{styled(status_of(step, item))}"
           end
         end
 
@@ -100,6 +175,11 @@ module Fluxion::CLI
         "skipped=#{profile.skipped_plan_entries.size} " \
         "items=#{profile.items.size + profile.source_setups.sum(&.items.size)}"
       )
+      return unless @probe
+
+      tally = profile.steps.flat_map { |step| step.items.map { |item| status_of(step, item) } }.tally
+      puts "#{Style.bold("Plan:")} #{tally[WOULD_RUN]? || 0} to run · " \
+           "#{tally[UP_TO_DATE]? || 0} up to date · #{tally[UNKNOWN]? || 0} unknown"
     end
 
     # -- table --------------------------------------------------------------
@@ -108,12 +188,12 @@ module Fluxion::CLI
       rows = [] of {String, String, String, String}
 
       profile.source_setups.each do |setup|
-        setup.items.each { |item| rows << {"source-setup", setup.name, item.label, "would run"} }
+        setup.items.each { |item| rows << {"source-setup", setup.name, item.label, status_of(setup.step, item)} }
       end
 
       profile.ordered_phases.each do |phase|
         phase.steps.each do |step|
-          step.items.each { |item| rows << {phase.name, step.name, item.label, "would run"} }
+          step.items.each { |item| rows << {phase.name, step.name, item.label, status_of(step, item)} }
         end
       end
 
@@ -141,7 +221,7 @@ module Fluxion::CLI
       puts Style.dim("-" * (widths[0] + widths[1] + widths[2] + 6 + 20))
 
       rows.each do |phase, step, item, status|
-        colour = status.starts_with?("skipped") ? Style.yellow(status) : Style.dim(status)
+        colour = status.starts_with?("skipped") ? Style.yellow(status) : styled(status)
         puts "#{phase.ljust(widths[0])}  #{Style.cyan(step.ljust(widths[1]))}  " \
              "#{Style.truncate(item, widths[2]).ljust(widths[2])}  #{colour}"
       end
@@ -214,7 +294,7 @@ module Fluxion::CLI
             "key"         => item.key,
             "displayName" => item.label,
             "type"        => item_type,
-            "status"      => "would run",
+            "status"      => status_of(step, item),
           }
         end,
       }

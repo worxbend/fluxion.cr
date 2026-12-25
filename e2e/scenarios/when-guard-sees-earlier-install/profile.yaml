@@ -1,0 +1,47 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-when-runtime
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: install-tree
+          kind: pacman-packages
+          spec:
+            packages: [tree]
+    - name: uses-tree
+      dependsOn: [base]
+      steps:
+        - name: guarded-by-tree
+          kind: commands
+          when:
+            commands: [tree]
+          spec:
+            commands:
+              - name: list-home
+                run: "tree --version > $HOME/tree-version.txt"
+            probeCommand: "test -s $HOME/tree-version.txt"
+        - name: guarded-by-missing-tool
+          kind: commands
+          when:
+            commandExists: [fluxion-e2e-no-such-tool]
+          spec:
+            commands:
+              - name: never-runs
+                run: "touch $HOME/never.txt"
+    - name: needs-tree-phase
+      dependsOn: [base]
+      when:
+        commandExists: [tree]
+      steps:
+        - name: phase-guarded
+          kind: file-writes
+          spec:
+            files:
+              - name: phase-marker
+                destination: ${HOME}/phase-guarded.txt
+                content: "ran\n"

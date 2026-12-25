@@ -1,15 +1,40 @@
 # Troubleshooting
 
-## "Refusing to apply as root"
+## "Refusing to apply as root" / "Refusing to apply through sudo"
 
-Run it as yourself. Fluxion escalates per step, and there is no safe way to
-drop back to your account for the steps that must not be root-owned — a
-dotfiles checkout or a `~/.cargo` created by root is a mess to unpick.
+Run it as yourself. Fluxion asks sudo for your password itself, once, when a
+step needs root, and there is no safe way to drop back to your account for
+the steps that must not be root-owned — a dotfiles checkout or a `~/.cargo`
+created by root is a mess to unpick.
 
 ```bash
 fluxion apply          # yes
 sudo fluxion apply     # no
 ```
+
+In a real root login that means root — a container build, a fresh install —
+`fluxion apply --allow-root` applies the profile to root's own account.
+
+## "N steps need root, but sudo needs a password and there is nowhere to ask for it" (exit 77)
+
+sudo wants a password and Fluxion has no terminal to let it ask on: a cron
+job, a CI step, a pipe from another tool. Nothing was changed. Either run it
+from a terminal, set `SUDO_ASKPASS` to an askpass helper, or give the account
+a `NOPASSWD` sudoers rule. `fluxion doctor` tells you beforehand which of
+these a given shell is in.
+
+## "sudo accepted the password but does not cache it"
+
+Your sudoers sets `timestamp_timeout=0`, so every privileged command would
+ask again and no session can be kept. Allow a non-zero timeout for the
+account, or use a `NOPASSWD` rule.
+
+## "unable to lock database" after an interrupted run
+
+Should not happen: a command Fluxion gives up on, or that you interrupt, is
+sent SIGINT first so pacman rolls back and removes its lock. If a pacman was
+killed some other way, check that none is running (`pgrep -a pacman`) and
+remove `/var/lib/pacman/db.lck`.
 
 ## "explicit confirmation required; re-run with --yes"
 

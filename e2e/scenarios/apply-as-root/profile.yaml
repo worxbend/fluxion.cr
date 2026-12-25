@@ -1,0 +1,27 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-apply-as-root
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: both-kinds
+      steps:
+        - name: home-file
+          kind: file-writes
+          spec:
+            files:
+              - name: marker
+                destination: ${HOME}/.e2e-as-root.conf
+                content: |
+                  home=${HOME}
+                mode: "0644"
+        - name: root-directory
+          kind: commands
+          spec:
+            commands:
+              - name: opt-dir
+                argv: [sudo, install, -d, -m, "0755", /opt/e2e-as-root]
+            probeCommand: "test -d /opt/e2e-as-root"

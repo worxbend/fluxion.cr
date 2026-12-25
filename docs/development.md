@@ -54,7 +54,10 @@ share mutable state. Build output goes to `.dev/`, which is ignored.
 The specs prove the argv Fluxion builds. `./dev e2e` proves what that argv
 does: each scenario under `e2e/scenarios/` applies a real profile, as an
 ordinary user with passwordless `sudo`, against a real pacman, in a fresh
-`cachyos/cachyos` container (`--os arch` for `archlinux`).
+`cachyos/cachyos` container (`--os arch` for `archlinux`). A scenario can ask
+for the other kind of machine instead — sudo that wants a password, and a
+terminal to type it on (`SUDO=password`, `APPLY_TTY=1`, `/e2e/lib/pty-run`);
+`e2e/README.md` describes both.
 
 For every scenario the runner:
 

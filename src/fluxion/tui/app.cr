@@ -21,11 +21,18 @@ module Fluxion::TUI
 
     record Outcome, summary : Executor::RunSummary, cancelled : Bool
 
-    def run(orchestrator : Executor::Orchestrator, cancellation : CancellationSignal) : Outcome?
+    # `between_screens` runs after the selector has given the terminal back
+    # and before the run screen takes it, with what was selected. It is where
+    # sudo asks for its password, so nothing of this app may be reading the
+    # keyboard while it runs.
+    def run(orchestrator : Executor::Orchestrator, cancellation : CancellationSignal,
+            between_screens : (Profile -> Nil)? = nil) : Outcome?
       selection = Selection.new(@profile)
 
       return unless choose(selection)
       profile = selection.apply
+
+      between_screens.try { |hook| KeyReader.paused { hook.call(profile) } }
 
       execute(profile, orchestrator, cancellation)
     end
@@ -54,25 +61,83 @@ module Fluxion::TUI
     # one still holding the selector's channel won often enough that keys
     # pressed during the run simply vanished.
     def self.start_key_reader(capacity : Int32 = 64) : Channel(CryTUI::KeyEvent)
-      keys = Channel(CryTUI::KeyEvent).new(capacity)
+      KeyReader.start(capacity)
+    end
 
-      spawn do
-        parser = CryTUI::InputParser.new
-        buffer = Bytes.new(1024)
-        loop do
-          read = STDIN.read(buffer)
-          break if read.zero?
-          parser.feed(String.new(buffer[0, read])).each do |event|
-            keys.send(event) if event.is_a?(CryTUI::KeyEvent)
+    # The fiber behind `start_key_reader`, and the means to make it let go of
+    # the keyboard for a while.
+    #
+    # Between the two screens sudo may ask for a password. It reads the
+    # terminal itself; a reader of ours still waiting on the same terminal
+    # would race it for every line typed, and could win — which would both
+    # break the prompt and put the password in this process, the one place it
+    # must never be. A blocked read cannot be called off, so the reader never
+    # blocks for long: it waits `IDLE` at a time and looks at `@@paused`
+    # between waits, and `paused` does not return control to its block until
+    # the reader has said it is no longer in a read.
+    module KeyReader
+      IDLE = 50.milliseconds
+
+      @@paused = false
+      @@parked = true
+      @@started = false
+
+      def self.start(capacity : Int32) : Channel(CryTUI::KeyEvent)
+        keys = Channel(CryTUI::KeyEvent).new(capacity)
+        @@started = true
+        @@parked = false
+        STDIN.read_timeout = IDLE
+
+        spawn do
+          parser = CryTUI::InputParser.new
+          buffer = Bytes.new(1024)
+          loop do
+            next park if @@paused
+            @@parked = false
+
+            read = read_keys(buffer)
+            next unless read
+            break if read.zero?
+            parser.feed(String.new(buffer[0, read])).each do |event|
+              keys.send(event) if event.is_a?(CryTUI::KeyEvent)
+            end
           end
+        rescue IO::Error
+          # The terminal went away mid-run. The draw loop notices when the
+          # channel stops producing and carries on animating, which is the same
+          # thing that happens when nobody is typing.
+        ensure
+          @@parked = true
         end
-      rescue IO::Error
-        # The terminal went away mid-run. The draw loop notices when the
-        # channel stops producing and carries on animating, which is the same
-        # thing that happens when nobody is typing.
+
+        keys
       end
 
-      keys
+      # Runs the block with the keyboard left alone.
+      def self.paused(& : ->) : Nil
+        @@paused = true
+        until @@parked || !@@started
+          sleep 5.milliseconds
+        end
+        begin
+          yield
+        ensure
+          @@paused = false
+        end
+      end
+
+      private def self.park : Nil
+        @@parked = true
+        sleep IDLE
+      end
+
+      # Bytes read, zero at end of input, nil when `IDLE` passed with nothing
+      # typed.
+      private def self.read_keys(buffer : Bytes) : Int32?
+        STDIN.read(buffer)
+      rescue IO::TimeoutError
+        nil
+      end
     end
 
     # Returns false when the user cancelled.
@@ -142,8 +207,12 @@ module Fluxion::TUI
             case screen.handle(event)
             when .cancel?
               # Cooperative: the executor stops at the next item boundary, and
-              # the screen says so meanwhile.
-              cancellation.cancel
+              # the screen says so meanwhile. Asked a second time, the command
+              # that is running is stopped as well — on a fiber of its own,
+              # because stopping waits and the screen has to keep drawing.
+              unless cancellation.cancel
+                spawn { Executor::SystemShellRunner.stop_running }
+              end
               screen.cancelling
             when .exit?
               # Only once there is nothing left to stop. Before that the same

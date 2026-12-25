@@ -51,6 +51,14 @@ mkdir e2e/scenarios/my-thing        # profile.yaml + assert.sh
 less .dev/e2e/latest/my-thing/runner.log
 ```
 
+The test user has passwordless sudo and Fluxion gets no terminal, unless
+`scenario.conf` says `SUDO=password` (sudo asks for `$E2E_SUDO_PASSWORD`) and
+`APPLY_TTY=1` (the applies run on a pty and the password is typed).
+`/e2e/lib/pty-run` drives anything else that needs a terminal — a wrong
+password, Ctrl-C, the TUI — from `assert.sh`. Scripts use `as_root CMD` for
+their own root work; it works in both modes. Never `git stash` in a
+worktree: the stash is shared by every worktree of the repository.
+
 A scenario that fails because Fluxion is wrong stays as written and lists the
 failing checks in `KNOWN_BUGS` (verdict XFAIL). Never weaken an assertion to
 get a pass. Fixing the bug means deleting its `KNOWN_BUGS` entry in the same

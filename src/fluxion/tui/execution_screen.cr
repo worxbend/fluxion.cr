@@ -798,7 +798,7 @@ module Fluxion::TUI
       hints = if @finished
                 "  q or esc to leave · j/k read the run · enter pins a step's output · ? keys"
               elsif @cancelling
-                "  stopping after the current item…"
+                "  stopping after the current item… · q or ctrl-c again interrupts it"
               else
                 "  j/k move · h/l fold · enter pin output · f follow · e failures · o output · " \
                 "? keys · q stop"

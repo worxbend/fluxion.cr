@@ -90,8 +90,29 @@ module Fluxion::CLI
         checks << Check.new(row.values.empty? ? Level::Warn : Level::Pass, "host #{row.matcher}", detail)
       end
 
-      checks << command_check("sudo", required: false)
+      checks << sudo_check
       checks
+    end
+
+    # Says now what `apply` would find out at its first privileged step: can
+    # this account get root from here, and will it be asked for a password.
+    # Never prompts — it asks sudo the same non-interactive question `apply`
+    # asks first, and describes what `apply` would do next.
+    private def sudo_check : Check
+      sudo = deps.sudo
+      return Check.new(Level::Pass, "sudo", "not needed: running as root") if Host.root?
+      unless sudo.installed?
+        return Check.new(Level::Warn, "sudo", "not installed; steps that need root will fail")
+      end
+      return Check.new(Level::Pass, "sudo", "ready, no password needed right now") if sudo.ready?
+      if sudo.terminal?
+        return Check.new(Level::Pass, "sudo", "apply will ask for your password once, on this terminal")
+      end
+      return Check.new(Level::Pass, "sudo", "apply will get the password from SUDO_ASKPASS") if sudo.askpass?
+
+      Check.new(Level::Warn, "sudo",
+        "needs a password, and there is no terminal and no SUDO_ASKPASS: " \
+        "an apply with steps that need root stops with exit 77 before changing anything")
     end
 
     private def state_checks : Array(Check)

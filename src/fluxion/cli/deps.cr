@@ -18,12 +18,21 @@ module Fluxion::CLI
       @runner : Executor::ShellRunner? = nil,
       @store : State::Store? = nil,
       @host_facts : HostFacts? = nil,
+      @sudo : Executor::SudoAuthority? = nil,
     )
     end
 
     # How processes are run. The one seam every executor already depends on.
     def runner : Executor::ShellRunner
       @runner || Executor::SystemShellRunner.new
+    end
+
+    # Who answers for sudo. A command handed a substitute runner gets a
+    # substitute sudo to go with it — one that says no password is needed —
+    # unless it is given its own: a spec that fakes every process must not
+    # have the real sudo consulted, or prompted, behind its back.
+    def sudo : Executor::SudoAuthority
+      @sudo || (@runner ? Executor::FakeSudo.new : Executor::SystemSudo.new)
     end
 
     # Where previous runs recorded what they did.

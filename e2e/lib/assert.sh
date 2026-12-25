@@ -13,6 +13,13 @@
 #   E2E_SCENARIO_DIR  the scenario's own directory (also the cwd)
 #   E2E_PROFILE       the profile being applied
 #   E2E_STATE_DIR     ~/.local/share/fluxion
+#   E2E_SUDO_PASSWORD the test user's password, for SUDO=password scenarios
+#
+# Root: `as_root CMD...`, which works whatever SUDO mode the scenario is in.
+# A bare `sudo` works only in the default, passwordless mode.
+
+# shellcheck source=e2e/lib/root.sh
+source /e2e/lib/root.sh
 
 _e2e_failures=0
 
@@ -50,21 +57,21 @@ pkg_absent() {
 }
 
 file_exists() {
-  if sudo test -f "$1"; then ok "file $1 exists"; else fail "file $1 does not exist"; fi
+  if as_root test -f "$1"; then ok "file $1 exists"; else fail "file $1 does not exist"; fi
 }
 
 dir_exists() {
-  if sudo test -d "$1"; then ok "directory $1 exists"; else fail "directory $1 does not exist"; fi
+  if as_root test -d "$1"; then ok "directory $1 exists"; else fail "directory $1 does not exist"; fi
 }
 
 path_absent() {
-  if sudo test -e "$1" || sudo test -L "$1"; then fail "$1 exists"; else ok "$1 absent"; fi
+  if as_root test -e "$1" || as_root test -L "$1"; then fail "$1 exists"; else ok "$1 absent"; fi
 }
 
 # file_content PATH EXPECTED — the whole file, byte for byte.
 file_content() {
   local actual
-  if ! actual="$(sudo cat "$1" 2>/dev/null && echo x)"; then
+  if ! actual="$(as_root cat "$1" 2>/dev/null && echo x)"; then
     fail "file $1 cannot be read"
     return
   fi
@@ -77,17 +84,17 @@ file_content() {
 
 # file_contains PATH EXTENDED-REGEX
 file_contains() {
-  if sudo grep -Eq -- "$2" "$1" 2>/dev/null; then ok "file $1 matches /$2/"; else fail "file $1 does not match /$2/"; fi
+  if as_root grep -Eq -- "$2" "$1" 2>/dev/null; then ok "file $1 matches /$2/"; else fail "file $1 does not match /$2/"; fi
 }
 
 file_lacks() {
-  if sudo grep -Eq -- "$2" "$1" 2>/dev/null; then fail "file $1 matches /$2/"; else ok "file $1 does not match /$2/"; fi
+  if as_root grep -Eq -- "$2" "$1" 2>/dev/null; then fail "file $1 matches /$2/"; else ok "file $1 does not match /$2/"; fi
 }
 
 # file_mode PATH OCTAL — `file_mode /etc/x.conf 644`; leading zeros ignored.
 file_mode() {
   local actual want
-  actual="$(sudo stat -c '%a' "$1" 2>/dev/null || echo missing)"
+  actual="$(as_root stat -c '%a' "$1" 2>/dev/null || echo missing)"
   want="$2"
   while [[ "$want" == 0?* ]]; do want="${want#0}"; done
   if [[ "$actual" == "$want" ]]; then ok "$1 has mode $want"; else fail "$1 has mode $actual, expected $want"; fi
@@ -96,7 +103,7 @@ file_mode() {
 # file_owner PATH USER:GROUP
 file_owner() {
   local actual
-  actual="$(sudo stat -c '%U:%G' "$1" 2>/dev/null || echo missing)"
+  actual="$(as_root stat -c '%U:%G' "$1" 2>/dev/null || echo missing)"
   if [[ "$actual" == "$2" ]]; then ok "$1 is owned by $2"; else fail "$1 is owned by $actual, expected $2"; fi
 }
 

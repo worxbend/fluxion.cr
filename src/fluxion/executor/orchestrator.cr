@@ -31,7 +31,7 @@ module Fluxion::Executor
 
     def run(profile : Profile, options : RunOptions, listener : ExecutionListener,
             cancellation : CancellationSignal = CancellationSignal.new) : RunSummary
-      phases = select_phases(profile, options)
+      phases = selected_phases(profile, options)
       recorder = Recorder.new(@state, options)
 
       # Every package manager command of the run waits out a lock another
@@ -50,7 +50,10 @@ module Fluxion::Executor
     class UnknownPhaseError < ExecutionError
     end
 
-    private def select_phases(profile : Profile, options : RunOptions) : Array(Phase)
+    # The phases `--phase` and `--from-phase` leave in the run, in order.
+    # Public because the sudo preflight asks the same question before the run
+    # starts, and must get the same answer.
+    def selected_phases(profile : Profile, options : RunOptions) : Array(Phase)
       phases = profile.ordered_phases
 
       unless options.only_phases.empty?

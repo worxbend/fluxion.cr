@@ -160,16 +160,19 @@ run_scenario() {
   local out="$ARTIFACTS/$name"
   mkdir -p "$out"
 
-  local mode timeout started=$SECONDS cid="" verdict=FAIL
+  local mode sudo_mode timeout started=$SECONDS cid="" verdict=FAIL
   mode="$(conf_value "$name" MODE plain)"
+  sudo_mode="$(conf_value "$name" SUDO nopasswd)"
   timeout="$(conf_value "$name" TIMEOUT 900)"
 
   {
-    echo "scenario $name (mode $mode, os $os, image $IMAGE)"
+    echo "scenario $name (mode $mode, sudo $sudo_mode, os $os, image $IMAGE)"
     if ! cid="$(start_container "$mode" "$name")"; then
       echo "could not start the container"
     elif [[ "$mode" == systemd ]] && ! wait_for_systemd "$cid"; then
       echo "fail   harness: systemd mode did not come up" >"$out/result.harness"
+    elif ! docker exec --user root "$cid" /e2e/lib/sudo-mode.sh "$sudo_mode"; then
+      echo "fail   harness: could not set up SUDO=$sudo_mode" >"$out/result.harness"
     else
       local env=()
       mapfile -t env < <(exec_env "$mode")
@@ -238,6 +241,7 @@ if $shell; then
   cid="$(start_container "$mode" "${name:-shell}")"
   trap 'docker rm --force --volumes "$cid" >/dev/null 2>&1 || true' EXIT
   [[ "$mode" == systemd ]] && wait_for_systemd "$cid"
+  [[ -n "$name" ]] && docker exec --user root "$cid" /e2e/lib/sudo-mode.sh "$(conf_value "$name" SUDO nopasswd)"
   mapfile -t env < <(exec_env "$mode")
   workdir=/home/tester
   [[ -n "$name" ]] && workdir="/repo/e2e/scenarios/$name"

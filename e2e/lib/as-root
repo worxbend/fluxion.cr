@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Runs its arguments. The one command the test user may always run through
+# sudo without a password — see sudo-mode.sh — so the harness can read and
+# arrange the machine as root however the scenario's sudo is set up.
+exec "$@"

@@ -450,7 +450,7 @@ spec:
 |---|---|
 | `dryRun` | Config-level dry-run default. The CLI dry-run modes still force non-mutating execution regardless. |
 | `continueOnError` | Default for steps that set neither `execution.continueOnError` nor `spec.continueOnError`. |
-| `requireSudo` | Require a successful sudo preflight before any live mutation. TUI runs may authenticate through the shared sudo session; non-interactive runs need `sudo -n -v` to succeed. Dry runs never authenticate. |
+| `requireSudo` | Unset, Fluxion decides from the selected steps whether the run needs root, and gets a sudo session up front when it does. `true` asks for one even when no step visibly needs root; `false` never asks, and leaves each `sudo -n` to your sudoers rules. Dry runs never authenticate. See [privileges.md](privileges.md). |
 | `statePath` | Compatibility field: accepted, must not be blank, and otherwise ignored. Runtime state uses Fluxion's profile state directory. |
 
 ---
@@ -1175,8 +1175,10 @@ shell's. Pass profile values in through `env` or `args`.
 
 Relative script, working-directory, and `creates` paths resolve from the
 directory holding the profile, which is also the default working directory. The
-interpreter comes from the shebang, falling back to `/bin/bash`, and the script
-runs in a PTY so sudo prompts are handled by the TUI.
+interpreter comes from the shebang, falling back to `/bin/bash`. A script never
+prompts for a sudo password: the run's sudo session is acquired before the
+first step and kept alive, so a `sudo` inside the script finds it valid — see
+[privileges.md](privileges.md).
 
 Items with `confirm` require `fluxion apply --yes`. Neither plain nor TUI
 execution prompts for them; dry-run, plan, and probe-only need no approval.
@@ -1396,7 +1398,8 @@ group they depend on is a worse failure than having to run `gpasswd -d` by hand.
 means a typo or a package that was not installed — and quietly creating a real
 but useless group hides that.
 
-When Fluxion itself runs under `sudo`, `SUDO_USER` is used rather than `root`.
+`apply` does not run under `sudo` at all — see
+[privileges.md](privileges.md#running-fluxion-as-root).
 
 ### `git-config`
 

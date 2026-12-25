@@ -1153,15 +1153,35 @@ and time are shown against the first package in it.
   is; a qualified name is looked up under the package's own name.
 - **There is no `pacman -Sy` on its own.** Refreshing the databases without
   upgrading leaves the next install running against a system older than its
-  databases, which Arch does not support. The actions are all `pacman -Syu`,
-  and `system-update` does not accept `refreshOnly` for pacman.
-- **Stale databases are answered with one `pacman -Syu --needed <packages>`.**
-  When the install fails because the mirror no longer has a file the local
-  sync database names (`failed retrieving file … 404`), Fluxion says so and
-  runs the install again as refresh + upgrade + install in a single
-  transaction. That upgrades the whole system, which is the only supported way
-  to install anything at that point. To choose when the upgrade happens, put a
-  `system-update` step ahead of the packages.
+  databases, which Arch does not support. The actions are all the full
+  upgrade, and `system-update` does not accept `refreshOnly` for pacman.
+- **Every upgrade is keyrings first.** Wherever Fluxion refreshes and
+  upgrades — a `syu` action, the stale-database retry below, the sync after a
+  `pacman-repository` change, `system-update` — it runs the two commands
+  described under [`system-update`](#system-update): the installed keyring
+  packages with `pacman -Sy --needed`, then `pacman -Su`. On a host with no
+  keyring package from a configured repository it is one `pacman -Syu`.
+- **Stale databases are answered with refresh + upgrade + install.** When the
+  install fails because the mirror no longer has a file the local sync
+  database names (`failed retrieving file … 404`), Fluxion says so and runs
+  the install again as `pacman -Su --needed <packages>` behind the keyring
+  refresh (or one `pacman -Syu --needed <packages>`). That upgrades the whole
+  system, which is the only supported way to install anything at that point.
+  To choose when the upgrade happens, put a `system-update` step ahead of the
+  packages. `aur-helper` answers the same failure the same way for the
+  packages it installs with pacman.
+- **A failed upgrade stops every later pacman install of the run.** The
+  refresh can succeed and the upgrade after it fail — a file or package
+  conflict, a signature, a full disk. The system is then older than its
+  databases, and `pacman -S` from there is a partial upgrade. Fluxion asks
+  `pacman -Qu` after any upgrade of its own that failed; while that lists
+  something (packages held back with `IgnorePkg` do not count), every
+  `pacman-packages` and `aur-packages` item and the `aur-helper` step fail
+  with `not installing against databases newer than the system` instead of
+  installing, and nothing is installed one at a time behind a failed retry.
+  Get `sudo pacman -Syu` through and apply again. An upgrade that failed
+  before the databases moved (no network) leaves nothing pending and blocks
+  nothing.
 - **A prompt `--noconfirm` cannot answer fails the item at once.** pacman's
   stdin is closed, and `--noconfirm` answers a conflict ("Remove cronie?
   [y/N]") with no. The item fails with pacman's own explanation — which two
@@ -2070,8 +2090,11 @@ The first names whichever keyring packages the host has installed
 `archlinuxarm-keyring`). On a system that has not been upgraded for a while,
 new packages are signed with keys the installed keyring does not hold yet, and
 a plain `pacman -Syu` stops at "signature is unknown trust" before it reaches
-the keyring package that would have fixed it. A host with none of them
-installed gets a single `pacman -Syu --noconfirm`.
+the keyring package that would have fixed it. Only a keyring package that a
+configured repository still carries is named (`pacman -Qqn`); a host with none
+gets a single `pacman -Syu --noconfirm`. If either command fails with
+upgrades left pending, the pacman and AUR installs later in the run are
+refused — see [pacman specifics](#pacman-specifics).
 
 `refreshOnly: true` is a validation error for pacman: a refresh without the
 upgrade is a partial upgrade. `distUpgrade` has no effect there, since
@@ -2498,15 +2521,17 @@ file copied to `/etc/pacman.conf.fluxion-backup` and the staged one renamed
 over it — one atomic rename, so pacman never reads a half-written file. If the
 check fails, `/etc/pacman.conf` is not touched.
 
-**Synchronising.** After adding or changing an enabled repository Fluxion runs
-`sudo pacman -Syu --noconfirm`: the new database has to be fetched before
+**Synchronising.** After adding or changing an enabled repository Fluxion
+refreshes and upgrades (`pacman -Syu`, keyrings first as `system-update` does
+it): the new database has to be fetched before
 anything can be installed from it, and refreshing without upgrading
 (`pacman -Sy`) would be a partial upgrade. If pacman cannot synchronise with
 the repository configured — an unreachable server, a signature it does not
 trust — the backup is put back and the step fails, because a repository pacman
 cannot use fails every later sync of every repository. If the sync succeeds
-and only the upgrade after it fails, the repository stays and the step fails
-with pacman's output. A step that had nothing to change runs no pacman at all.
+and only the upgrade after it fails, the repository stays, the step fails
+with pacman's output, and later pacman installs in the run are refused until
+the upgrade goes through. A step that had nothing to change runs no pacman at all.
 
 **`signingKey`** makes pacman trust the key the repository signs with, before
 the section is written. The 40-hex `fingerprint` is required. With `url`

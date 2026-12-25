@@ -38,10 +38,16 @@ module Fluxion::Executor
     PACMAN_TIMEOUT = 10.minutes
     CLONE_TIMEOUT  = 5.minutes
 
-    PACMAN_INSTALL = ["sudo", "pacman", "-S", "--needed", "--noconfirm"]
-
     # What makepkg needs to exist at all, and git to fetch the package.
     BUILD_TOOLS = ["base-devel", "git"]
+
+    # A package file makepkg wrote. Not `*.pkg.tar*`: with `sign` in BUILDENV
+    # makepkg leaves a detached `.sig` beside each one, and `pacman -U` given
+    # the signature as a package fails with "unrecognized archive format".
+    PACKAGE_FILE = /\.pkg\.tar(\.\w+)?\z/
+
+    def initialize(@upgrades : PacmanUpgrades = PacmanUpgrades.new)
+    end
 
     def supports?(step : Step) : Bool
       step.is_a?(AurHelperStep)
@@ -84,7 +90,7 @@ module Fluxion::Executor
     private def install_from_repository(helper : AurHelperStep, runner : ShellRunner,
                                         output : Proc(String, Nil)) : Failed?
       output.call("#{helper.command} is in a pacman repository; installing it from there")
-      run(runner, Command.new(PACMAN_INSTALL + [helper.command], timeout: PACMAN_TIMEOUT), output)
+      pacman_install(runner, [helper.command], output)
     end
 
     private def build_from_aur(helper : AurHelperStep, runner : ShellRunner,
@@ -96,7 +102,7 @@ module Fluxion::Executor
         built = File.join(workspace, "packages")
         Dir.mkdir_p(built)
 
-        run(runner, Command.new(PACMAN_INSTALL + BUILD_TOOLS, timeout: PACMAN_TIMEOUT), output) ||
+        pacman_install(runner, BUILD_TOOLS, output) ||
           fetch(helper, clone, runner, output) ||
           install_dependencies(clone, runner, output) ||
           run(runner, makepkg(clone, built, helper.timeout), output) ||
@@ -146,7 +152,7 @@ module Fluxion::Executor
       missing = runner.run(Command.new(["pacman", "-T"] + declared, timeout: PROBE_TIMEOUT)).stdout.split
       return if missing.empty?
 
-      run(runner, Command.new(PACMAN_INSTALL + ["--asdeps"] + missing, timeout: PACMAN_TIMEOUT), output)
+      pacman_install(runner, ["--asdeps"] + missing, output)
     end
 
     # No `--syncdeps` and no `--install`: both make makepkg call sudo itself.
@@ -159,11 +165,35 @@ module Fluxion::Executor
     # A makepkg.conf with `debug` in OPTIONS also produces `<name>-debug`,
     # which nobody asked to have installed.
     private def install_built(built : String, runner : ShellRunner, output : Proc(String, Nil)) : Failed?
-      packages = Dir.glob(File.join(built, "*.pkg.tar*")).reject(&.includes?("-debug-")).sort!
+      packages = Dir.children(built).select { |name| PACKAGE_FILE.matches?(name) && !name.includes?("-debug-") }
+        .map { |name| File.join(built, name) }.sort!
       return {message: "makepkg produced no package in #{built}", exit_code: 1} if packages.empty?
 
       run(runner, Command.new(["sudo", "pacman", "-U", "--needed", "--noconfirm"] + packages,
         timeout: PACMAN_TIMEOUT), output)
+    end
+
+    # `pacman -S` for what the helper or its build needs, on the same terms as
+    # a `pacman-packages` step: not at all while a failed system upgrade
+    # stands, and retried as refresh + upgrade + install when the databases
+    # on disk name files the mirrors no longer have. `aur-helper` is often a
+    # profile's first step, on a machine last synchronised days ago.
+    private def pacman_install(runner : ShellRunner, arguments : Array(String), output : Proc(String, Nil)) : Failed?
+      if refusal = @upgrades.refusal(runner)
+        return {message: refusal, exit_code: 1}
+      end
+
+      command = Command.new(PackageActionTable::PACMAN_INSTALL + arguments, timeout: PACMAN_TIMEOUT)
+      result = runner.run(command) { |line| output.call(line) }
+      if !command.success?(result.exit_code) && PackagesExecutor.stale_sync?(result)
+        output.call(PackagesExecutor::STALE_SYNC_NOTICE)
+        command, result = @upgrades.run(runner, SystemUpdateStep::DEFAULT_TIMEOUT, ["--needed"] + arguments) do |line|
+          output.call(line)
+        end
+      end
+      return if command.success?(result.exit_code)
+
+      {message: "#{command.preview.join(' ')} exited #{result.exit_code}: #{result.detail}", exit_code: result.exit_code}
     end
 
     # nil when the command succeeded, so the stages above chain with `||` and

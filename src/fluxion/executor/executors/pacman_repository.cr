@@ -75,6 +75,9 @@ module Fluxion::Executor
     # the upgrade after it.
     SYNC_FAILED = "failed to synchronize"
 
+    def initialize(@upgrades : PacmanUpgrades = PacmanUpgrades.new)
+    end
+
     def supports?(step : Step) : Bool
       step.is_a?(PacmanRepositoryStep)
     end
@@ -125,9 +128,8 @@ module Fluxion::Executor
     private def synchronise(repository : PacmanRepositoryStep, item : StepItem, runner : ShellRunner,
                             started : Time::Instant, sink : Proc(String, Nil)) : StepResult
       sink.call("synchronising with the new repository and upgrading (pacman -Syu)")
-      result = runner.run(Command.new(PackageActionTable::PACMAN_SYU,
-        timeout: SystemUpdateStep::DEFAULT_TIMEOUT)) { |line| sink.call(line) }
-      return StepResult::Success.new(item.key, Time.instant - started) if result.success?
+      command, result = @upgrades.run(runner, SystemUpdateStep::DEFAULT_TIMEOUT) { |line| sink.call(line) }
+      return StepResult::Success.new(item.key, Time.instant - started) if command.success?(result.exit_code)
 
       unless result.stdout.downcase.includes?(SYNC_FAILED)
         return StepResult::Failure.new(item.key,

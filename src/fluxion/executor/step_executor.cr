@@ -104,15 +104,21 @@ module Fluxion::Executor
       nil
     end
 
-    # A command to run in place of one that failed, and why.
-    record Recovery, command : Command, reason : String
+    # Commands to run, in order, in place of one that failed, and why.
+    record Recovery, commands : Array(Command), reason : String
 
     # What to run instead when `batch_command` failed with `result`, before
     # giving up on the batch and installing one item at a time — or nil,
-    # which is every kind's answer unless it knows a failure that a different
-    # command for the same items gets past.
-    def batch_recovery(step : Step, items : Array(StepItem), result : ProcessResult) : Recovery?
+    # which is every kind's answer unless it knows a failure that different
+    # commands for the same items get past. `runner` is for what only the
+    # host can say about those commands.
+    def batch_recovery(step : Step, items : Array(StepItem), result : ProcessResult, runner : ShellRunner) : Recovery?
       nil
+    end
+
+    # Told when the recovery failed as well, with what its last command
+    # reported, before the items are tried one at a time.
+    def batch_recovery_failed(step : Step, result : ProcessResult, runner : ShellRunner) : Nil
     end
 
     # What a dry run would do.
@@ -171,14 +177,17 @@ module Fluxion::Executor
     end
 
     def self.default : self
+      # One memory of a failed system upgrade for everything that goes
+      # through pacman in this run.
+      upgrades = PacmanUpgrades.new
       new([
-        PackagesExecutor.new,
+        PackagesExecutor.new(upgrades),
         PackageRemovalExecutor.new,
         FlatpakExecutor.new,
-        AurHelperExecutor.new,
+        AurHelperExecutor.new(upgrades),
         ToolPackagesExecutor.new,
         SdkmanExecutor.new,
-        SystemUpdateExecutor.new,
+        SystemUpdateExecutor.new(upgrades),
         UserGroupsExecutor.new,
         GitConfigExecutor.new,
         GitRepoExecutor.new,
@@ -195,7 +204,7 @@ module Fluxion::Executor
         FileWriteExecutor.new,
         AptRepositoryExecutor.new,
         RpmStyleRepositoryExecutor.new,
-        PacmanRepositoryExecutor.new,
+        PacmanRepositoryExecutor.new(upgrades),
         FlatpakRemoteExecutor.new,
         GpgKeyExecutor.new,
         DotbotExecutor.new,

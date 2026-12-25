@@ -13,8 +13,8 @@ module Fluxion
     # Refresh and upgrade are one verb on Arch. `-Sy` on its own leaves the
     # next `pacman -S` installing against databases newer than the system —
     # the partial upgrade pacman does not support — so no table here spells
-    # it without the `u`. The one place that does is `system-update`, which
-    # refreshes the keyrings first and upgrades in the very next command.
+    # it without the `u`. The one place that does is `Executor::PacmanUpgrade`,
+    # which refreshes the keyrings first and upgrades in the very next command.
     PACMAN_SYU     = ["sudo", "pacman", "-Syu", "--noconfirm"]
     ZYPPER_COMMAND = ["sudo", "zypper", "--non-interactive"]
 
@@ -157,17 +157,6 @@ module Fluxion
                in .flatpak? then ["flatpak", "install", "-y"]
                end
       prefix + packages
-    end
-
-    # Argv that refreshes the sync databases, upgrades the system and
-    # installs `packages`, all in one pacman transaction.
-    #
-    # What an install falls back to when the databases on disk name package
-    # files the mirrors have already replaced. Refreshing alone and then
-    # installing would be a partial upgrade; this is the form Arch supports.
-    def sync_install_argv(packages : Array(String)) : Array(String)
-      raise ExecutionError.new("#{config_name} has no refresh-and-install form") unless pacman?
-      PackageActionTable::PACMAN_SYU + ["--needed"] + packages
     end
 
     # Whether a package list is worth installing in one process.

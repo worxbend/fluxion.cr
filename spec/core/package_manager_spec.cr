@@ -27,12 +27,6 @@ describe Fluxion::PackageManager do
     Fluxion::PackageManager::Dnf.query_argv("a/b").should eq(["rpm", "-q", "a/b"])
   end
 
-  it "refreshes, upgrades and installs in one pacman transaction" do
-    Fluxion::PackageManager::Pacman.sync_install_argv(%w[git curl])
-      .should eq(["sudo", "pacman", "-Syu", "--noconfirm", "--needed", "git", "curl"])
-    expect_raises(Fluxion::ExecutionError) { Fluxion::PackageManager::Apt.sync_install_argv(["git"]) }
-  end
-
   it "never refreshes pacman's databases without upgrading" do
     Fluxion::PackageManager::Pacman.supported_actions.each do |name|
       argv, _ = Fluxion::PackageManager::Pacman.action_argv(Fluxion::PackageAction.new(name))

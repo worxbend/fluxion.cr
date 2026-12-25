@@ -192,6 +192,21 @@ describe Fluxion::Executor::PacmanRepositoryExecutor do
     end
   end
 
+  it "remembers that upgrade as failed, for the package steps after it" do
+    with_config("[options]\n") do |config|
+      upgrades = Fluxion::Executor::PacmanUpgrades.new
+      runner = ConfigRunner.new
+      runner.on("pacman -Syu", 1, "error: failed to prepare transaction (conflicting dependencies)")
+      runner.on("pacman -Qu", 0, "glibc 2.40-1 -> 2.41-1\n")
+      step = repository(config)
+      executor = Fluxion::Executor::PacmanRepositoryExecutor.new(upgrades)
+
+      executor.execute(step, executor.items(step).first, runner) { }
+
+      upgrades.standing?.should be_true
+    end
+  end
+
   it "refuses to rewrite a config that is not a regular file" do
     with_config(nil) do |config|
       Dir.mkdir(config)

@@ -1,0 +1,31 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-confirm
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: prepare
+      steps:
+        - name: groundwork
+          kind: commands
+          spec:
+            commands:
+              - name: lay-groundwork
+                run: "echo laid >> $HOME/e2e-confirm-groundwork.log"
+    - name: irreversible
+      dependsOn: [prepare]
+      steps:
+        - name: wipe
+          kind: commands
+          spec:
+            commands:
+              - name: wipe-scratch
+                run: "echo wiped >> $HOME/e2e-confirm-wiped.log"
+                confirm: true
+              - name: already-made
+                run: "touch $HOME/e2e-confirm-made"
+                creates: ~/e2e-confirm-made
+                confirm: true

@@ -1527,7 +1527,12 @@ with a count of what was left out. `apply --show-output` prints every line as it
 arrives.
 
 Items with `confirm` require `fluxion apply --yes`. Neither plain nor TUI
-execution prompts for them; dry-run, plan, and probe-only need no approval.
+execution prompts for them. An `apply` without `--yes` that would run one is
+refused before anything runs (exit 2), naming the items; one whose `confirm`
+items are all done already — recorded, or their `creates` / `unless` holds —
+or are outside the selected phases needs no `--yes`. dry-run, plan and
+probe-only need no approval, and a dry run says of each such item that an
+apply will want `--yes` for it.
 
 A step that runs a single script may put the item's fields directly in `spec`
 instead of using a one-element `scripts` list.

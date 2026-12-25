@@ -82,6 +82,37 @@ module Fluxion::Executor
       phases
     end
 
+    # The items a run with these options would refuse for want of `--yes`,
+    # as `step/item`: those that declare `confirm` and still have work to do.
+    #
+    # Asked before the run so it can be refused whole. Found out on the way,
+    # the item failed where it stood — after everything ahead of it had been
+    # done, which for an item that needs a second look before it runs is the
+    # wrong moment to learn the run was never going to finish.
+    #
+    # A `when` that does not hold now leaves its step out, as the run would;
+    # should an earlier step make it hold, the item is still refused when the
+    # run reaches it.
+    def awaiting_approval(profile : Profile, options : RunOptions) : Array(String)
+      return [] of String if options.approved? || options.read_only?
+
+      host = @host || Host.facts
+      holds = ->(condition : Condition?) do
+        condition.nil? || condition.unmet_reason(host) { |command| @runner.command_exists?(command) }.nil?
+      end
+      still_to_do = pending(options)
+
+      steps = selected_phases(profile, options).select { |phase| holds.call(phase.condition) }.flat_map(&.steps)
+      steps.select { |step| holds.call(step.condition) }.flat_map do |step|
+        executor = @executors.for(step)
+        next [] of String unless executor
+
+        executor.items(step)
+          .select { |item| step.requires_approval?(item.key) && still_to_do.call(item) }
+          .map { |item| "#{step.name}/#{item.key}" }
+      end
+    end
+
     # Answers, before a run starts, whether that run would execute an item.
     #
     # The sudo preflight asks, so that a profile with nothing left to do as
@@ -545,6 +576,10 @@ module Fluxion::Executor
         batch = plan_batch(step, item, executor, later)
 
         if @options.read_only?
+          if step.requires_approval?(item.key) && !@options.approved?
+            @listener.on_event(ExecutionEvent.item_output(step.name, item.key,
+              "declares `confirm`: an apply runs this only with --yes, and refuses to start without it"))
+          end
           preview = batch ? StepResult::DryRun.new(item.key, batch[0].preview) : preview_item(step, item, executor)
           @batch.cover(batch[1]) if batch
           return completed(step.name, item.key, preview)

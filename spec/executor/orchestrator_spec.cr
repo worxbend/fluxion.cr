@@ -640,6 +640,56 @@ describe Fluxion::Executor::Orchestrator do
     summary.succeeded.should eq(1)
   end
 
+  describe "#awaiting_approval" do
+    wipe = Fluxion::ShellCommandStep.new("risky", [
+      Fluxion::ShellCommandItem.new(name: "wipe", shell_command: "rm -rf /tmp/x", confirm: "confirm"),
+      Fluxion::ShellCommandItem.new(name: "tidy", shell_command: "true"),
+    ])
+    subject = profile([
+      phase("base", [packages("tools", "git")] of Fluxion::Step),
+      phase("danger", [wipe] of Fluxion::Step),
+    ])
+    orchestrator = ->(store : Fluxion::State::Store?) do
+      Fluxion::Executor::Orchestrator.new(Fluxion::Executor::FakeShellRunner.new, state: store,
+        host: Fluxion::HostFacts.new)
+    end
+
+    it "names the confirm items a run without --yes would stop at, before it starts" do
+      # The item used to fail where it stood, with `tools` already installed.
+      orchestrator.call(nil).awaiting_approval(subject, Fluxion::Executor::RunOptions.new)
+        .should eq(["risky/wipe"])
+    end
+
+    it "has nothing to say to an approved run, a preview, or a run that leaves the phase out" do
+      asked = orchestrator.call(nil)
+
+      asked.awaiting_approval(subject, Fluxion::Executor::RunOptions.new(approved: true)).should be_empty
+      asked.awaiting_approval(subject, Fluxion::Executor::RunOptions.new(dry_run: true)).should be_empty
+      asked.awaiting_approval(subject, Fluxion::Executor::RunOptions.new(only_phases: ["base"])).should be_empty
+    end
+
+    it "does not ask again for an item that is on record as done" do
+      with_store do |store|
+        run(subject, options: Fluxion::Executor::RunOptions.new(approved: true), store: store)
+
+        orchestrator.call(store).awaiting_approval(subject, Fluxion::Executor::RunOptions.new).should be_empty
+        # --force runs it again, so it is asked for again.
+        orchestrator.call(store).awaiting_approval(subject,
+          Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Force)).should eq(["risky/wipe"])
+      end
+    end
+
+    it "leaves out a step whose `when` does not hold" do
+      guarded = Fluxion::ShellCommandStep.new("risky", [
+        Fluxion::ShellCommandItem.new(name: "wipe", shell_command: "true", confirm: "confirm"),
+      ])
+      guarded.condition = Fluxion::Condition.new(any_commands: ["fluxion-no-such-tool"])
+
+      orchestrator.call(nil).awaiting_approval(profile([phase("danger", [guarded] of Fluxion::Step)]),
+        Fluxion::Executor::RunOptions.new).should be_empty
+    end
+  end
+
   describe "package batching" do
     # On Debian and Ubuntu every dpkg run fires the man-db, desktop and icon
     # triggers and the update-notifier `apt-check` hook, so one process per

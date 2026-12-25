@@ -323,6 +323,8 @@ apply the profile to root itself.
 
 Items marked `confirm` need `--yes`. Fluxion does not prompt for them in
 either mode — a run that waits for input is a run that hangs unattended.
+Without `--yes`, an `apply` that would get to one is refused before it
+starts, with exit 2 and the items' names; nothing is changed.
 
 `apply` also refuses a profile written for another distribution: if a step
 that is selected on this host installs with a distribution package manager the

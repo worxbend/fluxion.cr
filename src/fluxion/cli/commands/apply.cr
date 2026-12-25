@@ -111,6 +111,7 @@ module Fluxion::CLI
 
       header(profile, options) if @format.text?
       session = begin
+        require_approval(profile, options, orchestrator)
         acquire_privileges(profile, options, orchestrator, cancellation, tui: false)
       rescue error : Failure
         # Nothing ran, so the log would be a header and nothing else.
@@ -262,6 +263,21 @@ module Fluxion::CLI
       session
     end
 
+    # Refuses, before anything runs, a run that would reach a `confirm` item
+    # without `--yes` and fail there. Exit 2: nothing ran, and the fix is on
+    # the command line.
+    private def require_approval(profile : Profile, options : Executor::RunOptions,
+                                 orchestrator : Executor::Orchestrator) : Nil
+      waiting = orchestrator.awaiting_approval(profile, options)
+      return if waiting.empty?
+
+      raise Failure.invalid_input(
+        "#{Text.pluralize(waiting.size, "item")} #{waiting.size == 1 ? "declares" : "declare"} `confirm` " \
+        "and #{waiting.size == 1 ? "runs" : "run"} only with --yes: #{waiting.join(", ")}\n" \
+        "Nothing was changed. Look at what #{waiting.size == 1 ? "it does" : "they do"} (fluxion dry-run), " \
+        "then run again with --yes — or leave #{waiting.size == 1 ? "its" : "their"} phase out with --phase.")
+    end
+
     # A profile with nothing left to do as root should not ask for a password
     # just to find that out. Where the run is going to skip what the host or
     # its own record calls done, the same evidence decides here — but only
@@ -339,6 +355,7 @@ module Fluxion::CLI
       # way a shell has it to ask for a password.
       session = nil.as(Executor::SudoSession?)
       authorize = ->(selected : Profile, narrowed : Executor::RunOptions) do
+        require_approval(selected, narrowed, orchestrator)
         session = acquire_privileges(selected, narrowed, orchestrator, cancellation, tui: true)
         nil
       end

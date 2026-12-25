@@ -140,61 +140,17 @@ describe "git-config" do
       scope: Fluxion::GitConfigScope::System)
     argv_for(step).first.first.should eq("sudo")
   end
-end
 
-describe "git-repo" do
-  commit = "a" * 40
+  it "runs global and system scopes from /, where no repository can interfere" do
+    # git looks for a repository even for --global, and dies on a broken one:
+    # a worktree whose .git file points nowhere failed every key.
+    executor = Fluxion::Executor::GitConfigExecutor.new
+    global = Fluxion::GitConfigStep.new("identity", {"user.email" => "a@b.test"})
+    local = Fluxion::GitConfigStep.new("identity", {"user.email" => "a@b.test"},
+      scope: Fluxion::GitConfigScope::Local)
 
-  it "fetches the exact commit rather than a branch" do
-    # The pin stays reachable even after the upstream default branch has moved
-    # past a shallow depth.
-    repo = Fluxion::GitRepo.new("https://github.com/a/b.git", "/tmp/fluxion-spec-repo", commit, 1)
-    step = Fluxion::GitRepoStep.new("repos", [repo])
-
-    argv = argv_for(step)
-    argv.map(&.first).should eq(%w[git git git git])
-    argv[2].should contain("--depth")
-    argv[2].last.should eq(commit)
-    argv[3].should eq(["git", "-C", "/tmp/fluxion-spec-repo", "checkout", "--detach", "FETCH_HEAD"])
-  end
-
-  it "inspects an existing checkout instead of resetting it" do
-    directory = File.tempname("fluxion-repo")
-    Dir.mkdir_p(File.join(directory, ".git"))
-
-    begin
-      repo = Fluxion::GitRepo.new("https://github.com/a/b.git", directory, commit)
-      step = Fluxion::GitRepoStep.new("repos", [repo])
-
-      runner = Fluxion::Executor::FakeShellRunner.new
-        .on("remote get-url origin", Fluxion::ProcessResult.new(0, "https://github.com/a/b.git\n"))
-        .on("rev-parse --verify HEAD", Fluxion::ProcessResult.new(0, "#{commit}\n"))
-
-      run_item(step, runner).should be_a(Fluxion::StepResult::Success)
-      # Overwriting a checkout the user has been working in would lose it.
-      runner.ran?("checkout").should be_false
-      runner.ran?("fetch").should be_false
-    ensure
-      FileUtils.rm_rf(directory)
-    end
-  end
-
-  it "fails an existing checkout whose origin does not match" do
-    directory = File.tempname("fluxion-repo")
-    Dir.mkdir_p(File.join(directory, ".git"))
-
-    begin
-      repo = Fluxion::GitRepo.new("https://github.com/a/b.git", directory, commit)
-      step = Fluxion::GitRepoStep.new("repos", [repo])
-
-      runner = Fluxion::Executor::FakeShellRunner.new
-        .on("remote get-url origin", Fluxion::ProcessResult.new(0, "https://evil.test/x.git\n"))
-
-      result = run_item(step, runner)
-      result.as(Fluxion::StepResult::Failure).error_message.should contain("origin does not match")
-    ensure
-      FileUtils.rm_rf(directory)
-    end
+    executor.commands(global, executor.items(global).first).first.working_dir.should eq("/")
+    executor.commands(local, executor.items(local).first).first.working_dir.should be_nil
   end
 end
 

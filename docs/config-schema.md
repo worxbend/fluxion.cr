@@ -901,9 +901,14 @@ but useless group hides that.
 Every key must be `section.key`; a bare key is rejected here because
 `git config` would reject it too, and a config diagnostic is easier to read than
 a runtime failure. Each key is set individually and probed with
-`git config --get`, so a key already holding the desired value is left alone and
-`fluxion diff` can report drift per key. `system` scope writes `/etc/gitconfig`
-and uses sudo.
+`git config --get`, so `status` and `diff` report drift per key, with both
+values: `drifted: is old@example.com, want you@example.com`. `system` scope
+writes `/etc/gitconfig` and uses sudo.
+
+`global` and `system` are read and written from `/`, not from the directory
+Fluxion was started in: git looks for a repository even for those scopes, and
+fails outright inside one whose `.git` is broken. `local` uses the current
+directory, since that is the repository it means.
 
 ### `git-repo`
 
@@ -929,13 +934,26 @@ shell-style default. Every URL must be HTTPS without user-info, query
 parameters, or a fragment, and every `ref` must be a full immutable 40-hex
 commit — a branch or tag can move, so it cannot pin a checkout.
 
-Fluxion initializes a staged repository, fetches the configured commit directly,
-checks out `FETCH_HEAD` detached, verifies the exact origin and HEAD, then moves
-the checkout into place without overwriting an existing path. The pin stays
-fetchable even after the upstream default branch advances past a shallow
-`depth`. An existing destination is inspection-only: a mismatched origin or HEAD
-fails without pulling, resetting, or overwriting. The legacy `update` field is
-accepted only as `none`. Recursive submodule checkout allows HTTPS only.
+The step ensures each destination is a checkout of that commit:
+
+| At the destination | What apply does |
+|---|---|
+| nothing, or an empty directory | Clones: `git init` in a staging directory beside the destination, `git fetch [--depth N] origin <ref>`, `git checkout --detach FETCH_HEAD`, then a rename into place. Missing parent directories are created. A clone that fails is removed, so the next run starts clean. |
+| a checkout of the same repository at `ref` | Nothing. |
+| a clean checkout of the same repository at another commit | Fetches `ref` and detaches onto it. This is what applying a bumped `ref` does, and how a checkout made by hand or by an older script is adopted. Branches are left where they are, and untracked files are kept. |
+| a repository with no commit yet (an interrupted clone) | Finishes it: fetch and checkout. |
+| a checkout with uncommitted changes to tracked files, at another commit | Refuses: `… has uncommitted changes and is at 1ff3208, not 7bdb7ca; commit or stash them, then apply again`. |
+| a clone whose `origin` is a different URL | Refuses, naming both URLs. A trailing `.git` or `/` is not a difference. |
+| a directory holding anything else | Refuses: `… exists and is not a git repository`. |
+
+`status` and `diff` report the same states: `drifted: at 1ff3208, want
+7bdb7ca`, `drifted: origin is …`, `drifted: the clone was never finished`.
+
+Fetching the commit itself, rather than a branch, keeps the pin reachable after
+the upstream default branch has moved past a shallow `depth`. The legacy
+`update` field is accepted only as `none`. Recursive submodule checkout allows
+HTTPS only. Branches and tags are not accepted as `ref`: there is no "track
+the latest" mode.
 
 ### `systemd-unit`
 

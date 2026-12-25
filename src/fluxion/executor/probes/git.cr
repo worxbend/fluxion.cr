@@ -5,35 +5,51 @@ module Fluxion::Executor
       item.item_type.git_repo?
     end
 
+    READ_ENV = {"GIT_OPTIONAL_LOCKS" => "0"}
+
     def probe(item : StepItem, runner : ShellRunner) : InstallationStatus
       # Through the injected runner rather than `Host` directly: this probe is
       # handed a seam and consulting the real host anyway makes it answer from
       # a different machine than the one a spec is describing.
-      destination = runner.command_exists?("git") ? expand(item.key) : nil
-      return InstallationStatus::Unknown.new(item.key, "git is not on PATH") unless destination
-      return InstallationStatus::NotInstalled.new(item.key) unless Dir.exists?(File.join(destination, ".git"))
+      return InstallationStatus::Unknown.new(item.key, "git is not on PATH") unless runner.command_exists?("git")
+
+      destination = GitDestination.expand(item.key)
+      unless Dir.exists?(File.join(destination, ".git"))
+        return InstallationStatus::NotInstalled.new(item.key, occupied_reason(destination))
+      end
 
       step = item.step.as?(GitRepoStep)
-      repo = step.try(&.repos.find { |candidate| expand(candidate.destination) == destination })
+      repo = step.try(&.repos.find { |candidate| candidate.destination == item.key })
       return InstallationStatus::InstalledByProbe.new(item.key) unless repo
 
-      head = runner.run(Command.new(
-        ["git", "-C", destination, "rev-parse", "--verify", "HEAD"],
-        env: {"GIT_OPTIONAL_LOCKS" => "0"}, timeout: PROBE_TIMEOUT))
+      origin = read(runner, destination, ["remote", "get-url", "origin"])
+      if origin.success? && !GitDestination.same_remote?(origin.stdout, repo.url)
+        return InstallationStatus::NotInstalled.new(item.key, "drifted: origin is #{origin.stdout.strip}")
+      end
 
+      # No commit at all is what a clone cut off before its fetch finished
+      # leaves behind — absent for every purpose, and apply completes it.
+      head = read(runner, destination, ["rev-parse", "--verify", "--quiet", "HEAD"])
       unless head.success?
-        return InstallationStatus::Unknown.new(item.key, "could not read HEAD")
+        return InstallationStatus::NotInstalled.new(item.key, "drifted: the clone was never finished")
       end
 
       # A checkout at the wrong commit is not the configured item, so it counts
       # as absent rather than present-but-stale.
       actual = head.stdout.strip.downcase
-      return InstallationStatus::NotInstalled.new(item.key) unless actual == repo.ref.downcase
-      InstallationStatus::InstalledByProbe.new(item.key, actual[0, 7])
+      return InstallationStatus::InstalledByProbe.new(item.key, actual[0, 7]) if actual == repo.ref.downcase
+      InstallationStatus::NotInstalled.new(item.key, "drifted: at #{actual[0, 7]}, want #{repo.ref[0, 7]}")
     end
 
-    private def expand(path : String) : String
-      path.starts_with?("~/") ? Path.posix(Host.home, path[2..]).normalize.to_s : path
+    # Why there is no checkout, when something else is sitting there.
+    private def occupied_reason(destination : String) : String?
+      return unless File.exists?(destination)
+      return if Dir.exists?(destination) && Dir.empty?(destination)
+      "#{destination} exists and is not a git repository"
+    end
+
+    private def read(runner : ShellRunner, destination : String, arguments : Array(String)) : ProcessResult
+      runner.run(Command.new(["git", "-C", destination] + arguments, env: READ_ENV, timeout: PROBE_TIMEOUT))
     end
   end
 
@@ -54,7 +70,10 @@ module Fluxion::Executor
       step = item.step.as?(GitConfigStep)
       desired = step.try(&.entries[key]?)
 
-      result = runner.run(Command.new(["git", "config", "--#{scope}", "--get", key], timeout: PROBE_TIMEOUT))
+      # From `/` for the scopes that are about no repository — see `GitScope`.
+      working_dir = step.try { |config| GitScope.working_dir(config.scope) } || (scope == "local" ? nil : "/")
+      result = runner.run(Command.new(["git", "config", "--#{scope}", "--get", key],
+        working_dir: working_dir, timeout: PROBE_TIMEOUT))
       unless result.success?
         # `git config --get` exits 1 for "that key is not set", which is a real
         # answer. Any other code — 128 when `--local` is used outside a work
@@ -68,7 +87,7 @@ module Fluxion::Executor
       current = result.stdout.strip
       return InstallationStatus::NotInstalled.new(item.key) if current.empty?
       return InstallationStatus::InstalledByProbe.new(item.key, current) if desired.nil? || current == desired
-      InstallationStatus::NotInstalled.new(item.key)
+      InstallationStatus::NotInstalled.new(item.key, "drifted: is #{current}, want #{desired}")
     end
   end
 end

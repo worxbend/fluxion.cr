@@ -331,6 +331,24 @@ describe Fluxion::Executor::GitConfigProbe do
     status.as(Fluxion::InstallationStatus::InstalledByProbe).detected_version
       .should eq("me@example.test")
   end
+
+  it "reports another value as drift, with both" do
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("git")
+      .on("git config", 0, "old@example.test\n")
+
+    Fluxion::Executor::GitConfigProbe.new
+      .probe(git_config_item("user.email", "me@example.test"), runner)
+      .to_s.should eq("drifted: is old@example.test, want me@example.test")
+  end
+
+  it "asks from / for the global scope" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("git").on("git config", 1, "")
+
+    Fluxion::Executor::GitConfigProbe.new.probe(git_config_item("user.email", "me@example.test"), runner)
+
+    runner.commands.first.working_dir.should eq("/")
+  end
 end
 
 describe Fluxion::Executor::SystemdUnitProbe do

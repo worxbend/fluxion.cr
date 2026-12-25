@@ -52,13 +52,29 @@ module Fluxion
       end
     end
 
-    # The item did not need to run. Never a failure: skipping is the whole
-    # point of `--skip-already-installed`.
+    # The item did not run. Never a failure.
+    #
+    # Two different things end up here, and a summary that adds them together
+    # cannot be read. Most skips mean the work is already there — the package
+    # is installed, the command is on record — and the host is as the profile
+    # asks: `in_place?`. The rest mean it was left out: a `when` that does not
+    # hold here, a checkpoint a failure kept the run from reaching, a unit
+    # that cannot be started where systemd is not running. Those items are not
+    # in the declared state, and nothing went wrong either.
+    #
+    # Said by whoever decides the skip, because only it knows which this is;
+    # a reader of `reason` would be guessing from the wording.
     struct Skipped < StepResult
       getter item : String
       getter reason : String
+      getter? in_place : Bool
 
-      def initialize(@item : String, @reason : String)
+      def initialize(@item : String, @reason : String, @in_place : Bool = true)
+      end
+
+      # Left out on purpose, with the host not (or not known to be) as declared.
+      def self.left_out(item : String, reason : String) : self
+        new(item, reason, in_place: false)
       end
     end
 

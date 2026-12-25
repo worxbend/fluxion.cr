@@ -277,7 +277,7 @@ module Fluxion::Executor
         keys = [step.name] if keys.empty?
         keys.each do |key|
           @listener.on_event(ExecutionEvent.item_started(step.name, key))
-          result = StepResult::Skipped.new(key, reason)
+          result = StepResult::Skipped.left_out(key, reason)
           @listener.on_event(ExecutionEvent.item_completed(step.name, key, result))
           @summary.record(result)
         end
@@ -402,7 +402,7 @@ module Fluxion::Executor
         # would let the next run sail past it. The phase fails here instead;
         # the checkpoint is still ahead once the failure is fixed.
         if phase_has_failures
-          report_single_item(step.name, StepResult::Skipped.new(step.name,
+          report_single_item(step.name, StepResult::Skipped.left_out(step.name,
             "checkpoint not reached: an earlier step of this phase failed"))
           return Checkpoint::Refused
         end

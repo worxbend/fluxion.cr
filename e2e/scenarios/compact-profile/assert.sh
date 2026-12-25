@@ -2,9 +2,11 @@ file_exists "$HOME/compact/marker"
 file_exists "$HOME/compact/named"
 path_absent "$HOME/compact/off"
 
-# The golden check: short and long are one plan, byte for byte.
-short="$(fluxion plan -c "$E2E_PROFILE" --format json)"
-long="$(fluxion plan -c long.yaml --format json)"
+# The golden check: short and long are one plan, byte for byte — but for the
+# one field that says which file the plan was read from.
+plan_of() { fluxion plan -c "$1" --format json | jq -S 'del(.configPath)'; }
+short="$(plan_of "$E2E_PROFILE")"
+long="$(plan_of long.yaml)"
 equals "the compact profile plans exactly what the long form plans" "$short" "$long"
 
 equals "unnamed steps are named <phase>-<kind>" \
@@ -18,4 +20,4 @@ file_contains "$HOME/rendered.yaml" '^ *- name: default$'
 file_contains "$HOME/rendered.yaml" '^ *- name: default-commands$'
 file_contains "$HOME/rendered.yaml" '^ +kind: assert$'
 file_lacks "$HOME/rendered.yaml" '^  steps:'
-equals "the rendered profile plans the same" "$(fluxion plan -c "$HOME/rendered.yaml" --format json)" "$short"
+equals "the rendered profile plans the same" "$(plan_of "$HOME/rendered.yaml")" "$short"

@@ -37,14 +37,16 @@ $ stat -c '%a' "$HOME/.local/state/fluxion/runs" "$HOME"/.local/state/fluxion/ru
 ~ ^600$
 !~ ^6[0-9][1-9]$
 
+# `--force`: the command that succeeded is on record by now, and a plain
+# apply would leave it alone.
 @ show-output-streams-everything
-$ fluxion apply -c "$S/profile.yaml" --show-output
+$ fluxion apply -c "$S/profile.yaml" --show-output --force
 = 5
 ~ quiet-success-output
 ~ noise line 5$
 
 @ json-document
-$ fluxion apply -c "$S/profile.yaml" --format json > run.json; echo "exit=$?"; jq -e '.exitCode == 5 and .ok == false and .mode == "apply" and .profileName == "e2e-diagnostics" and .summary.changed == 1 and .summary.failed == 2 and .blockedPhases == ["after"] and (.logFile | test("/runs/")) and ([.items[] | select(.key == "noisy-failure")][0] | .result == "failed" and .exitCode == 7 and .step == "scripts" and .phase == "work" and (.outputTail | length) > 0)' run.json
+$ fluxion apply -c "$S/profile.yaml" --format json > run.json; echo "exit=$?"; jq -e '.exitCode == 5 and .ok == false and .mode == "apply" and .profileName == "e2e-diagnostics" and .summary.changed == 0 and .summary.unchanged == 1 and .summary.failed == 2 and .blockedPhases == ["after"] and (.logFile | test("/runs/")) and ([.items[] | select(.key == "noisy-failure")][0] | .result == "failed" and .exitCode == 7 and .step == "scripts" and .phase == "work" and (.outputTail | length) > 0)' run.json
 ~ ^exit=5$
 ~ ^true$
 
@@ -53,8 +55,10 @@ $ fluxion apply -c "$S/profile.yaml" --format ndjson > run.ndjson; echo "exit=$?
 ~ ^exit=5$
 ~ ^true$
 
+# A preview asks the same questions an apply does: the command already on
+# record is left out of what would run.
 @ dry-run-json
-$ fluxion dry-run -c "$S/profile.yaml" --format json | jq -e '.mode == "dry-run" and .exitCode == 0 and .summary.wouldRun == 4 and .logFile == null and ([.items[] | .result] | unique == ["would-run"])'
+$ fluxion dry-run -c "$S/profile.yaml" --format json | jq -e '.mode == "dry-run" and .exitCode == 0 and .summary.wouldRun == 3 and .summary.unchanged == 1 and .logFile == null and ([.items[] | .result] | unique == ["unchanged", "would-run"])'
 ~ ^true$
 
 @ dry-run-leaves-no-log

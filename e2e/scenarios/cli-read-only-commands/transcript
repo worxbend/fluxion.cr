@@ -91,13 +91,13 @@ $ fluxion status -c "$S/profile.yaml"
 ~ ^Missing: +0$
 
 @ state
-$ fluxion state path && fluxion state show && fluxion state show --format json | jq -c '.items | length'
-~ /home/tester/\.local/share/fluxion/
+$ fluxion state path -c "$S/profile.yaml" && fluxion state show -c "$S/profile.yaml" && fluxion state show -c "$S/profile.yaml" --format json | jq -c '.items | length'
+~ ^/home/tester/\.local/share/fluxion/e2e-read-only\.state\.json$
 ~ mkdir-workdir
 ~ ^4$
 
 @ report
-$ fluxion report && fluxion report --format json | jq -r .profileName && fluxion report --format html | head -n 1
+$ fluxion report -c "$S/profile.yaml" && fluxion report -c "$S/profile.yaml" --format json | jq -r .profileName && fluxion report -c "$S/profile.yaml" --format html | head -n 1
 ~ ^# Fluxion run report$
 ~ \| make-workdir \| mkdir-workdir \|
 ~ ^<!doctype html>$

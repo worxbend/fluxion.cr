@@ -12,6 +12,9 @@ spec:
         - name: scripts
           kind: commands
           spec:
+            # Required: a `commands` step tolerates a failed item by default,
+            # and then nothing is failed or blocked for the report to list.
+            continueOnError: false
             commands:
               - name: quiet-success
                 run: "echo quiet-success-output"

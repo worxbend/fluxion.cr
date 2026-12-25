@@ -9,7 +9,9 @@ module Fluxion::CLI
   module FailureView
     extend self
 
-    COMMAND_FAILURE = /\A(?<command>.+?) exited (?<code>-?\d+)(?:: (?<detail>.*))?\z/m
+    # `<command> exited <code>`, then what the command printed: after a colon
+    # on the same line, or on the lines below it. Executors write both.
+    COMMAND_FAILURE = /\A(?<command>.+?) exited (?<code>-?\d+)(?:(?:: |\n)(?<detail>.*))?\z/m
 
     # Output lines shown for one failure.
     TAIL_LINES = 20
@@ -18,23 +20,40 @@ module Fluxion::CLI
     COMMAND_WIDTH = 400
 
     # The lines to print under a failed item: the command when the message
-    # names one, then the end of its output.
-    def lines(result : StepResult::Failure, live_tail : Array(String) = [] of String) : Array(String)
+    # names one, then the end of its output. `logged` says whether a run log
+    # holds the lines left out, which is where the reader is then sent.
+    def lines(result : StepResult::Failure, live_tail : Array(String) = [] of String,
+              logged : Bool = true) : Array(String)
       match = COMMAND_FAILURE.match(result.error_message)
-      return tail(result.error_message.lines) unless match
+      return tail(result.error_message.lines, logged) unless match
 
       lines = ["$ #{Style.truncate(match["command"].gsub(/\s+/, ' '), COMMAND_WIDTH)}"]
       detail = match["detail"]?.try(&.lines) || [] of String
-      lines.concat(tail(detail.empty? ? live_tail : detail))
+      lines.concat(tail(detail.empty? ? live_tail : detail, logged))
     end
 
-    # One line over the limit is let through: an executor has already cut a
-    # long output to its last lines and says so in a line of its own, and
-    # cutting that line off again would replace its count with "1 earlier".
-    private def tail(lines : Array(String)) : Array(String)
+    # The last `TAIL_LINES`, under one line saying how many came before.
+    #
+    # An executor that quotes a long output has already cut it, and says so in
+    # a line of its own (`Executor::FailureOutput`). That line is replaced
+    # rather than repeated — two counts for one cut, one pointing at a flag
+    # and one at a file, read as two different things having been left out.
+    # Whatever stands before it is the executor's own words and is kept.
+    private def tail(lines : Array(String), logged : Bool) : Array(String)
       kept = lines.map(&.rstrip).reject(&.empty?)
-      return kept if kept.size <= TAIL_LINES + 1
-      ["… #{kept.size - TAIL_LINES} earlier lines are in the run log"] + kept.last(TAIL_LINES)
+      cut = kept.index(&.matches?(Executor::FailureOutput::OMISSION))
+      head = cut ? kept[0...cut] : [] of String
+      body = cut ? kept[(cut + 1)..] : kept
+      omitted = cut ? Executor::FailureOutput::OMISSION.match!(kept[cut])["omitted"].to_i : 0
+
+      if body.size > TAIL_LINES
+        omitted += body.size - TAIL_LINES
+        body = body.last(TAIL_LINES)
+      end
+      return head + body if omitted == 0
+
+      note = logged ? "earlier lines are in the run log" : "earlier lines omitted"
+      head + ["… #{omitted} #{note}"] + body
     end
   end
 
@@ -62,6 +81,7 @@ module Fluxion::CLI
       @spinner = Spinner.new(@output)
       @pending_phase = nil.as(String?)
       @tail = Deque(String).new
+      @item = nil.as(String?)
     end
 
     def on_event(event : ExecutionEvent) : Nil
@@ -141,6 +161,7 @@ module Fluxion::CLI
       # that line in place until it does.
       @spinner.start(event.item)
       @open_item = true
+      @item = event.item
     end
 
     private def item_output(event : ExecutionEvent) : Nil
@@ -180,6 +201,9 @@ module Fluxion::CLI
         @output.puts "        #{result.message}"
       end
       @tail.clear
+      # An outcome reported for something that never started as an item — a
+      # checkpoint already passed — must not borrow the last item's name.
+      @item = nil
     end
 
     def self.print_failure_lines(io : IO, lines : Array(String)) : Nil
@@ -196,11 +220,18 @@ module Fluxion::CLI
     end
 
     # Prints the closing half of an open item line.
+    #
+    # Output or a notice printed since the item started has ended that line.
+    # The outcome then names the item again: under a screenful of a package
+    # manager's output a bare "failed" says nothing about what did, and a
+    # line that reads `name ... failed` is what a script greps for.
     private def finish(text : String) : Nil
       if @open_item
         @spinner.stop
         @output.puts text
         @open_item = false
+      elsif item = @item
+        @output.puts "#{Spinner::INDENT}#{Style.dim(Symbols.running)} #{item} ... #{text}"
       else
         @output.puts "      #{text}"
       end
@@ -275,7 +306,8 @@ module Fluxion::CLI
       failures.each do |entry|
         result = entry.result.as(StepResult::Failure)
         io.puts "  #{Style.red(Symbols.failure)} #{entry.step}/#{entry.key} #{Style.dim("(exit #{result.exit_code})")}"
-        Reporter.print_failure_lines(io, FailureView.lines(result, entry.output_tail)) if details
+        next unless details
+        Reporter.print_failure_lines(io, FailureView.lines(result, entry.output_tail, logged: !@log_path.nil?))
       end
     end
   end

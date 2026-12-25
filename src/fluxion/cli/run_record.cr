@@ -26,7 +26,7 @@ module Fluxion::CLI
         when StepResult::DryRun  then "would-run"
         when StepResult::Paused  then "paused"
         when StepResult::Skipped
-          RunCounts.condition_skip?(outcome.reason) ? "skipped" : "unchanged"
+          outcome.in_place? ? "unchanged" : "skipped"
         else
           "unknown"
         end
@@ -78,8 +78,10 @@ module Fluxion::CLI
   # purpose, and what went wrong.
   #
   # The numbers are the orchestrator's (`RunSummary`); this only sorts them.
-  # "skipped" is kept for work a `when` excluded, because lumping that in with
-  # "already installed" is what made a converged run's summary unreadable.
+  # "skipped" is kept for work that was left out — a `when` that does not hold
+  # here, a checkpoint not reached — because lumping that in with "already
+  # installed" is what made a converged run's summary unreadable. Which of
+  # the two a skip is, the result says itself (`StepResult::Skipped#in_place?`).
   record RunCounts,
     changed : Int32,
     unchanged : Int32,
@@ -88,23 +90,14 @@ module Fluxion::CLI
     would_run : Int32,
     paused : Int32,
     blocked_phases : Int32 do
-    # Reasons the orchestrator gives when a condition, not the host's state,
-    # kept an item from running: `when.<fact> …` for a step's own guard,
-    # `phase NAME when.<fact> …` for its phase's.
-    CONDITION_REASON = /\A(?:phase .+? )?(?:when\b|condition\b)/i
-
-    def self.condition_skip?(reason : String) : Bool
-      reason.matches?(CONDITION_REASON)
-    end
-
     def self.from(summary : Executor::RunSummary, record : RunRecord, profile : Profile) : self
-      conditional = record.items.count { |item| item.category == "skipped" }
+      left_out = record.items.count { |item| item.category == "skipped" }
       new(
         changed: summary.succeeded,
-        unchanged: summary.skipped - conditional,
+        unchanged: summary.skipped - left_out,
         # Entries whose `when` did not match this host never became steps, so
         # no event mentions them; the profile is where they are counted.
-        skipped: conditional + profile.skipped_plan_entries.size,
+        skipped: left_out + profile.skipped_plan_entries.size,
         failed: summary.failed,
         would_run: summary.dry_run,
         paused: summary.paused,

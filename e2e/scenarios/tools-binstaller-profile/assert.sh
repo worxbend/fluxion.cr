@@ -44,7 +44,7 @@ report() { (cd "$work" && fluxion status -c profile.yaml --format json 2>/dev/nu
 # A machine that already has everything — set up by the scripts this profile
 # replaces, say — and a state file that has never heard of it: nothing runs.
 out="$(converge)" || fail "apply on an already-provisioned host failed: $out"
-grep -q '^Summary: 0 ok · 0 failed · 1 skipped' <<<"$out" || fail "an already-provisioned host was not left alone: $out"
+grep -q '^Summary: 0 changed · 1 unchanged · 0 skipped · 0 failed$' <<<"$out" || fail "an already-provisioned host was not left alone: $out"
 
 # The first edit to the binstaller config after that still takes effect, even
 # though every binary of the old version is in place: the probe sees

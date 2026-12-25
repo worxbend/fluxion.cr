@@ -21,11 +21,11 @@ equals "diff lists the two changes" "$(jq -r '.changes | length' "$E2E_OUT/drift
 
 # A script asking "is this machine in sync?" gets its answer as an exit code.
 fluxion_run drift-diff-exit diff -c "$E2E_PROFILE" --exit-code
-exit_is drift-diff-exit 1
+exit_is drift-diff-exit 10
 
 # A preview is host-aware too: it lists the two missing items and nothing else.
 fluxion_run drift-dry-run dry-run -c "$E2E_PROFILE"
-output_contains drift-dry-run '^Summary: 0 ok · 0 failed · 1 skipped · 2 would run'
+output_contains drift-dry-run '^Summary: 2 would run · 1 unchanged · 0 skipped · 0 failed$'
 
 fluxion_run drift-plan plan -c "$E2E_PROFILE"
 output_contains drift-plan 'tree +would run'

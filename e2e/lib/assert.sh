@@ -197,10 +197,10 @@ exit_is() {
   if [[ "$actual" == "$2" ]]; then ok "$1 exited $2"; else fail "$1 exited $actual, expected $2"; fi
 }
 
-# executed_is NAME COUNT — how many items a run executed, from its closing
-# `Summary:` line. Zero is what a converged host looks like.
+# executed_is NAME COUNT — how many items a run executed, from the `N changed`
+# of its closing `Summary:` line. Zero is what a converged host looks like.
 executed_is() {
   local actual
-  actual="$(grep -E '^Summary: ' "$E2E_OUT/$1.out" | tail -n1 | grep -Eo '[0-9]+ ok' | grep -Eo '^[0-9]+' || echo "?")"
+  actual="$(grep -E '^Summary: ' "$E2E_OUT/$1.out" | tail -n1 | grep -Eo '[0-9]+ changed' | grep -Eo '^[0-9]+' || echo "?")"
   if [[ "$actual" == "$2" ]]; then ok "$1 executed $2 items"; else fail "$1 executed $actual items, expected $2"; fi
 }

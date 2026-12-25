@@ -314,15 +314,16 @@ module Fluxion::Executor
       announce(resolution) { |line| sink.call(line) }
       executable = resolution.source.download? ? broker(runner).install(spec) : resolution.path
 
-      result = runner.run(Command.new(argv(step, item.key, executable, false), timeout: timeout)) do |line|
-        sink.call(line)
-      end
+      command = Command.new(argv(step, item.key, executable, false), timeout: timeout)
+      result = runner.run(command) { |line| sink.call(line) }
 
       elapsed = Time.instant - started
       return StepResult::Success.new(item.key, elapsed) if result.success?
 
+      # The whole command, not the tool's name: it is what a person pastes
+      # into a terminal to see the failure for themselves.
       StepResult::Failure.new(item.key,
-        "#{spec.name} exited #{result.exit_code}: #{closing_lines(result)}", result.exit_code, elapsed)
+        "#{command.preview.join(' ')} exited #{result.exit_code}: #{closing_lines(result)}", result.exit_code, elapsed)
     rescue error : Error
       failure(item, error, "failed to prepare #{spec.name}")
     end
@@ -337,7 +338,7 @@ module Fluxion::Executor
     private def closing_lines(result : ProcessResult) : String
       lines = result.detail.lines.reject(&.blank?)
       return lines.join('\n') if lines.size <= FAILURE_LINES
-      "…\n" + lines.last(FAILURE_LINES).join('\n')
+      "#{FailureOutput.omission(FAILURE_LINES, lines.size - FAILURE_LINES)}\n" + lines.last(FAILURE_LINES).join('\n')
     end
 
     # Runs the tool's own plan and shows it.

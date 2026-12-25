@@ -277,8 +277,10 @@ describe "systemd-unit" do
       result = run_item(step, runner)
 
       runner.argv.should eq([["sudo", "systemctl", "enable", "docker.service", "--system"]])
-      result.as(Fluxion::StepResult::Skipped).reason
-        .should eq("enabled, but not started: systemd is not running here")
+      skipped = result.as(Fluxion::StepResult::Skipped)
+      skipped.reason.should eq("enabled, but not started: systemd is not running here")
+      # The unit is not running, so the summary must not count it as in place.
+      skipped.in_place?.should be_false
     end
 
     it "is simply done when only enablement was asked for" do

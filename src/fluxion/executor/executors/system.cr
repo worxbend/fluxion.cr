@@ -334,7 +334,7 @@ module Fluxion::Executor
       # No systemctl at all — a non-systemd distribution — is nothing to fail
       # a workstation profile over either.
       unless runner.command_exists?("systemctl")
-        return StepResult::Skipped.new(item.key, "systemctl is not available")
+        return StepResult::Skipped.left_out(item.key, "systemctl is not available")
       end
 
       units = step.as(SystemdUnitStep)
@@ -352,7 +352,7 @@ module Fluxion::Executor
 
       # Skipped rather than ok: the unit is not in the state the profile asks
       # for, and "ok" on the line would say it is.
-      StepResult::Skipped.new(item.key,
+      StepResult::Skipped.left_out(item.key,
         "#{boot_word(unit)}, but not #{unit.state}: #{SystemdManager.absence(units.scope)}")
     end
 
@@ -416,7 +416,7 @@ module Fluxion::Executor
     # same profile has to stay usable in a container or an image build.
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
       unless SystemdManager.running?(SystemdScope::System)
-        return StepResult::Skipped.new(item.key,
+        return StepResult::Skipped.left_out(item.key,
           "#{SystemdManager.absence(SystemdScope::System)}, so #{item.key} cannot be set")
       end
       run_commands(step, item, runner) { |line| sink.call(line) }

@@ -363,7 +363,10 @@ describe "Fluxion::Executor::Orchestrator convergence" do
       runner.commands.should be_empty
       summary.skipped.should eq(1)
       summary.ok?.should be_true
-      listener.results.first.as(Fluxion::StepResult::Skipped).reason.should eq("when.jq is not on PATH")
+      skipped = listener.results.first.as(Fluxion::StepResult::Skipped)
+      skipped.reason.should eq("when.jq is not on PATH")
+      # Left out, which is not the same as found in place.
+      skipped.in_place?.should be_false
     end
 
     it "skips a whole phase the same way, without blocking what depends on it" do

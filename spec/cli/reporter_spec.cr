@@ -54,6 +54,32 @@ describe Fluxion::CLI::FailureView do
       .should eq(["$ make", "cc: error", "make: *** [all] Error 1"])
   end
 
+  it "reads a command whose output starts on the line below it" do
+    # What the shell kinds write: the command, then what it printed.
+    failure = Result::Failure.new("x", "/bin/bash -c build exited 7\ncc: error\nmake: failed", 7)
+    Fluxion::CLI::FailureView.lines(failure).should eq(["$ /bin/bash -c build", "cc: error", "make: failed"])
+  end
+
+  it "counts a cut the executor already made once, and sends the reader to the log" do
+    kept = (22..41).map { |number| "line #{number}" }
+    cut = Fluxion::Executor::FailureOutput.omission(20, 21)
+    failure = Result::Failure.new("x", "make exited 2: #{cut}\n#{kept.join('\n')}", 2)
+
+    lines = Fluxion::CLI::FailureView.lines(failure)
+    lines.should eq(["$ make", "… 21 earlier lines are in the run log"] + kept)
+    # A preview has no log to point at.
+    Fluxion::CLI::FailureView.lines(failure, logged: false)[1].should eq("… 21 earlier lines omitted")
+  end
+
+  it "keeps what the executor said before the output it quotes" do
+    kept = (1..20).map { |number| "line #{number}" }
+    cut = Fluxion::Executor::FailureOutput.omission(20, 5)
+    failure = Result::Failure.new("x", "sleep 9 exited 124: timed out after 5s\n#{cut}\n#{kept.join('\n')}", 124)
+
+    Fluxion::CLI::FailureView.lines(failure)
+      .should eq(["$ sleep 9", "timed out after 5s", "… 5 earlier lines are in the run log"] + kept)
+  end
+
   it "prints a message that names no command as it is" do
     failure = Result::Failure.new("x", "explicit confirmation required; re-run with --yes", 2)
     Fluxion::CLI::FailureView.lines(failure).should eq(["explicit confirmation required; re-run with --yes"])
@@ -70,6 +96,17 @@ describe Fluxion::CLI::Reporter do
     text.should contain("noise 40")
     text.should_not match(/noise 5$/m)
     text.should contain("earlier lines are in the run log")
+  end
+
+  it "names the item again when a notice has ended its line" do
+    text = render([
+      Event.phase_started("base"), Event.step_started("tools"), Event.item_started("tools", "tree"),
+      Event.item_output("tools", "tree", "installing 3 together exited 1; installing one at a time"),
+      Event.item_completed("tools", "tree", Result::Failure.new("tree", "pacman exited 1", 1)),
+    ])
+
+    text.should match(/^ +\S+ tree \.\.\. $/m)
+    text.should match(/^ +\S+ tree \.\.\. \S+ failed \(exit 1\)$/m)
   end
 
   it "keeps a successful item to one line" do
@@ -134,12 +171,13 @@ describe Fluxion::CLI::RunCounts do
     counts.failed.should eq(0)
   end
 
-  it "counts what a guard left out as skipped, whether the guard was the step's or its phase's" do
-    # The orchestrator's two wordings, for a guard asked when the run got there.
+  it "counts what was left out as skipped, whatever the reason reads like" do
+    # A guard, a checkpoint a failure kept the run from, a unit that cannot
+    # be started here: none of them is the host being as declared.
     record = Fluxion::CLI::RunRecord.new
     summary = Fluxion::Executor::RunSummary.new
-    ["when.commands needs cargo", "phase rust when.commands needs cargo"].each_with_index do |reason, index|
-      result = Result::Skipped.new("item-#{index}", reason)
+    ["when.commands needs cargo", "checkpoint not reached: an earlier step of this phase failed"].each_with_index do |reason, index|
+      result = Result::Skipped.left_out("item-#{index}", reason)
       summary.record(result)
       record.on_event(Event.item_completed("tools", result.item, result))
     end
@@ -154,7 +192,7 @@ describe Fluxion::CLI::RunCounts do
     results = [
       Result::Success.new("tree"),
       Result::Skipped.new("bc", "installed (probe: 1.07)"),
-      Result::Skipped.new("lsof", "when: commandExists nvidia-smi is not met"),
+      Result::Skipped.left_out("lsof", "when.none of [nvidia-smi] is on PATH"),
       Result::Failure.new("jq", "boom", 1),
     ] of Result
     record.on_event(Event.phase_started("base"))

@@ -9,14 +9,21 @@ module Fluxion::Executor
   module FailureOutput
     TAIL_LINES = 20
 
-    def self.of(result : ProcessResult) : String
+    # The line that stands in for what was cut. A message is plain text by
+    # the time anything displays it, so whoever does — the reporter, which
+    # can point at the run log instead — recognises the cut by this line.
+    OMISSION = /\Alast \d+ lines of output \((?<omitted>\d+) earlier omitted, --show-output prints all\):\z/
+
+    def self.of(result : ProcessResult, keep : Int32 = TAIL_LINES) : String
       detail = result.detail
       lines = detail.lines
-      return detail if lines.size <= TAIL_LINES
+      return detail if lines.size <= keep
 
-      omitted = lines.size - TAIL_LINES
-      "last #{TAIL_LINES} lines of output (#{omitted} earlier omitted, --show-output prints all):\n" +
-        lines.last(TAIL_LINES).join('\n')
+      "#{omission(keep, lines.size - keep)}\n" + lines.last(keep).join('\n')
+    end
+
+    def self.omission(kept : Int32, omitted : Int32) : String
+      "last #{kept} lines of output (#{omitted} earlier omitted, --show-output prints all):"
     end
   end
 

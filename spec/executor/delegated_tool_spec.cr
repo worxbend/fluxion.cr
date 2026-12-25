@@ -170,9 +170,11 @@ describe Fluxion::Executor::DelegatedToolExecutor do
         result = executor.execute(step, executor.items(step).first, runner) { }
 
         message = result.as(Fluxion::StepResult::Failure).error_message
-        message.should contain("binstaller exited 1")
+        # The command as it was run, so it can be pasted and run again.
+        message.should start_with("/usr/bin/binstaller apply --config #{config} exited 1: ")
         message.should contain("failed neovim: sudo credentials unavailable")
         message.should_not contain("completed tool-1\n")
+        message.should contain("29 earlier omitted")
         message.lines.size.should be <= Fluxion::Executor::DelegatedToolExecutor::FAILURE_LINES + 1
       end
     end

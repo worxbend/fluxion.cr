@@ -1,0 +1,31 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-two-documents
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: tools
+          kind: pacman-packages
+          spec:
+            packages: [tree]
+---
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-never-read
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: more
+      steps:
+        - name: more-tools
+          kind: pacman-packages
+          spec:
+            packages: [bc]

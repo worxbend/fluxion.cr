@@ -120,6 +120,7 @@ Arch — see [docs/config-schema.md](docs/config-schema.md).
 | `list` | The steps a profile declares |
 | `graph` | The phase dependency graph (Mermaid, DOT, JSON) |
 | `kinds` | The kinds a phase step may declare |
+| `facts` | The host facts `when` rules match against |
 | `state` | Inspect and edit what previous runs recorded |
 | `report` | Render a report from that state |
 | `tools` | The external tools Fluxion delegates to |

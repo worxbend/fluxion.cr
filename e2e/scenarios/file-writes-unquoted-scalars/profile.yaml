@@ -1,0 +1,43 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-unquoted-scalars
+spec:
+  target:
+    os:
+      distribution: arch
+      # Unquoted on purpose, like everything else here that YAML would read
+      # as a number.
+      release: 2024.10
+  phases:
+    - name: files
+      steps:
+        - name: modes
+          kind: file-writes
+          spec:
+            files:
+              - name: world-readable
+                destination: /etc/e2e-modes/readable.conf
+                content: "a=1\n"
+                mode: 0644
+              - name: private
+                destination: /etc/e2e-modes/private.conf
+                content: "secret=1\n"
+                mode: 0600
+              - name: three-digit
+                destination: /etc/e2e-modes/script.sh
+                content: "#!/bin/sh\n"
+                mode: 755
+              - name: quoted
+                destination: /etc/e2e-modes/quoted.conf
+                content: "b=2\n"
+                mode: "0640"
+        - name: prepare
+          kind: commands
+          spec:
+            commands:
+              - name: version-label
+                # 1.20 is a version, not the number 1.2.
+                argv: [sh, -c, 'test -f "$0" || printf "%s\n" "$1" > "$0"', /etc/e2e-modes/version, 1.20]
+                sudo: true
+            probeCommand: "test -f /etc/e2e-modes/version"

@@ -1,0 +1,29 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-undefined-variable
+spec:
+  target:
+    os:
+      distribution: arch
+  vars:
+    binDir: ${HOME}/.local/bin
+  phases:
+    - name: base
+      steps:
+        - name: files
+          kind: file-writes
+          spec:
+            files:
+              - name: typo
+                destination: ${bindir}/tool.conf
+                content: "x"
+              - name: bash-default
+                destination: ${binDir}/env
+                content: 'export EDITOR="${EDITOR:-vim}"'
+        - name: shell
+          kind: commands
+          spec:
+            commands:
+              - name: profile-var-in-shell
+                run: "ls ${binDir}"

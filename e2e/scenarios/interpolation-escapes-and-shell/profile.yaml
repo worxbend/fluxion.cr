@@ -1,0 +1,76 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-interpolation
+spec:
+  target:
+    os:
+      distribution: arch
+  vars:
+    outDir: ${HOME}/e2e-interp
+    # A profile variable that happens to share a name with one the shell
+    # exports. The profile's own declaration wins.
+    SHELL: profile-shell
+    greeting: hello from ${profile.name}
+  phases:
+    - name: write
+      steps:
+        - name: out-dir
+          kind: commands
+          spec:
+            commands:
+              - name: mkdir
+                argv: [mkdir, -p, "${outDir}"]
+            probeCommand: "test -d $HOME/e2e-interp"
+        - name: rendered
+          kind: commands
+          spec:
+            commands:
+              - name: values
+                # argv entries are data, so they interpolate.
+                argv:
+                  - sh
+                  - -c
+                  - 'test -f "$0" || printf "%s\n" "$@" > "$0"'
+                  - "${outDir}/values"
+                  - "${SHELL}"
+                  - "${greeting}"
+                  - "${USER}"
+                  - "${host.os.id}"
+                  - "${profile.dir}"
+                  - "$${HOME} stays literal"
+              - name: shell-syntax
+                # A shell string is never substituted into: ${...} here is
+                # bash's own, defaults and all.
+                run: 'f=$HOME/e2e-interp/shell; test -f "$f" || echo "${HOME} ${1:-fallback} ${UNSET_E2E_VARIABLE:-default}" > "$f"'
+            probeCommand: "test -f ${HOME}/e2e-interp/values && test -f ${HOME}/e2e-interp/shell"
+        - name: inline-script
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: bash-body
+                shell: bash
+                creates: ${outDir}/script
+                env:
+                  OUT_DIR: ${outDir}
+                content: |
+                  set -euo pipefail
+                  words=(alpha beta)
+                  name="report.txt"
+                  echo "${#words[@]} ${words[1]} ${name%.txt} ${OUT_DIR##*/}" > "${OUT_DIR}/script"
+            probeCommand: "test -f $HOME/e2e-interp/script"
+        - name: dotfile
+          kind: file-writes
+          spec:
+            files:
+              - name: profile-snippet
+                destination: ${outDir}/zshenv
+                # Without the escape, the bootstrap-time PATH would be baked
+                # into the file.
+                content: |
+                  export PATH="$${HOME}/.local/bin:$${PATH}"
+                  export XDG_CONFIG_HOME="$${XDG_CONFIG_HOME:-$HOME/.config}"
+                  # written for ${USER}
+              - name: shipped-file
+                destination: ${outDir}/motd
+                source: ./files/motd

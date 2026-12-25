@@ -1,0 +1,19 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-duplicate-keys
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: tools
+          kind: pacman-packages
+          spec:
+            packages: [tree]
+          # A second spec: the stock YAML parser keeps this one and silently
+          # drops the first.
+          spec:
+            packages: [bc]

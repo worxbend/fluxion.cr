@@ -11,7 +11,7 @@ module Fluxion::Config
     # diagnostic, so the caller can print them all at once.
     def load(path : String, host : HostFacts = HostFacts.new, strict : Bool = false) : Profile
       document = read(path)
-      context = Context.new(File.dirname(File.expand_path(path)), host)
+      context = Context.new(profile_dir(path), host)
       profile = parse(context, document, path)
       context.diagnostics.raise_if_failed!(strict)
       profile
@@ -24,14 +24,8 @@ module Fluxion::Config
         refuse(label, "config exceeds maximum size of #{MAX_CONFIG_BYTES} bytes")
       end
 
-      document = begin
-        YAML.parse(body)
-      rescue error : YAML::ParseException
-        refuse(label, "YAML parse error: #{error.message}")
-      end
-
       context = Context.new(base_dir, host)
-      profile = parse(context, document, label)
+      profile = parse(context, parse_yaml(body, label), label)
       context.diagnostics.raise_if_failed!(strict)
       profile
     end
@@ -40,7 +34,7 @@ module Fluxion::Config
     # `validate` and `lint` need the findings even when the profile is usable.
     def load_with_diagnostics(path : String, host : HostFacts = HostFacts.new) : {Profile, Array(Diagnostic)}
       document = read(path)
-      context = Context.new(File.dirname(File.expand_path(path)), host)
+      context = Context.new(profile_dir(path), host)
       profile = parse(context, document, path)
       {profile, context.diagnostics.diagnostics}
     end
@@ -71,17 +65,33 @@ module Fluxion::Config
       raise ConfigError.new("Failed to load config from #{path}: #{reason}")
     end
 
-    # Reads the file with the checks that have to happen before parsing: a
-    # symlinked or oversized config is refused rather than followed.
+    # The directory relative paths in the profile resolve against: the one
+    # holding the real file. A profile symlinked into `~/.config/fluxion` from
+    # a dotfiles checkout refers to the scripts beside it in that checkout,
+    # not to whatever sits next to the link.
+    def profile_dir(path : String) : String
+      File.dirname(File.realpath(path))
+    rescue File::Error
+      File.dirname(File.expand_path(path))
+    end
+
+    # Reads the file with the checks that have to happen before parsing.
+    #
+    # A symlink is followed — dotfile managers link configs into place, and
+    # whoever can plant a link in the user's config directory can as easily
+    # replace the file — but what it leads to must still be a regular file: a
+    # directory, a FIFO or a device is refused before anything opens it.
     def read(path : String) : YAML::Any
       info = begin
-        File.info(path, follow_symlinks: false)
+        File.info(path)
       rescue File::NotFoundError
-        refuse(path, "File does not exist")
+        refuse(path, File.symlink?(path) ? "is a symbolic link to a file that does not exist" : "File does not exist")
+      rescue error : File::Error
+        refuse(path, error.message.to_s)
       end
 
       unless info.file?
-        refuse(path, "config must be a regular non-symbolic file")
+        refuse(path, "config must be a regular file")
       end
       if info.size > MAX_CONFIG_BYTES
         refuse(path, "config exceeds maximum size of #{MAX_CONFIG_BYTES} bytes")
@@ -93,11 +103,24 @@ module Fluxion::Config
         refuse(path, error.message.to_s)
       end
 
-      begin
-        YAML.parse(content)
+      parse_yaml(content, path)
+    end
+
+    # One YAML document per profile. `Document` keeps scalars as written and
+    # rejects duplicate keys; see there for why the stock parser is not used.
+    private def parse_yaml(content : String, label : String) : YAML::Any
+      documents = begin
+        Document.parse_all(content)
       rescue error : YAML::ParseException
-        refuse(path, "YAML parse error: #{error.message}")
+        refuse(label, "YAML parse error: #{error.message}")
       end
+
+      # The stock parser reads the first document and drops the rest without
+      # a word, so a second `---` section would simply never be applied.
+      if documents.size > 1
+        refuse(label, "contains #{documents.size} YAML documents; a profile is exactly one")
+      end
+      documents.first? || YAML::Any.new(nil)
     end
 
     # The default profile location, used when `-c` is not given.

@@ -1,3 +1,6 @@
+require "system/user"
+require "./host/hardware"
+
 module Fluxion
   # Crystal exposes no effective-UID accessor, and the distinction matters:
   # under `sudo` the real UID is still the user's while the effective one is
@@ -32,11 +35,13 @@ module Fluxion
     private def read_facts(os_release_path : String) : HostFacts
       release = read_os_release(os_release_path)
       id = release["ID"]?.try(&.strip.downcase)
-      distribution = Distribution.from_config?(id)
+      # A derivative Fluxion has no name for still says what it is built on:
+      # ID_LIKE is how Artix or Nobara declare the base whose package manager
+      # and package names they share.
+      distribution = Distribution.from_config?(id) || distribution_from_id_like(release["ID_LIKE"]?)
 
       # Prefer the family implied by a recognised distribution; fall back to
-      # ID_LIKE, which is how derivatives declare what they are compatible
-      # with.
+      # ID_LIKE for the families that have no single base distribution.
       family = distribution.try(&.family) || family_from_id_like(release["ID_LIKE"]?)
 
       HostFacts.new(
@@ -47,7 +52,30 @@ module Fluxion
         codename: release["VERSION_CODENAME"]? || release["UBUNTU_CODENAME"]?,
         architecture: architecture,
         pretty_name: release["PRETTY_NAME"]?,
+        hostname: hostname,
+        gpus: Hardware.gpus,
+        chassis: Hardware.chassis,
+        virtualization: Hardware.virtualization,
+        environment: ENV.to_h,
       )
+    end
+
+    # The short host name, which is what a profile author types into
+    # `when: {hostname: ...}` — not the FQDN some resolvers hand back.
+    def hostname : String?
+      System.hostname.split('.').first.presence
+    rescue RuntimeError
+      nil
+    end
+
+    private def distribution_from_id_like(id_like : String?) : Distribution?
+      return unless id_like
+      id_like.split(/\s+/).each do |candidate|
+        if distribution = Distribution.from_config?(candidate)
+          return distribution
+        end
+      end
+      nil
     end
 
     def architecture : Architecture?
@@ -157,7 +185,14 @@ module Fluxion
         return sudo_user if sudo_user && SAFE_USERNAME.matches?(sudo_user)
       end
 
-      ENV["USER"]? || ENV["LOGNAME"]? || ""
+      ENV["USER"]?.presence || ENV["LOGNAME"]?.presence || account_name || ""
+    end
+
+    # The passwd entry for the effective UID. USER and LOGNAME are routinely
+    # unset where a bootstrap runs unattended — `docker exec`, a systemd unit,
+    # cron — and the account still has a name there.
+    private def account_name : String?
+      System::User.find_by?(id: LibCredentials.geteuid.to_s).try(&.username)
     end
 
     SAFE_USERNAME = /\A[a-z_][a-z0-9_-]{0,31}\z/

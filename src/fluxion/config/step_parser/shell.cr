@@ -42,6 +42,10 @@ module Fluxion::Config
         return
       end
       report_duplicates(context, node.path, items.map(&.name), "script item name")
+      items = context.select_items(items, "shell-scripts")
+      # Every item was for some other host. That is a step with nothing to do
+      # here, already listed item by item as skipped — not an empty step.
+      return if items.empty?
 
       ShellScriptStep.new(
         name, items, working_dir,
@@ -163,6 +167,9 @@ module Fluxion::Config
         return
       end
       report_duplicates(context, commands_node.path, items.map(&.name), "command item name")
+      items = context.select_items(items, "commands")
+      # See `shell_script`: all items guarded away is not an error.
+      return if items.empty?
 
       ShellCommandStep.new(
         name, items, shell, working_dir,
@@ -228,6 +235,7 @@ module Fluxion::Config
         unless_command:     context.optional_string(node["unless"]),
         confirm:            confirm(context, node["confirm"]),
         timeout:            item_timeout(context, node),
+        condition:          ConditionParser.parse(context, node["when"]),
       }
     end
 

@@ -29,6 +29,7 @@ module Fluxion::CLI
     @only_phases = [] of String
     @from_phase : String?
     @profile_name = "default"
+    @allow_foreign = false
 
     def register(parser : OptionParser) : Nil
       parser.on("--dry-run", "Show what would happen without changing anything") { @dry_run = true }
@@ -42,6 +43,7 @@ module Fluxion::CLI
       parser.on("--probe-only", "Probe without installing anything") { @probe_only = true }
       parser.on("--show-output", "Echo each command's own output") { @stream_output = true }
       parser.on("--profile=NAME", "State profile name [default: default]") { |value| @profile_name = value }
+      parser.on("--allow-foreign-steps", "Run steps whose package manager this host does not use") { @allow_foreign = true }
     end
 
     def run(arguments : Array(String)) : ExitCode
@@ -67,6 +69,8 @@ module Fluxion::CLI
           "Refusing to apply as root: run as your own user and let Fluxion escalate per step")
       end
 
+      refuse_foreign_steps(profile) unless options.read_only? || @allow_foreign
+
       # The TUI needs a real terminal on both ends. In CI, a pipe, or a build
       # tool it is not available regardless of the flag, so a run never blocks
       # on a UI nobody can see. Decided before the handler is installed, because
@@ -89,6 +93,20 @@ module Fluxion::CLI
       reporter.print_summary(summary)
 
       exit_code_for(summary, cancellation, options.read_only?)
+    end
+
+    # A profile written for another distribution, applied here by mistake,
+    # would otherwise fail one package step after another — and keep going,
+    # because package kinds continue on error. Refused before anything runs.
+    private def refuse_foreign_steps(profile : Profile) : Nil
+      foreign = profile.steps_foreign_to(deps.host_facts)
+      return if foreign.empty?
+
+      names = foreign.map { |step| "#{step.name} (#{step.item_package_manager})" }.join(", ")
+      raise Failure.configuration(
+        "Refusing to apply: this profile targets #{profile.target} but the host is #{deps.host_facts}.\n" \
+        "These steps install with a package manager this host does not use: #{names}\n" \
+        "Guard them with when: {distribution: ...}, or pass --allow-foreign-steps to run them anyway.")
     end
 
     private def run_with_tui(profile : Profile, options : Executor::RunOptions,

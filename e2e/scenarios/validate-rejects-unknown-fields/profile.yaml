@@ -1,0 +1,40 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-unknown-fields
+spec:
+  target:
+    os:
+      distribution: arch
+  policy:
+    requiresudo: true
+  phases:
+    - name: base
+      steps:
+        - name: base-tools
+          kind: pacman-packages
+          spec:
+            pakages: [tree]
+            packages: [bc]
+    - name: fedora-only
+      # A typo'd dependsOn silently drops the ordering.
+      dependson: [base]
+      steps:
+        - name: dnf-tools
+          kind: dnf-packages
+          # A typo'd when runs the Fedora step unguarded on Arch.
+          wen:
+            distribution: fedora
+          execution:
+            continueOnEror: false
+          spec:
+            packages: [tree]
+        - name: marker
+          kind: commands
+          spec:
+            probeComand: "test -f /tmp/x"
+            commands:
+              - name: touch
+                run: "true"
+                sudu: true
+                alowedExitCodes: [0, 1]

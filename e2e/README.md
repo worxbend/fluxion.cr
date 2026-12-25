@@ -181,8 +181,15 @@ Things that will otherwise surprise you:
   profile has to.
 - **Probes.** A `commands` step with no `probeCommand` is `unknown` to
   `status` forever. Give it one, or set `EXPECT_STATUS_UNKNOWN`.
-- **`${var}` in shell strings.** Fluxion refuses to interpolate profile
-  variables into a shell expression; write `$HOME` and let the shell do it.
+- **`${var}` in shell strings.** A shell string (`run`, a string in
+  `commands`, `probeCommand`, an inline script) is never substituted into:
+  `$HOME` and `${HOME}` are expanded by the shell, and a profile variable
+  there is refused. Pass profile values through `env` or `argv`.
+- **`${...}` in file content.** `file-writes` content *is* interpolated; write
+  `$${HOME}` for a literal `${HOME}` in the written file.
+- **Strict parsing.** An unknown key anywhere in the profile fails `validate`
+  with exit 3. A scenario that needs a field Fluxion does not have yet cannot
+  smuggle it in.
 - **Packages.** Pick small ones the image does not already ship (`tree`,
   `bc`, `lsof` are used here), never `sudo`, `jq`, `diffutils`, `findutils`,
   `grep` or `sed` — the harness itself relies on those being present.

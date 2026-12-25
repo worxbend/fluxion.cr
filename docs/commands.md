@@ -82,6 +82,7 @@ fluxion apply --from-phase development --skip-already-installed
 --probe-only              Probe and report, install nothing
 --show-output             Echo each command's own output
 --profile=NAME            State profile name [default: default]
+--allow-foreign-steps     Run steps whose package manager this host does not use
 ```
 
 With a real terminal on both ends, `apply` opens the selector first — see
@@ -93,6 +94,13 @@ account for the steps that must not be root-owned.
 
 Items marked `confirm` need `--yes`. Fluxion does not prompt for them in
 either mode — a run that waits for input is a run that hangs unattended.
+
+`apply` also refuses a profile written for another distribution: if a step
+that is selected on this host installs with a distribution package manager the
+host does not have (a `dnf-packages` step on Arch), nothing runs, the steps are
+named, and the exit code is 3. Guard those steps with
+`when: {distribution: ...}`, or pass `--allow-foreign-steps` to run them
+anyway. `dry-run` still previews such a profile.
 
 The first Ctrl-C asks for a clean stop at the next item boundary and records
 where to resume; the second exits immediately.
@@ -288,6 +296,12 @@ Checks the config, host detection, the state directory, `sudo`, every command
 the profile's steps require, configured shells, and that each delegated
 installer config exists. Any failing check exits 5.
 
+The host checks include the facts `when` rules match against — hostname, GPU
+vendor, chassis, virtualization — as [`fluxion facts`](#facts) prints them.
+`target os` fails when a selected step needs a package manager this host's
+distribution does not have, and warns when the declared target merely differs
+from the host.
+
 A delegated config that is missing is a warning rather than a failure: one is
 routinely produced by an earlier phase of the same run, and this is the command
 you run before any of that has happened.
@@ -356,6 +370,43 @@ fluxion kinds --format json
 Takes no config file: the answer is a property of the build. It reads the same
 registry `validate` checks against, so the documented list cannot drift from
 the accepted one.
+
+## `facts`
+
+What Fluxion detected about this machine — the values every `when` rule is
+judged against.
+
+```bash
+fluxion facts
+fluxion facts --format json
+```
+
+```text
+WHEN            MATCHES
+distribution    cachyos, arch
+os              arch
+version         (not detected — matches nothing)
+codename        (not detected — matches nothing)
+architecture    amd64
+hostname        thinkpad
+gpu             amd
+chassis         laptop
+virtualization  none
+```
+
+Each row is a `when` field and every value it would match here, so the words in
+the right-hand column are the ones to write in a guard. A fact that could not
+be detected matches nothing. The JSON form is an object of string lists with
+the same keys. `fluxion doctor` prints the same facts among its host checks.
+
+Takes no config file. Setting `FLUXION_SYSFS_ROOT` to a directory makes the
+hardware facts (`gpu`, `chassis`, and the VM half of `virtualization`) come
+from that tree instead of `/sys`, which is how to try a profile's hardware
+guards on a machine that does not have the hardware:
+
+```bash
+FLUXION_SYSFS_ROOT=./fixtures/amd-laptop fluxion plan
+```
 
 ## `spinners`
 

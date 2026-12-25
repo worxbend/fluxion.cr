@@ -1,0 +1,15 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-examples-validate
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: noop
+      steps:
+        - name: nothing
+          kind: assert
+          spec:
+            command: "true"

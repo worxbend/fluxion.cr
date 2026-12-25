@@ -219,3 +219,91 @@ describe Fluxion::CLI::Deps do
     end
   end
 end
+
+private FOREIGN_PROFILE = <<-YAML
+  apiVersion: initkit.io/v1alpha1
+  kind: WorkstationProfile
+  metadata:
+    name: fedora-box
+  spec:
+    target:
+      os:
+        distribution: fedora
+    phases:
+      - name: base
+        steps:
+          - name: fedora-tools
+            kind: dnf-packages
+            spec:
+              packages: [git]
+  YAML
+
+private def cachyos_host : Fluxion::HostFacts
+  Fluxion::HostFacts.new(
+    distribution: Fluxion::Distribution::Arch,
+    family: Fluxion::OsFamily::Arch,
+    distribution_id: "cachyos",
+    architecture: Fluxion::Architecture::Amd64,
+    pretty_name: "CachyOS",
+    hostname: "thinkpad",
+    gpus: %w[amd],
+    chassis: "laptop",
+    virtualization: "none",
+  )
+end
+
+describe "a profile for another distribution" do
+  it "is refused by apply before anything runs" do
+    # It used to fail one dnf step after another and carry on, because
+    # package kinds continue on error.
+    runner = Fluxion::Executor::FakeShellRunner.new
+    with_state do |store|
+      with_profile(FOREIGN_PROFILE) do |path|
+        deps = Fluxion::CLI::Deps.new(runner: runner, store: store, host_facts: cachyos_host)
+        result = invoke(["apply", "--no-tui", "-c", path], deps)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::ConfigurationError)
+        result.stderr.should contain("Refusing to apply: this profile targets fedora but the host is CachyOS (amd64)")
+        result.stderr.should contain("fedora-tools (dnf)")
+        runner.commands.should be_empty
+      end
+    end
+  end
+
+  it "is still previewed by dry-run, which changes nothing" do
+    runner = Fluxion::Executor::FakeShellRunner.new
+    with_state do |store|
+      with_profile(FOREIGN_PROFILE) do |path|
+        deps = Fluxion::CLI::Deps.new(runner: runner, store: store, host_facts: cachyos_host)
+        invoke(["dry-run", "--no-tui", "-c", path], deps).exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+      end
+    end
+  end
+end
+
+describe Fluxion::CLI::FactsCommand do
+  it "prints every value each when matcher would match on this host" do
+    result = invoke(["facts"], Fluxion::CLI::Deps.new(host_facts: cachyos_host))
+
+    result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+    result.stdout.should match(/^distribution +cachyos, arch$/m)
+    result.stdout.should match(/^gpu +amd$/m)
+    result.stdout.should match(/^chassis +laptop$/m)
+    result.stdout.should match(/^codename +\(not detected/m)
+  end
+
+  it "prints the same facts as JSON" do
+    json = JSON.parse(invoke(["facts", "--format", "json"], Fluxion::CLI::Deps.new(host_facts: cachyos_host)).stdout)
+
+    json["distribution"].as_a.map(&.as_s).should eq(%w[cachyos arch])
+    json["hostname"].as_a.map(&.as_s).should eq(%w[thinkpad])
+    json["codename"].as_a.should be_empty
+  end
+
+  it "reports a machine with no display adapter as gpu none" do
+    host = Fluxion::HostFacts.new(gpus: [] of String)
+    json = JSON.parse(invoke(["facts", "--format", "json"], Fluxion::CLI::Deps.new(host_facts: host)).stdout)
+
+    json["gpu"].as_a.map(&.as_s).should eq(%w[none])
+  end
+end

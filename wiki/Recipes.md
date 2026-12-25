@@ -45,6 +45,44 @@ accepted even though the target is Fedora. A step with no such guard is still
 checked, which is what catches a genuine mistake like an `apt` step in a profile
 targeting Fedora.
 
+## One profile, several machines
+
+The same `when` rules select by hardware and by host, so a laptop and a desktop
+can share a profile instead of each keeping a copy:
+
+```yaml
+steps:
+  - name: amd-gpu-tools
+    kind: pacman-packages
+    when: {gpu: amd}
+    spec: {packages: [radeontop]}
+
+  - name: intel-media
+    kind: pacman-packages
+    when: {gpu: intel}
+    spec: {packages: [intel-media-driver]}
+
+  - name: laptop-power
+    kind: pacman-packages
+    when: {chassis: laptop}
+    spec: {packages: [power-profiles-daemon]}
+
+  - name: cachyos-extras
+    kind: pacman-packages
+    when: {distribution: cachyos}      # CachyOS only; `arch` would match both
+    spec: {packages: [cachyos-settings]}
+
+  - name: workstation-only
+    kind: pacman-packages
+    when: {hostname: [tower, studio]}
+    spec: {packages: [obs-studio]}
+```
+
+`fluxion facts` prints what each of these is on the machine in front of you, so
+there is no guessing which word to write. A fact Fluxion could not detect
+matches nothing, and a misspelt matcher is a validation error rather than a
+guard that silently lets everything through.
+
 ## A binary that is not packaged
 
 Binaries are installed by [binstaller](https://github.com/worxbend/binstaller),
@@ -216,7 +254,9 @@ sensitive without being marked.
 
 `${NPM_TOKEN}` is resolved from the environment when the profile is read, so the
 variable has to be exported before `validate` or `apply` — an unresolved one is
-an error rather than an empty string.
+an error rather than an empty string. A `spec.vars` entry of the same name
+would win over the environment; write `${env.NPM_TOKEN}` to say "the
+environment's, always".
 
 ## Ordering work
 

@@ -215,6 +215,10 @@ module Fluxion::Config
         return
       end
       report_duplicates(context, files_node.path, files.map(&.item_key), "destination")
+      files = context.select_items(files, "file-writes")
+      # Every file was guarded for some other host; each is already listed as
+      # skipped, and a step with nothing left to write is not an error.
+      return if files.empty?
 
       FileWriteStep.new(
         name, files,
@@ -257,10 +261,13 @@ module Fluxion::Config
         name: context.optional_string(entry["name"]) || fallback_name,
         destination: destination,
         content: content,
-        source: source_node.present? ? context.absolute_path(source_node) : nil,
+        # Relative to the profile, like every other local path: a profile kept
+        # in a repository refers to the files shipped beside it.
+        source: source_node.present? ? context.local_path(source_node) : nil,
         owner: context.optional_string(entry["owner"]),
         group: context.optional_string(entry["group"]),
         mode: context.file_mode(entry["mode"]),
+        condition: ConditionParser.parse(context, entry["when"]),
       )
     end
 

@@ -1,0 +1,33 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-skipped-steps
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: arch
+      steps:
+        - name: arch-tools
+          kind: pacman-packages
+          spec:
+            packages: [tree]
+    - name: fedora
+      when:
+        distribution: fedora
+      steps:
+        - name: fedora-tools
+          kind: dnf-packages
+          spec:
+            packages: ["-rf"]
+            actions: [no-such-action]
+    - name: other-hosts
+      steps:
+        - name: fedora-repo
+          kind: rpm-repository
+          when:
+            distribution: fedora
+          spec:
+            baseUrl: http://insecure.example.com/repo
+            gpgCheck: false

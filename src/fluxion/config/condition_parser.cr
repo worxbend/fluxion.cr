@@ -1,5 +1,11 @@
 module Fluxion::Config
   # Parses a manifest `when:` block.
+  #
+  # The block fails closed: anything in it that Fluxion cannot evaluate — a
+  # key it does not know, a matcher with no value, a word outside a fact's
+  # vocabulary — is a validation error rather than a guard that is quietly
+  # dropped. A dropped guard selects the step on every host, which is the
+  # opposite of what its author wrote.
   module ConditionParser
     extend self
 
@@ -7,6 +13,12 @@ module Fluxion::Config
     # guessing what they mean, and a guard that silently evaluates to true is
     # worse than one that does not exist.
     RESERVED = %w[files vars expression]
+
+    # The facts with a closed vocabulary. A word outside it can never match,
+    # so it is far more likely a typo than an intent.
+    GPU_VENDORS    = %w[amd intel nvidia other none]
+    CHASSIS        = %w[laptop desktop server other]
+    VIRTUALIZATION = %w[none vm container]
 
     def parse(context : Context, node : Node) : Condition?
       return unless node.present?
@@ -22,75 +34,148 @@ module Fluxion::Config
         return
       end
 
-      # Built into a pre-typed array rather than mapped: `parse` recurses here,
-      # and Crystal cannot infer the element type mid-resolution.
-      branches = [] of Condition
-      node["oneOf"].items.each do |branch|
-        parsed = parse(context, branch)
-        branches << parsed if parsed
-      end
+      reported = context.diagnostics.errors.size
+      context.expect_fields(node, Schema::WHEN)
+      condition = build(context, node)
 
-      condition = Condition.new(
-        os_family: matcher(node["os", "osFamily"], ->OsFamily.canonicalise(String)),
-        # Deliberately not canonicalised: `Condition` compares a distribution
-        # against the mapped name *and* falls back to the raw os-release ID, so
-        # `ubuntu` matches a host reporting `pop` while an unmapped distribution
-        # can still be matched by its literal ID.
-        distribution: matcher(node["distribution", "distributions"]),
-        # Free strings by design — a version or codename is whatever the host
-        # reports, and there is no enum that owns their vocabulary.
-        version: matcher(node["version"]),
-        codename: matcher(node["codename"]),
-        architecture: matcher(node["architecture", "architectures"], ->Architecture.canonicalise(String)),
-        required_commands: node["commands"].string_list,
-        any_commands: node["commandExists"].string_list,
-        branches: branches,
-      )
-
-      # A `when` that declares only fields Fluxion does not recognise would
-      # silently select everything, which is the opposite of a guard.
-      if condition.empty? && !node.keys.empty?
-        context.error(node.path, "has no supported matcher",
-          "recognised: os, osFamily, distribution, version, codename, architecture, commands, commandExists, oneOf")
+      # `when: {}` and `when: {oneOf: []}` guard nothing, so they would select
+      # everything while looking like a restriction. Said only when nothing
+      # more specific was: a block that is empty because its one matcher was
+      # misspelt has already been told so.
+      if condition.empty?
+        if context.diagnostics.errors.size == reported
+          context.error(node.path, "declares no condition",
+            "one of #{Schema::WHEN.fields.keys.join(", ")}")
+        end
         return
       end
 
       condition
     end
 
+    private def build(context : Context, node : Node) : Condition
+      Condition.new(
+        os_family: matcher(context, node["os", "osFamily"], OsFamily.values.map(&.config_name),
+          ->OsFamily.canonicalise(String)),
+        distribution: matcher(context, node["distribution", "distributions"], nil, ->distribution_name(String)),
+        # Free strings by design — a version or codename is whatever the host
+        # reports, and there is no enum that owns their vocabulary.
+        version: matcher(context, node["version"]),
+        codename: matcher(context, node["codename"]),
+        architecture: matcher(context, node["architecture", "architectures"],
+          Architecture.values.map(&.config_name), ->Architecture.canonicalise(String)),
+        hostname: matcher(context, node["hostname"]),
+        gpu: matcher(context, node["gpu"], GPU_VENDORS),
+        chassis: matcher(context, node["chassis"], CHASSIS),
+        virtualization: matcher(context, node["virtualization"], VIRTUALIZATION),
+        environment: environment(context, node["env"]),
+        required_commands: node["commands"].string_list,
+        any_commands: node["commandExists"].string_list,
+        branches: branches(context, node["oneOf"]),
+      )
+    end
+
+    # Built into a pre-typed array rather than mapped: `parse` recurses here,
+    # and Crystal cannot infer the element type mid-resolution.
+    private def branches(context : Context, node : Node) : Array(Condition)
+      branches = [] of Condition
+      node.items.each do |branch|
+        parsed = parse(context, branch)
+        branches << parsed if parsed
+      end
+      branches
+    end
+
+    # A distribution is matched against the host's own os-release ID and the
+    # base distribution it maps to (`HostFacts#distribution_names`), so the
+    # word is compared as written: `cachyos` must not be folded into `arch`,
+    # or it would select plain Arch too. Only the spellings that name the base
+    # itself are folded.
+    private def distribution_name(value : String) : String
+      case value.strip.downcase
+      when "archlinux", "arch-linux" then "arch"
+      else                                value
+      end
+    end
+
     # Accepts the three shapes the schema allows for one matcher: a scalar, a
     # list, or an object with `oneOf` / `equals` / `value`.
     #
     # `canonicalise` maps each written value onto the spelling the host fact
-    # will be compared against. Two fields need it because they name facts an
-    # enum owns: `spec.target.os` runs the same words through
-    # `Architecture.from_config?` and `OsFamily.from_config?`, which accept
-    # x86_64 and rhel alongside amd64 and fedora, while a `when:` guard used to
-    # compare the raw text — so `architecture: x86_64` never matched an amd64
-    # host even though the identical spelling worked one field away.
-    #
-    # An unrecognised value is kept as written rather than rejected. Turning it
-    # into a parse error would make a profile fail to load over a word that
-    # merely matches no host, and would break the literal matching that
-    # unmapped distributions rely on.
-    private def matcher(node : Node, canonicalise : Proc(String, String)? = nil) : Matcher?
+    # will be compared against, so `architecture: x86_64` matches an amd64
+    # host the way the same word does in every other field. `vocabulary`, when
+    # the fact has one, is checked after that.
+    private def matcher(context : Context, node : Node, vocabulary : Array(String)? = nil,
+                        canonicalise : Proc(String, String)? = nil) : Matcher?
       return unless node.present?
 
-      values = if node.mapping?
-                 %w[oneOf equals value].each do |key|
-                   child = node[key]
-                   break child.string_list if child.present?
-                 end || [] of String
-               else
-                 node.string_list
-               end
+      values = matcher_values(node)
+      values = values.map { |value| canonicalise.call(value).as(String) } if canonicalise
+      matcher = Matcher.new(values)
 
-      if canonicalise
-        values = values.map { |value| canonicalise.call(value).as(String) }
+      if matcher.empty?
+        context.error(node.path, "names no value to match",
+          "a string, a list of strings, or an object with oneOf")
+        return
       end
 
-      matcher = Matcher.new(values)
-      matcher.empty? ? nil : matcher
+      reject_unknown_values(context, node, matcher, vocabulary) if vocabulary
+      matcher
+    end
+
+    private def matcher_values(node : Node) : Array(String)
+      return node.string_list unless node.mapping?
+
+      %w[oneOf equals value].each do |key|
+        child = node[key]
+        return child.string_list if child.present?
+      end
+      [] of String
+    end
+
+    private def reject_unknown_values(context : Context, node : Node, matcher : Matcher,
+                                      vocabulary : Array(String)) : Nil
+      unknown = matcher.values - vocabulary
+      return if unknown.empty?
+
+      hint = "one of #{vocabulary.join(", ")}"
+      # The commonest wrong guess: `os` is the distribution family here.
+      hint += "; every host Fluxion runs on is Linux, so drop the guard" if unknown.includes?("linux")
+      context.error(node.path, "can never match: #{unknown.join(", ")}", hint)
+    end
+
+    # `env: NAME` and `env: [A, B]` ask that the variables are set;
+    # `env: {NAME: value}` asks for a value, in any shape a matcher takes.
+    private def environment(context : Context, node : Node) : Hash(String, Matcher?)
+      required = {} of String => Matcher?
+      return required unless node.present?
+
+      if node.mapping?
+        node.each_entry do |name, value|
+          next unless environment_name?(context, value.path, name)
+          required[name] = matcher(context, value)
+        end
+      else
+        check_environment_list(context, node)
+        node.string_list.each do |name|
+          required[name] = nil if environment_name?(context, node.path, name)
+        end
+      end
+      required
+    end
+
+    private def check_environment_list(context : Context, node : Node) : Nil
+      return unless node.sequence?
+      node.each_item do |item|
+        context.error(item.path, "must be a variable name", "use env: {NAME: value} to match a value") unless item.scalar?
+      end
+    end
+
+    private def environment_name?(context : Context, path : String, name : String) : Bool
+      return true if ShellEnvironmentVariable.portable_name?(name)
+      context.error(path, "'#{name}' is not an environment variable name",
+        "letters, digits and underscore, not starting with a digit")
+      false
     end
   end
 end

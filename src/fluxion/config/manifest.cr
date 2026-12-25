@@ -12,9 +12,13 @@ module Fluxion::Config
     SUPPORTED_KIND        = "WorkstationProfile"
 
     def parse(context : Context, root : Node, path : String) : Profile
-      interpolator = Interpolator.new(context.host, context.diagnostics)
+      interpolator = Interpolator.new(context.host, context.diagnostics, context.base_dir)
       document = interpolator.interpolate(root)
       root = Node.root(document)
+
+      # After interpolation, so a variable can supply a value of any shape,
+      # and before the parsers, so they can assume the shapes they read.
+      context.expect_fields(root, Schema::PROFILE)
 
       validate_header(context, root)
       name = parse_metadata(context, root)
@@ -35,7 +39,7 @@ module Fluxion::Config
         target,
         phases,
         policy: policy,
-        skipped_plan_entries: skipped + skipped_sources,
+        skipped_plan_entries: skipped + context.skipped_items + skipped_sources,
         source_setups: sources,
         base_dir: context.base_dir,
       )
@@ -180,14 +184,14 @@ module Fluxion::Config
         # them is still recorded as skipped: a step that vanishes from `plan`
         # looks like it was never in the profile.
         condition = ConditionParser.parse(@context, entry["when"])
-        unmet = condition.try(&.unmet_reason(@context.host) { |command| Host.command_exists?(command) })
+        unmet = condition.try { |declared| @context.unmet_reason(declared) }
 
         steps_node = entry["steps"]
         @context.error(steps_node.path, "at least one step is required") if steps_node.items.empty?
 
         steps = [] of Step
         steps_node.each_item do |step_node|
-          step = parse_step(step_node, label, unmet)
+          step = parse_step(step_node, label, unmet, condition)
           steps << step if step
         end
 
@@ -229,7 +233,8 @@ module Fluxion::Config
 
       # -- steps ------------------------------------------------------------
 
-      private def parse_step(entry : Node, phase : String, phase_unmet : String?) : Step?
+      private def parse_step(entry : Node, phase : String, phase_unmet : String?,
+                             phase_condition : Condition?) : Step?
         name = @context.optional_string(entry["name"])
         if name.nil?
           @context.error(entry["name"].path, "must not be blank")
@@ -246,19 +251,42 @@ module Fluxion::Config
         kind = step_kind(entry)
         return unless kind
 
-        if phase_unmet
-          @skipped << SkippedPlanEntry.new(label, kind.id, "phase #{phase} when.#{phase_unmet}")
-          return
-        end
-
+        # Built before the guards are consulted. A step this host skips is
+        # still part of the profile, and `validate` answers "is this profile
+        # valid", not "is the part selected on this machine valid" — otherwise
+        # the Fedora branch of a profile written on Arch is first checked on
+        # the day it is first needed.
         condition = ConditionParser.parse(@context, entry["when"])
-        reason = condition.try(&.unmet_reason(@context.host) { |command| Host.command_exists?(command) })
-        if reason
-          @skipped << SkippedPlanEntry.new(label, kind.id, "when.#{reason}")
-          return
+        item_skips = @context.skipped_items.size
+        step = build_step(entry, kind, label, condition, phase_condition)
+
+        reason = skip_reason(phase, phase_unmet, condition)
+        unless reason
+          warn_if_foreign(step, entry) if step
+          return step
         end
 
-        build_step(entry, kind, label, condition)
+        # The items of a step that is itself skipped are covered by the step's
+        # own entry; listing them again would only repeat it.
+        @context.skipped_items.truncate(0, item_skips)
+        @skipped << SkippedPlanEntry.new(label, kind.id, reason)
+        nil
+      end
+
+      private def skip_reason(phase : String, phase_unmet : String?, condition : Condition?) : String?
+        return "phase #{phase} when.#{phase_unmet}" if phase_unmet
+        condition.try { |declared| @context.unmet_reason(declared) }.try { |unmet| "when.#{unmet}" }
+      end
+
+      # A selected step that installs with a package manager this host's
+      # distribution does not have will fail at run time. It is a warning and
+      # not an error because the profile itself is valid — it is this machine
+      # that is the wrong one — and `apply` is what refuses to go on.
+      private def warn_if_foreign(step : Step, entry : Node) : Nil
+        return unless step.foreign_to?(@context.host)
+        @context.warning("#{entry.path}.kind",
+          "installs with #{step.item_package_manager}, which this host (#{@context.host}) does not use",
+          "guard the step with when: {distribution: ...}; apply refuses to run it here")
       end
 
       private def step_kind(entry : Node) : PlanKinds::Kind?
@@ -285,8 +313,8 @@ module Fluxion::Config
         kind
       end
 
-      private def build_step(entry : Node, kind : PlanKinds::Kind,
-                             name : String, condition : Condition?) : Step?
+      private def build_step(entry : Node, kind : PlanKinds::Kind, name : String,
+                             condition : Condition?, phase_condition : Condition?) : Step?
         spec = entry["spec"]
         description = @context.optional_string(entry["description"])
         probe = @context.optional_string(spec["probeCommand"])
@@ -297,6 +325,7 @@ module Fluxion::Config
           @context.error(entry.path, "spec is required for step '#{name}'")
           return
         end
+        return unless spec_fields_valid?(spec, kind.id)
 
         continue_on_error = @context.bool?(entry["execution"]["continueOnError"])
         continue_on_error = @context.bool?(spec["continueOnError"]) if continue_on_error.nil?
@@ -304,7 +333,7 @@ module Fluxion::Config
         step = build_kind_step(spec, kind, name, description, probe)
         return unless step
 
-        validate_package_manager(step, entry, condition)
+        validate_package_manager(step, entry, [condition, phase_condition].compact)
 
         # `execution.continueOnError` overrides whatever the step kind defaults
         # to, so it is applied after construction rather than threaded through
@@ -312,6 +341,20 @@ module Fluxion::Config
         step.condition = condition if condition
         step.continue_on_error = continue_on_error unless continue_on_error.nil?
         step
+      end
+
+      # Holds the spec to the fields its kind declares. Only a spec of the
+      # wrong shape altogether stops the step being built: with unknown keys
+      # the rest still parses, and reporting its mistakes in the same run is
+      # the point of collecting diagnostics.
+      private def spec_fields_valid?(spec : Node, kind : String) : Bool
+        return true unless spec.present?
+        unless spec.mapping?
+          @context.error(spec.path, "must be an object")
+          return false
+        end
+        Schema.step_spec(kind).try { |fields| @context.expect_fields(spec, fields) }
+        true
       end
 
       private def build_kind_step(spec : Node, kind : PlanKinds::Kind, name : String, description : String?, probe : String?) : Step?
@@ -350,7 +393,7 @@ module Fluxion::Config
 
       # A profile that targets Fedora but installs with apt fails late and
       # confusingly. Catching it at parse time costs nothing.
-      private def validate_package_manager(step : Step, entry : Node, condition : Condition?) : Nil
+      private def validate_package_manager(step : Step, entry : Node, guards : Array(Condition)) : Nil
         manager = step.item_package_manager
         return unless manager
 
@@ -365,8 +408,9 @@ module Fluxion::Config
         # other than the declared target — the whole point of one profile that
         # bootstraps several distributions. Checking it against the target would
         # reject the pattern the schema exists to support, and only on the hosts
-        # where that branch is actually selected.
-        return if condition.try(&.narrows_distribution?)
+        # where that branch is actually selected. The guard may sit on the step
+        # or on the phase that holds it.
+        return if guards.any?(&.narrows_distribution?)
 
         expected = @target.distribution.package_managers
         return if expected.includes?(manager)
@@ -410,9 +454,10 @@ module Fluxion::Config
     private record SourceSection, manager : PackageManager, kind : String
 
     # Each section maps onto the package manager whose entries it configures
-    # and the step kind its entries are built as. `rpm` is an alias for `dnf`,
-    # and `pacman` is accepted by the schema but produces no setup operations —
-    # a pacman mirror is not a finite artifact Fluxion can verify.
+    # and the step kind its entries are built as. `rpm` is an alias for `dnf`.
+    # `Schema::SOURCES` is derived from this table, so any other section name
+    # — `pacman` included, which has no prelude: use a `pacman-repository`
+    # step — is rejected as an unknown field rather than silently ignored.
     SOURCE_SECTIONS = {
       "apt"     => SourceSection.new(PackageManager::Apt, "apt-repository"),
       "dnf"     => SourceSection.new(PackageManager::Dnf, "rpm-repository"),
@@ -439,6 +484,12 @@ module Fluxion::Config
             next
           end
 
+          check_source_kind(context, entry["kind"], source.kind)
+          Schema.step_spec(source.kind).try { |fields| context.expect_fields(entry["spec"], fields) }
+          # Built whether or not it will be used, for the reason a skipped
+          # step is: an entry this host has no use for is still in the profile.
+          step = StepParser.build_kind(context, entry["spec"], source.kind, name, nil, nil)
+
           # A section for a manager no selected entry uses is reported rather
           # than applied: adding a Debian repository on a Fedora host is work
           # the user asked for but the machine cannot use.
@@ -448,12 +499,19 @@ module Fluxion::Config
             next
           end
 
-          step = StepParser.build_kind(context, entry["spec"], source.kind, name, nil, nil)
           setups << SourceSetup.new(step, source.manager) if step
         end
       end
 
       {setups, skipped}
+    end
+
+    # The section already decides what an entry is; a `kind` that disagrees
+    # means the entry was pasted under the wrong one.
+    private def check_source_kind(context : Context, node : Node, expected : String) : Nil
+      declared = context.optional_string(node)
+      return if declared.nil? || declared.strip.downcase == expected
+      context.error(node.path, "must be '#{expected}' in this section but was '#{declared.strip}'")
     end
 
     private def required_managers(steps : Array(Step)) : Set(PackageManager)

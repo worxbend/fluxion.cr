@@ -1,0 +1,127 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-when-host-facts
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: guards
+      steps:
+        - name: arch-family
+          kind: commands
+          when:
+            distribution: arch
+          spec:
+            commands:
+              - name: mark-arch-family
+                run: "test -f $HOME/when/arch-family || { mkdir -p $HOME/when && touch $HOME/when/arch-family; }"
+            probeCommand: "test -f $HOME/when/arch-family"
+        - name: archlinux-alias
+          kind: commands
+          when:
+            distribution: archlinux
+          spec:
+            commands:
+              - name: mark-archlinux-alias
+                run: "test -f $HOME/when/archlinux-alias || { mkdir -p $HOME/when && touch $HOME/when/archlinux-alias; }"
+            probeCommand: "test -f $HOME/when/archlinux-alias"
+        - name: cachyos-only
+          kind: commands
+          when:
+            distribution: cachyos
+          spec:
+            commands:
+              - name: mark-cachyos-only
+                run: "test -f $HOME/when/cachyos-only || { mkdir -p $HOME/when && touch $HOME/when/cachyos-only; }"
+            probeCommand: "test -f $HOME/when/cachyos-only"
+        - name: fedora-only
+          kind: commands
+          when:
+            distribution: fedora
+          spec:
+            commands:
+              - name: mark-fedora-only
+                run: "test -f $HOME/when/fedora-only || { mkdir -p $HOME/when && touch $HOME/when/fedora-only; }"
+            probeCommand: "test -f $HOME/when/fedora-only"
+        - name: one-of
+          kind: commands
+          when:
+            distribution:
+              oneOf: [fedora, cachyos, arch]
+            os: arch
+          spec:
+            commands:
+              - name: mark-one-of
+                run: "test -f $HOME/when/one-of || { mkdir -p $HOME/when && touch $HOME/when/one-of; }"
+            probeCommand: "test -f $HOME/when/one-of"
+        - name: in-container
+          kind: commands
+          when:
+            virtualization: container
+            architecture: [x86_64, aarch64]
+          spec:
+            commands:
+              - name: mark-in-container
+                run: "test -f $HOME/when/in-container || { mkdir -p $HOME/when && touch $HOME/when/in-container; }"
+            probeCommand: "test -f $HOME/when/in-container"
+        - name: bare-metal
+          kind: commands
+          when:
+            virtualization: none
+          spec:
+            commands:
+              - name: mark-bare-metal
+                run: "test -f $HOME/when/bare-metal || { mkdir -p $HOME/when && touch $HOME/when/bare-metal; }"
+            probeCommand: "test -f $HOME/when/bare-metal"
+        - name: env-value
+          kind: commands
+          when:
+            env:
+              HOME: /home/tester
+          spec:
+            commands:
+              - name: mark-env-value
+                run: "test -f $HOME/when/env-value || { mkdir -p $HOME/when && touch $HOME/when/env-value; }"
+            probeCommand: "test -f $HOME/when/env-value"
+        - name: env-other-value
+          kind: commands
+          when:
+            env:
+              HOME: /root
+          spec:
+            commands:
+              - name: mark-env-other-value
+                run: "test -f $HOME/when/env-other-value || { mkdir -p $HOME/when && touch $HOME/when/env-other-value; }"
+            probeCommand: "test -f $HOME/when/env-other-value"
+        - name: env-unset
+          kind: commands
+          when:
+            env: [FLUXION_E2E_NO_SUCH_VARIABLE]
+          spec:
+            commands:
+              - name: mark-env-unset
+                run: "test -f $HOME/when/env-unset || { mkdir -p $HOME/when && touch $HOME/when/env-unset; }"
+            probeCommand: "test -f $HOME/when/env-unset"
+        - name: per-item
+          kind: commands
+          spec:
+            commands:
+              - name: item-for-arch
+                when:
+                  distribution: arch
+                run: "test -f $HOME/when/item-arch || { mkdir -p $HOME/when && touch $HOME/when/item-arch; }"
+              - name: item-for-fedora
+                when:
+                  distribution: fedora
+                run: "touch $HOME/when/item-fedora"
+            probeCommand: "test -f $HOME/when/item-arch"
+    - name: fedora-phase
+      when:
+        distribution: fedora
+      steps:
+        - name: fedora-packages
+          kind: dnf-packages
+          spec:
+            packages: [tree]

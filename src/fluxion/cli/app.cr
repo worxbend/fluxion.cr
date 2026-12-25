@@ -38,6 +38,7 @@ module Fluxion::CLI
         ListCommand.new(@globals, @output, @error_output, @deps),
         GraphCommand.new(@globals, @output, @error_output, @deps),
         KindsCommand.new(@globals, @output, @error_output, @deps),
+        FactsCommand.new(@globals, @output, @error_output, @deps),
         SpinnersCommand.new(@globals, @output, @error_output, @deps),
       ] of Command
     end

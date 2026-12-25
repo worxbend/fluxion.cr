@@ -154,30 +154,55 @@ business of the scenarios under `e2e/`.
 
 ## Adding a step kind
 
-Six places, in order:
+Seven places, in order:
 
 1. **`core/steps/`** — the validated data. No IO.
 2. **`config/step_parser/`** — YAML in, that type out.
-3. **`config/plan_kinds.cr`** — the kind id, its category, and its entry in
+3. **`config/schema.cr`** — the fields the kind's `spec` accepts, in
+   `Schema::STEP_SPECS`. Validation rejects every key that is not declared
+   there, so a parser that reads a key the schema does not list has added a
+   field nobody can use: every profile that sets it fails with "unknown
+   field". The same goes for a new field on an existing kind.
+4. **`config/plan_kinds.cr`** — the kind id, its category, and its entry in
    `STEP_TYPES`. `fluxion kinds`, `validate`, the did-you-mean suggester, and
    the mapper all read that one table, so they cannot drift apart.
-4. **`core/item_type.cr`** and **`executor/item_types.cr`** — the `ItemType`
+5. **`core/item_type.cr`** and **`executor/item_types.cr`** — the `ItemType`
    member and the arm that maps the step onto it. This is the discriminator
    written to the state file and the key probes dispatch on, so getting it
    wrong misreports the item rather than failing.
-5. **`executor/step_executor.cr`** or **`executor/executors/`** — the commands.
+6. **`executor/step_executor.cr`** or **`executor/executors/`** — the commands.
    Register it in `ExecutorRegistry.default`.
-6. **`executor/probe.cr`** — how to tell whether it is already there, if it has
+7. **`executor/probe.cr`** — how to tell whether it is already there, if it has
    an observable footprint. Register it in `ProbeRegistry.default`.
 
 Then document it in `docs/config-schema.md`, in the same order the table
 declares it.
 
-Steps 3 and 4 are the ones that used to fail silently — a kind missing from
+Steps 4 and 5 are the ones that used to fail silently — a kind missing from
 `STEP_TYPES` vanished from the profile while `validate` still reported success,
 and a kind missing from the `ItemType` table recorded its items under the wrong
 discriminator. Both now fail loudly, and `spec/config/kind_tables_spec.cr`
 checks the tables against each other and against every `Step` subclass.
+`spec/config/schema_spec.cr` holds `STEP_SPECS` to the kind table, and
+`spec/config/docs_examples_spec.cr` runs every YAML example in
+`docs/config-schema.md` through the parser, so the reference and the schema
+cannot quietly disagree.
+
+### How a profile is read
+
+`Config::Loader` reads the file and hands the text to `Config::Document`, a
+YAML parser that keeps scalars as written (`0644`, `1.20`) and rejects
+duplicate keys. `Config::Interpolator` substitutes `${...}` over the raw tree.
+`Manifest` then holds the whole document to `Schema::PROFILE` through
+`Context#expect_fields` — unknown keys and wrongly shaped values are reported
+there, once, for every level — and only after that do the parsers read the
+fields they know. A `when` block and a step's `spec` are checked where they
+are parsed (`ConditionParser`, `Manifest`), because their fields depend on
+context.
+
+`Schema` is plain data: a `Fields` per mapping, each key with a `Shape` and,
+where it nests, the `Fields` below it. Anything that needs to enumerate the
+profile format — a JSON Schema, field help — can be generated from it.
 
 ## Adding a command
 

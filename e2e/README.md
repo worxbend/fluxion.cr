@@ -33,8 +33,8 @@ A directory under `e2e/scenarios/`, named for what it proves:
 
 ¹ unless `scenario.conf` sets `PROFILE`.
 
-The scenario runs as user `tester` (uid 1000, passwordless `sudo`) in a
-container of its own. The repository is mounted read-only at `/repo`, so the
+The scenario runs as user `tester` (uid 1000, passwordless `sudo` unless
+`scenario.conf` says `SUDO=password`) in a container of its own. The repository is mounted read-only at `/repo`, so the
 scenario directory is `/repo/e2e/scenarios/<name>` and Fluxion runs with that
 as its working directory.
 
@@ -85,6 +85,8 @@ available. Everything is optional:
 | Variable | Default | |
 |---|---|---|
 | `MODE` | `plain` | `systemd` boots the container with systemd as PID 1, for `systemd-unit`, `system-setting`, `timedatectl`, `systemctl --user`. |
+| `SUDO` | `nopasswd` | `password` gives `tester` a workstation's sudo: any command, after typing a password. See [Password sudo and terminals](#password-sudo-and-terminals). |
+| `APPLY_TTY` | `0` | `1` runs the `apply`, `reapply` and `skip` stages on a terminal of their own and types the password when sudo asks for it there. Add `--no-tui` to `APPLY_ARGS`, or the selector will wait for a key. |
 | `PROFILE` | `profile.yaml` | Relative to the scenario, or absolute: `PROFILE="$REPO/examples/workstation-arch.yaml"`. |
 | `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply skip drift`. |
 | `APPLY_ARGS` | empty | Extra arguments for every `apply`, e.g. `--yes` or `--phase base`. |
@@ -138,6 +140,52 @@ Do not weaken a scenario to make it pass. An assertion that is true of the
 product goes in; if the product does not meet it, that is what `KNOWN_BUGS`
 is for.
 
+## Password sudo and terminals
+
+By default `tester` has `NOPASSWD: ALL` and the runner gives Fluxion no
+terminal — an unattended bootstrap. Two switches turn that into the machine
+its owner sits at.
+
+`SUDO=password` makes sudo ask: `tester` gets a password
+(`$E2E_SUDO_PASSWORD`) and the sudoers of a default Arch or CachyOS install,
+`tester ALL=(ALL:ALL) ALL`, with sudo's default per-terminal credential
+cache. Change the rest from `setup.sh`:
+
+```bash
+echo 'Defaults timestamp_timeout=0.2' | as_root tee /etc/sudoers.d/20-scenario >/dev/null
+```
+
+In that mode a bare `sudo` in `setup.sh` or `assert.sh` would stop to ask
+too, so the harness and your scripts use `as_root CMD...` for their own root
+work. It goes through the one `NOPASSWD` rule left in place (for
+`/e2e/lib/as-root`), works in both modes, and never creates a sudo
+credential — so it cannot hide a prompt Fluxion owes the user.
+
+`/e2e/lib/pty-run` is the terminal. It runs a command as the leader of a new
+session on a fresh pty, copies what the terminal shows to stdout, and types
+when the output matches:
+
+```bash
+/e2e/lib/pty-run --timeout 120 \
+  --on '\[sudo\] password for [^:]*: ' "$E2E_SUDO_PASSWORD\n" \
+  -- fluxion apply --no-tui -c "$E2E_PROFILE" >"$E2E_OUT/typed.out" 2>&1
+```
+
+`--on REGEX TEXT` types every time new output matches, `--once` the first
+time only; `TEXT` takes escapes (`\n`, `\x03` for Ctrl-C). Its exit status is
+the command's. Patterns are matched with escape sequences removed, which is
+what makes the TUI drivable — but the TUI repaints only the cells that
+changed, so match short fragments and allow for missing spaces
+(`'enter\s*run'`, `'to\s*leave'`). `APPLY_TTY=1` is this, applied to the
+runner's own apply stages; call it yourself from `assert.sh` for anything
+else: a wrong password, Ctrl-C at the prompt, the TUI
+(`sudo-password-refusals`, `sudo-password-session` and
+`stuck-commands-are-stopped` do all three).
+
+Each `pty-run` is a new terminal, so sudo asks again in each one: "the
+password was asked for exactly once" is `grep -c '\[sudo\] password for'`
+on one transcript.
+
 ## `assert.sh` and `setup.sh`
 
 Bash, run as `tester` under `set -euo pipefail` from the scenario directory,
@@ -157,12 +205,14 @@ equals "description" "$actual" "expected"
 output_contains STAGE REGEX      output_lacks STAGE REGEX   # apply, reapply, skip, dry-run, validate, status, diff
 state_has ITEM_KEY               state_lacks ITEM_KEY       # Fluxion's state file
 unit_enabled UNIT                unit_active UNIT           # MODE=systemd
+as_root CMD...                   # root, whatever SUDO mode the scenario is in
 ok "message"                     fail "message"
 ```
 
 Environment: `E2E_STAGE` (`setup`, `apply`, `final`), `E2E_OUT` (the stage
 logs: `$E2E_OUT/apply.out` and so on), `E2E_SCENARIO_DIR`, `E2E_PROFILE`,
-`E2E_STATE_DIR`. `sudo` works. Use `setup.sh` to assert the starting point as
+`E2E_STATE_DIR`, `E2E_SUDO_PASSWORD`. `sudo` works in the default mode;
+`as_root` works in both. Use `setup.sh` to assert the starting point as
 well as to arrange it — `pkg_absent tree` there is what makes
 `pkg_installed tree` later mean something.
 
@@ -184,8 +234,9 @@ Things that will otherwise surprise you:
 - **`${var}` in shell strings.** Fluxion refuses to interpolate profile
   variables into a shell expression; write `$HOME` and let the shell do it.
 - **Packages.** Pick small ones the image does not already ship (`tree`,
-  `bc`, `lsof` are used here), never `sudo`, `jq`, `diffutils`, `findutils`,
-  `grep` or `sed` — the harness itself relies on those being present.
+  `bc`, `lsof` are used here), never `sudo`, `jq`, `python`, `diffutils`,
+  `findutils`, `grep` or `sed` — the harness itself relies on those being
+  present.
 - **The network.** Packages come from the real mirrors. Downloads are cached
   across runs, so only the first run of a new package pays for it.
 

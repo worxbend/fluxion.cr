@@ -17,10 +17,11 @@ ARG REFRESH=0
 # sync database, and installing from a database newer than the installed
 # system is the partial upgrade pacman tells you never to do.
 #
-# jq is here for the harness itself (it reads fluxion's JSON reports), not
-# for the scenarios. Do not use sudo or jq as the package a scenario installs.
+# jq and python are here for the harness itself (it reads fluxion's JSON
+# reports, and e2e/lib/pty-run gives a scenario a terminal), not for the
+# scenarios. Do not use sudo, jq or python as the package a scenario installs.
 RUN echo "refresh: ${REFRESH}" > /etc/fluxion-e2e-release \
- && pacman -Syu --noconfirm --needed sudo jq diffutils findutils grep sed \
+ && pacman -Syu --noconfirm --needed sudo jq python diffutils findutils grep sed \
  && rm -rf /var/cache/pacman/pkg/* /var/log/pacman.log \
  && : > /var/log/pacman.log
 

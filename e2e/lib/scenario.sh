@@ -27,6 +27,9 @@ SCENARIO_DIR="$REPO/e2e/scenarios/$NAME"
 OUT=/e2e-out
 STATE_DIR="$HOME/.local/share/fluxion"
 
+# shellcheck source=e2e/lib/root.sh
+source /e2e/lib/root.sh
+
 export NO_COLOR=1
 export E2E_OUT="$OUT" E2E_SCENARIO_DIR="$SCENARIO_DIR" E2E_STATE_DIR="$STATE_DIR"
 
@@ -36,9 +39,14 @@ export E2E_OUT="$OUT" E2E_SCENARIO_DIR="$SCENARIO_DIR" E2E_STATE_DIR="$STATE_DIR
 MODE=plain
 # shellcheck disable=SC2034
 TIMEOUT=900
+# shellcheck disable=SC2034  # read by e2e/run.sh on the host
+SUDO=nopasswd
 PROFILE=profile.yaml
 STAGES=""
 APPLY_ARGS=""
+# 1 runs every apply on a terminal of its own and types the test user's
+# password whenever sudo asks for it there.
+APPLY_TTY=0
 EXPECT_VALIDATE_EXIT=0
 EXPECT_DRYRUN_EXIT=0
 EXPECT_APPLY_EXIT=0
@@ -123,6 +131,29 @@ run_fluxion() {
   return 0
 }
 
+# run_apply STAGE ARGS... — an apply, with or without a terminal.
+#
+# With APPLY_TTY=1 Fluxion gets a terminal of its own, the way it has one at a
+# desk, and sudo's password prompt on it is answered. The transcript is what
+# the terminal showed, prompt included, with the carriage returns a terminal
+# adds taken out so the expectations can anchor on line ends.
+run_apply() {
+  if [[ "$APPLY_TTY" != 1 ]]; then
+    run_fluxion "$@"
+    return 0
+  fi
+
+  local stage=$1
+  shift
+  log "\$ fluxion $*   (on a terminal)"
+  (cd "$(dirname "$PROFILE")" && exec /e2e/lib/pty-run --timeout "${TIMEOUT:-900}" \
+    --on '\[sudo\] password for [^:]*: ' "$E2E_SUDO_PASSWORD\n" -- fluxion "$@") 2>&1 </dev/null |
+    tr -d '\r' >"$OUT/$stage.out"
+  echo "${PIPESTATUS[0]}" >"$OUT/$stage.exit"
+  sed 's/^/    | /' "$OUT/$stage.out"
+  return 0
+}
+
 expect_exit() {
   local stage=$1 expected=$2 actual
   actual="$(cat "$OUT/$stage.exit")"
@@ -188,11 +219,11 @@ snapshot() {
   grep -E '\[ALPM\] (installed|reinstalled|upgraded|downgraded|removed) ' \
     /var/log/pacman.log >"$dir/pacman" 2>/dev/null
 
-  sudo find "${paths[@]}" -xdev \( "${prune[@]}" \) -o \
+  as_root find "${paths[@]}" -xdev \( "${prune[@]}" \) -o \
     -printf '%y %m %u:%g %s %T@ %p -> %l\n' 2>/dev/null | LC_ALL=C sort >"$dir/tree"
   # shellcheck disable=SC2024  # the output file is ours; only the reads need root
-  sudo find "${paths[@]}" -xdev \( "${prune[@]}" \) -o -type f -print0 2>/dev/null |
-    LC_ALL=C sort -z | sudo xargs -0 -r sha256sum 2>/dev/null >"$dir/sums"
+  as_root find "${paths[@]}" -xdev \( "${prune[@]}" \) -o -type f -print0 2>/dev/null |
+    LC_ALL=C sort -z | as_root xargs -0 -r sha256sum 2>/dev/null >"$dir/sums"
 
   if [[ -e "$STATE_DIR" ]]; then
     find "$STATE_DIR" -printf '%y %m %s %T@ %p\n' | LC_ALL=C sort >"$dir/state"
@@ -283,7 +314,7 @@ fi
 if has_stage apply; then
   log "== apply"
   # shellcheck disable=SC2086
-  run_fluxion apply apply -c "$PROFILE" $APPLY_ARGS
+  run_apply apply apply -c "$PROFILE" $APPLY_ARGS
   expect_exit apply "$EXPECT_APPLY_EXIT"
   expect_output apply "$EXPECT_APPLY_OUTPUT"
 fi
@@ -299,7 +330,7 @@ if has_stage reapply; then
   sleep 1.1
   snapshot before-reapply
   # shellcheck disable=SC2086
-  run_fluxion reapply apply -c "$PROFILE" $APPLY_ARGS
+  run_apply reapply apply -c "$PROFILE" $APPLY_ARGS
   snapshot after-reapply
   expect_exit reapply "$EXPECT_REAPPLY_EXIT"
   expect_output reapply "$EXPECT_REAPPLY_OUTPUT"
@@ -311,7 +342,7 @@ if has_stage skip; then
   sleep 1.1
   snapshot before-skip
   # shellcheck disable=SC2086
-  run_fluxion skip apply -c "$PROFILE" --skip-already-installed $APPLY_ARGS
+  run_apply skip apply -c "$PROFILE" --skip-already-installed $APPLY_ARGS
   snapshot after-skip
   expect_exit skip "$EXPECT_SKIP_EXIT"
   expect_output skip "$EXPECT_SKIP_OUTPUT"

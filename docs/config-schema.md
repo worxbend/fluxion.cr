@@ -1431,8 +1431,25 @@ the run disagree. Declare `shell:` to choose its interpreter, or it is bash.
 
 It reaches argv as the bare name so that under `sudo` the target is resolved
 against the root-owned system directories rather than a hardcoded location.
-Editing an inline body changes the phase fingerprint, so the step runs again
-instead of being skipped as already done.
+
+### When a script or command runs again
+
+A script or command with nothing to ask the host about runs once and is then
+skipped on the record of that run. The record is of that item's own input: an
+inline body, the bytes of a local `script:` file, a remote script's `sha256`,
+the command or argv, and the item's `args`, `env`, `sudo`, `shell` and working
+directory. Editing any of them runs that item again on the next apply.
+Editing or adding a different item of the same step does not.
+
+`creates` and `unless` are asked of the host before every run, and by
+`status`, `diff`, `plan` and `dry-run`: they are the item's probe. An item
+whose `creates` path exists, or whose `unless` command exits 0, is in place
+and does not run — including on a machine where the work was done before
+Fluxion was ever applied. One whose guard does not hold runs, even if an
+earlier apply ran it: a guard that the command never makes true means the
+command runs on every apply, and `status` reports it as missing. A step-wide
+`probeCommand`, where there is one, decides for all of the step's items
+instead; the guard is then still honoured when the item is reached.
 
 Item fields are `name`, `shell`, `args`, `cwd` or `workingDir`, `env`, `sudo`,
 `allowedExitCodes`, `creates`, `unless`, `confirm`, `timeout`, `timeoutSeconds`,

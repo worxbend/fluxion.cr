@@ -516,6 +516,15 @@ module Fluxion
                      @addons.map { |addon| "#{addon.kind.directory}/#{addon.name}=#{addon.url}@#{addon.ref}" })
     end
 
+    # The installer's pin for the install itself, an addon's own pin for the
+    # addon: adding a plugin is no news about the ones already there.
+    def item_digest(key : String) : String?
+      if addon = addon_at(key)
+        return Step.digest_of(["#{addon.kind.directory}/#{addon.name}=#{addon.url}@#{addon.ref}"])
+      end
+      Step.digest_of(["revision=#{@revision}", "sha256=#{@sha256.value}"])
+    end
+
     def summary : String
       return "oh-my-zsh @ #{@revision[0, 7]}" if @addons.empty?
       "oh-my-zsh @ #{@revision[0, 7]} + #{Text.pluralize(@addons.size, "addon")}"

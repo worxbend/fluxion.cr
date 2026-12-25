@@ -240,6 +240,23 @@ module Fluxion
       nil
     end
 
+    # The same question for one item: SHA-256 over whatever decides THAT
+    # item's work but is not in its key. This is what state records beside an
+    # item and what a later run compares against.
+    #
+    # The step-wide digest used to be recorded for every item, so the record
+    # of one named command went stale the moment a sibling was edited or
+    # added, and the one-off beside it — `echo line >> file`, `useradd` — ran
+    # a second time though nothing about it had changed.
+    #
+    # A kind whose step is one item, or whose items are all decided by the
+    # same input (a delegated tool's config), has nothing finer to say and
+    # keeps this default. A kind that lists independent things answers for
+    # the one named.
+    def item_digest(key : String) : String?
+      content_digest
+    end
+
     # Length-prefixed SHA-256 over the values a `content_digest` is built from.
     #
     # The same length-prefixed idea `State::Fingerprint` and `DelegatedConfig`

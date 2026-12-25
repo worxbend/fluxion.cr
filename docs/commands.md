@@ -141,7 +141,8 @@ and ends with `Summary: 0 changed · N unchanged · 0 skipped · 0 failed`.
 | The item | What decides |
 |---|---|
 | has a probe — packages, files, units, repositories, anything with a `probeCommand` | **The host.** Present means skip, absent means run. What an earlier run recorded does not come into it, so a package removed by hand is installed again. |
-| has no probe — a `commands` or `shell-scripts` step without a `probeCommand` | **State.** It runs once, and is skipped for as long as state records that it succeeded *for the same content*; edit the command and it runs again. |
+| is a command or script with `creates` or `unless` (and no `probeCommand` on its step) | **The host**, through that guard: it is the item's probe. The path exists, or the `unless` command exits 0, and the item is in place — on the first apply of a machine that was set up by hand as much as on the tenth. Otherwise it runs, whatever an earlier run recorded: a `creates` path that is gone again means the command is due again. |
+| has no probe — a command or script with no guard, in a step without a `probeCommand` | **State.** It runs once, and is skipped for as long as state records that it succeeded *for the same input*. Its input is its own: the command or argv, an inline body, the bytes of a local `script:` file, a remote script's `sha256`, and its `args`, `env`, `sudo`, `shell` and working directory. Edit any of those and that item runs again — that item only; the other commands of the step are not touched by it, and neither is adding one. |
 | has a probe that could not answer — the tool it asks is missing, say | Nothing: it runs. A record of an earlier success is not evidence about a host that cannot be asked, and every kind with a probe is safe to run again. If what the probe needs is what went missing, the item fails and says so. |
 | is delegated to a tool with a config of its own — `dotfiles-apply`, `nerd-fonts`, `binstaller-profile` | **The host, and the config.** The tool's own plan is the probe; an edit to the config since the item was last applied makes it run whatever the probe finds. |
 | is never finished — `system-update` without a `probeCommand`, `assert` | Nothing: it runs on every apply. |
@@ -152,7 +153,13 @@ but ignores state, so the items in the second row run again.
 the rest.
 
 `dry-run`, `plan`, `status` and `diff` decide the same way, so a preview of a
-converged machine lists nothing to do.
+converged machine lists nothing to do. They run what `apply` would run to
+find out, and nothing else: package queries, each `probeCommand`, each
+`unless`.
+
+A sensitive `env` value (one whose name looks like a secret, or marked so) is
+left out of what state records; changing only such a value does not run the
+item again. `fluxion state forget --item NAME` does.
 
 ### State
 
@@ -565,7 +572,8 @@ Absence of evidence is not evidence of absence.
 `status` answers from the host as it is now wherever the host can be asked,
 never from what the last run recorded — `fluxion state show` prints that,
 phase outcomes included. The exception is an item that has no probe at all (a
-`commands` step without a `probeCommand`): there is nothing to ask, so it is
+command with neither a guard of its own nor a `probeCommand` on its step):
+there is nothing to ask, so it is
 **installed** with the detail `applied <date> (no probe; from state)` once an
 apply has run it for its current content, and **missing** (`not applied yet`)
 before — exactly the rule `apply` uses to decide whether to run it. A

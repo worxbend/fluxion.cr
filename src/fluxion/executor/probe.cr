@@ -74,6 +74,7 @@ module Fluxion::Executor
         DotbotProbe.new,
         NerdFontsProbe.new,
         BinstallerProbe.new,
+        ShellGuardProbe.new,
         ConfiguredProbeCommand.new,
       ] of Probe)
     end

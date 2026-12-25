@@ -609,12 +609,7 @@ module Fluxion::Executor
 
         if @probes.probeable?(item)
           status = probe(item)
-          if status.installed?
-            # So that the next edit has a record to be outdated against.
-            @recorder.item_adopted(item)
-            return status.to_s
-          end
-          return
+          return status.installed? ? status.to_s : nil
         end
 
         @recorder.recorded(item).try do |record|

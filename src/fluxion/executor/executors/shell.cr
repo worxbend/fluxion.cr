@@ -75,19 +75,26 @@ module Fluxion::Executor
     end
   end
 
-  # Idempotency guards and environment handling, shared by the two structured
-  # item kinds.
+  # A command's or script's own `creates` / `unless`: the profile's statement
+  # of when the item's work is already there.
   #
-  # A module rather than a base class: the two executors find their items in
-  # different collections, and inheriting would union their return types.
-  module ShellItemSupport
-    GUARD_TIMEOUT = 30.seconds
+  # One answer, asked from two places — the probe that decides whether the
+  # item runs and is what `status`, `diff`, `plan` and the sudo preflight
+  # report from, and the executor itself.
+  module ShellGuard
+    TIMEOUT = 30.seconds
 
-    # `creates` is answered locally and costs nothing, so it runs first;
+    def self.declared?(item : ShellItemFields) : Bool
+      !item.creates.nil? || !item.unless_command.nil?
+    end
+
+    # Why the item need not run, or nil when it must.
+    #
+    # `creates` is answered locally and costs nothing, so it is asked first;
     # `unless` costs a process.
-    protected def guard(item : ShellItemFields, runner : ShellRunner) : StepResult::Skipped?
+    def self.satisfied(item : ShellItemFields, runner : ShellRunner) : String?
       if creates = item.creates
-        return StepResult::Skipped.new(item.name, "#{creates} already exists") if File.exists?(creates)
+        return "#{creates} already exists" if File.exists?(creates)
       end
 
       if guard = item.unless_command
@@ -95,17 +102,35 @@ module Fluxion::Executor
           ["/bin/bash", "-lc", guard],
           env: environment(item),
           working_dir: item.working_dir,
-          timeout: GUARD_TIMEOUT,
+          timeout: TIMEOUT,
           sensitive: item.environment,
         ))
-        return StepResult::Skipped.new(item.name, "unless guard matched") if result.success?
+        return "unless guard matched" if result.success?
       end
 
       nil
     end
 
-    protected def environment(item : ShellItemFields) : Hash(String, String)
+    def self.environment(item : ShellItemFields) : Hash(String, String)
       item.environment.to_h { |variable| {variable.name, variable.value} }
+    end
+  end
+
+  # Idempotency guards and environment handling, shared by the two structured
+  # item kinds.
+  #
+  # A module rather than a base class: the two executors find their items in
+  # different collections, and inheriting would union their return types.
+  module ShellItemSupport
+    # Asked again here although the orchestrator has normally asked already
+    # (`ShellGuardProbe`): `--force` asks no probe, and a guard is the
+    # profile saying "never when this holds", which no flag overrides.
+    protected def guard(item : ShellItemFields, runner : ShellRunner) : StepResult::Skipped?
+      ShellGuard.satisfied(item, runner).try { |reason| StepResult::Skipped.new(item.name, reason) }
+    end
+
+    protected def environment(item : ShellItemFields) : Hash(String, String)
+      ShellGuard.environment(item)
     end
 
     # The argv for an item, with its privilege applied.

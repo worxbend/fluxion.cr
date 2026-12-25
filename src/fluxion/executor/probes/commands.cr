@@ -34,6 +34,52 @@ module Fluxion::Executor
     end
   end
 
+  # Answers for a command or script from its own `creates` / `unless`.
+  #
+  # The guard used to be the executor's private business: asked only once the
+  # item was already running, and its "nothing to do" recorded nowhere. On a
+  # machine that was set up before Fluxion — every `creates` path already
+  # there — such an item was therefore never applied and never on record:
+  # `status` called it missing and `dry-run` listed it as about to run on
+  # every run, for good, and a guarded `sudo: true` command had the password
+  # asked for just to be skipped.
+  #
+  # As a probe the guard gives every command the same answer `apply` acts on.
+  # It is the whole answer, like any probe: an item whose guard does not hold
+  # runs, whatever state remembers — which is what `creates` says.
+  #
+  # Steps aside for a step-wide `probeCommand`, like the typed probes do.
+  class ShellGuardProbe < Probe
+    def supports?(item : StepItem) : Bool
+      return false if configured_check?(item)
+      fields(item).try { |declared| ShellGuard.declared?(declared) } || false
+    end
+
+    def probe(item : StepItem, runner : ShellRunner) : InstallationStatus
+      declared = fields(item)
+      return InstallationStatus::Unknown.new(item.key, "no such item in its step") unless declared
+
+      if reason = ShellGuard.satisfied(declared, runner)
+        return InstallationStatus::InstalledByProbe.new(item.key, description: reason)
+      end
+      InstallationStatus::NotInstalled.new(item.key, missing(declared))
+    end
+
+    private def missing(declared : ShellItemFields) : String
+      if (creates = declared.creates) && declared.unless_command.nil?
+        return "not applied yet (#{creates} does not exist)"
+      end
+      "not applied yet (its guard does not hold)"
+    end
+
+    private def fields(item : StepItem) : ShellItemFields?
+      case step = item.step
+      when ShellCommandStep then step.commands.find { |command| command.name == item.key }
+      when ShellScriptStep  then step.scripts.find { |script| script.name == item.key }
+      end
+    end
+  end
+
   # Answers for an assert by running its check.
   #
   # An assert has no footprint a typed probe could look for: whether it holds

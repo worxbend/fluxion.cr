@@ -1,0 +1,32 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-guarded-commands
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: setup
+      steps:
+        - name: guarded
+          kind: commands
+          spec:
+            commands:
+              # The machine this runs on was set up before Fluxion: what the
+              # first two guard on is already there, so they must never run,
+              # and must not be reported as still to do either.
+              - name: already-created
+                run: "echo ran >> $HOME/already-created.log; touch $HOME/set-up-by-hand"
+                creates: ~/set-up-by-hand
+              - name: already-true
+                run: "echo ran >> $HOME/already-true.log"
+                unless: "test -f $HOME/set-up-by-hand"
+              - name: as-root-already-created
+                run: "touch /opt/e2e-guarded-root"
+                sudo: true
+                creates: /opt/e2e-set-up-by-hand
+              # This one has real work to do, once.
+              - name: creates-its-own
+                run: "echo ran >> $HOME/creates-its-own.log; touch $HOME/made-by-fluxion"
+                creates: ~/made-by-fluxion

@@ -127,18 +127,19 @@ module Fluxion::State
     # The record that says this item was applied, as the profile declares it
     # now — or nil.
     #
-    # A step whose work is decided by something outside its item keys — a
-    # delegated tool's config file, a shell script's inline body or remote
-    # sha256 pin, the command behind a named `commands` item — records a
-    # digest of that input, and is only still applied while the digest still
-    # matches. That digest is the only thing Fluxion writes to `checksum`; a
-    # state file that predates it, or one migrated from the Java
-    # implementation, holds something else and the item runs once more.
+    # An item whose work is decided by something outside its key — a
+    # delegated tool's config file, a script's body or file, the command
+    # behind a named `commands` item and what it is run with — records a
+    # digest of that input (`Step#item_digest`), and is only still applied
+    # while the digest still matches. That digest is the only thing Fluxion
+    # writes to `checksum`; a state file written when the digest covered the
+    # whole step, or one migrated from the Java implementation, holds
+    # something else and the item runs once more.
     def applied(item : StepItem) : ItemRecord?
       record = find(item.step_name, item.key, item.item_type.json_name)
       return unless record
 
-      expected = item.step.try(&.content_digest)
+      expected = item.content_digest
       return if expected && record.checksum != expected
       record
     end

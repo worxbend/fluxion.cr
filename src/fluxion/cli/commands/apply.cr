@@ -327,14 +327,19 @@ module Fluxion::CLI
       # can offer to skip it. Read here rather than inside the UI because the
       # state store is a dependency of the command, and the TUI should not have
       # to know where state lives.
+      # The selector offers what `--phase` and `--from-phase` left in the
+      # run. It used to list the whole profile with everything ticked, and
+      # the run view counted its progress against all of it, while the run
+      # itself did one phase.
+      profile = profile.restricted_to(orchestrator.selected_phases(profile, options)) if options.partial?
       resume = TUI::Resume.load(deps.store, profile, options.profile_name)
 
       # After the selector, because what needs root is decided by what was
       # selected; before the run screen, because sudo needs the terminal the
       # way a shell has it to ask for a password.
       session = nil.as(Executor::SudoSession?)
-      authorize = ->(selected : Profile) do
-        session = acquire_privileges(selected, options, orchestrator, cancellation, tui: true)
+      authorize = ->(selected : Profile, narrowed : Executor::RunOptions) do
+        session = acquire_privileges(selected, narrowed, orchestrator, cancellation, tui: true)
         nil
       end
 

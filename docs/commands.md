@@ -346,7 +346,12 @@ keyboard.
 
 The profile is drawn as a fold tree: phases, with their steps underneath.
 Everything starts selected, because the common case is running the profile as
-written — the selector exists to take things out of that.
+written — the selector exists to take things out of that. With `--phase` or
+`--from-phase` it offers the phases those leave in the run and no others;
+what is then deselected is left out as well.
+
+A run of part of a profile — by flag or by selection — does not clear the
+point a stopped run saved to resume from.
 
 - The pane on the right shows what the highlighted row would actually do: a
   step's items, or a phase's steps.

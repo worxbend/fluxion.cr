@@ -68,6 +68,22 @@ module Fluxion::Executor
     def read_only? : Bool
       @dry_run || @probe_only
     end
+
+    # True when the run covers only part of the profile, so that finishing
+    # it says nothing about the rest.
+    def partial? : Bool
+      !@only_phases.empty? || !@from_phase.nil?
+    end
+
+    # These options for a run of exactly `phases`, and still a partial one.
+    #
+    # For a caller that has already cut the profile down to what is to run —
+    # the terminal UI's selector. `--from-phase` is dropped because the phase
+    # it names may be one the user then took out.
+    def restricted_to(phases : Array(String)) : RunOptions
+      RunOptions.new(mode: @mode, dry_run: @dry_run, probe_only: @probe_only, approved: @approved,
+        only_phases: phases, from_phase: nil, profile_name: @profile_name)
+    end
   end
 
   # What a finished run amounted to.

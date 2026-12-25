@@ -99,6 +99,15 @@ describe Fluxion::TUI::Selection do
       applied.ordered_phases.map(&.name).should eq(["desktop"])
     end
 
+    it "knows whether anything was taken out" do
+      profile = sample_profile
+      selection = Fluxion::TUI::Selection.new(profile)
+      selection.everything?.should be_true
+
+      selection.toggle_step(profile.phases.first, profile.phases.first.steps[1])
+      selection.everything?.should be_false
+    end
+
     it "carries the profile's identity and policy across" do
       profile = sample_profile
       applied = Fluxion::TUI::Selection.new(profile).apply
@@ -107,6 +116,46 @@ describe Fluxion::TUI::Selection do
       applied.target.distribution.should eq(profile.target.distribution)
       applied.base_dir.should eq(profile.base_dir)
     end
+  end
+end
+
+describe "Fluxion::TUI::App.options_for" do
+  from_desktop = Fluxion::Executor::RunOptions.new(from_phase: "desktop", approved: true, profile_name: "mine")
+
+  it "leaves the options alone while the selection is the profile it was given" do
+    options = Fluxion::TUI::App.options_for(from_desktop, sample_profile, true)
+
+    options.from_phase.should eq("desktop")
+    options.only_phases.should be_empty
+  end
+
+  it "runs exactly what is left once something was taken out" do
+    # `--from-phase desktop` with `desktop` then deselected reached the
+    # orchestrator as a phase the profile does not have: "Unknown phase".
+    profile = sample_profile
+    selection = Fluxion::TUI::Selection.new(profile)
+    selection.toggle_phase(profile.phases.last)
+    selected = selection.apply
+
+    options = Fluxion::TUI::App.options_for(from_desktop, selected, selection.everything?)
+
+    options.from_phase.should be_nil
+    options.only_phases.should eq(["base"])
+    options.approved?.should be_true
+    options.profile_name.should eq("mine")
+    Fluxion::Executor::Orchestrator.new(Fluxion::Executor::FakeShellRunner.new)
+      .selected_phases(selected, options).map(&.name).should eq(["base"])
+  end
+
+  it "keeps a run of part of the profile from passing for the whole of it" do
+    # `partial?` is what stops the orchestrator clearing the resume point.
+    profile = sample_profile
+    selection = Fluxion::TUI::Selection.new(profile)
+    selection.toggle_step(profile.phases.first, profile.phases.first.steps[1])
+
+    Fluxion::TUI::App.options_for(Fluxion::Executor::RunOptions.new, selection.apply, selection.everything?)
+      .partial?.should be_true
+    Fluxion::Executor::RunOptions.new.partial?.should be_false
   end
 end
 

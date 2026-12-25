@@ -77,6 +77,22 @@ describe Fluxion::Profile do
   end
 end
 
+describe "Fluxion::Profile#restricted_to" do
+  it "keeps the phases given and drops dependencies on the ones that are gone" do
+    whole = profile([phase("base"), phase("desktop", ["base"]), phase("finalize", ["desktop"])])
+
+    part = whole.restricted_to(whole.phases[1..])
+
+    part.phases.map(&.name).should eq(%w[desktop finalize])
+    part.phases.first.depends_on.should be_empty
+    part.phases.last.depends_on.should eq(["desktop"])
+    part.ordered_phases.map(&.name).should eq(%w[desktop finalize])
+    part.name.should eq(whole.name)
+    # The profile it was cut from is as it was.
+    whole.phases[1].depends_on.should eq(["base"])
+  end
+end
+
 describe Fluxion::Phase do
   it "continues past a failed step by default" do
     phase("base").continue_on_step_error?.should be_true

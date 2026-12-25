@@ -37,6 +37,17 @@ module Fluxion
       @steps.flat_map(&.items)
     end
 
+    # This phase with some of its steps, or some of its dependencies, and
+    # everything else as declared.
+    def narrowed(steps : Array(Step) = @steps, depends_on : Array(String) = @depends_on) : Phase
+      Phase.new(@name, steps,
+        depends_on: depends_on,
+        restart_policy: @restart_policy,
+        continue_on_step_error: @continue_on_step_error,
+        description: @description,
+        condition: @condition)
+    end
+
     # True when finishing this phase ends the run and writes a resume point.
     def halts? : Bool
       @restart_policy.halts? || @steps.any?(&.halts?)
@@ -153,6 +164,23 @@ module Fluxion
 
     def phase?(name : String) : Phase?
       @phases.find { |phase| phase.name == name }
+    end
+
+    # This profile with only `phases` in it — phases of this profile, or
+    # narrower copies of them. A dependency on a phase that is no longer
+    # there is dropped, as the orchestrator treats one outside the run: it
+    # does not hold a kept phase back.
+    def restricted_to(phases : Array(Phase)) : Profile
+      kept = phases.map(&.name).to_set
+      Profile.new(
+        @name,
+        @target,
+        phases.map { |phase| phase.narrowed(depends_on: phase.depends_on.select { |name| kept.includes?(name) }) },
+        policy: @policy,
+        skipped_plan_entries: @skipped_plan_entries,
+        source_setups: @source_setups,
+        base_dir: @base_dir,
+      )
     end
 
     # Phases in run order: declaration order, except that a phase waits for

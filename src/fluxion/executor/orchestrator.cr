@@ -175,8 +175,7 @@ module Fluxion::Executor
       # restricted with `--phase` or `--from-phase`: it finished what it was
       # asked for, which says nothing about the rest of the profile.
       private def finished_everything? : Bool
-        @summary.next_phase.nil? && @summary.ok? && !@cancellation.cancelled? &&
-          @options.only_phases.empty? && @options.from_phase.nil?
+        @summary.next_phase.nil? && @summary.ok? && !@cancellation.cancelled? && !@options.partial?
       end
 
       private def clear_resume_point : Nil

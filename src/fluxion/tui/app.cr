@@ -21,20 +21,35 @@ module Fluxion::TUI
 
     record Outcome, summary : Executor::RunSummary, cancelled : Bool
 
+    # `profile` is what the selector offers: the caller has already taken out
+    # what `--phase` and `--from-phase` exclude.
+    #
     # `between_screens` runs after the selector has given the terminal back
-    # and before the run screen takes it, with what was selected. It is where
-    # sudo asks for its password, so nothing of this app may be reading the
-    # keyboard while it runs.
+    # and before the run screen takes it, with what was selected and the
+    # options that run it. It is where sudo asks for its password, so nothing
+    # of this app may be reading the keyboard while it runs.
     def run(orchestrator : Executor::Orchestrator, cancellation : CancellationSignal,
-            between_screens : (Profile -> Nil)? = nil) : Outcome?
+            between_screens : (Profile, Executor::RunOptions -> Nil)? = nil) : Outcome?
       selection = Selection.new(@profile)
 
       return unless choose(selection)
       profile = selection.apply
+      options = App.options_for(@options, profile, selection.everything?)
 
-      between_screens.try { |hook| KeyReader.paused { hook.call(profile) } }
+      between_screens.try { |hook| KeyReader.paused { hook.call(profile, options) } }
 
-      execute(profile, orchestrator, cancellation)
+      execute(profile, options, orchestrator, cancellation)
+    end
+
+    # The options that run what the selector left.
+    #
+    # Untouched, the selection is the profile as given and the options stand.
+    # With something taken out, the run is the phases that are left and
+    # nothing else decides it: `--from-phase` naming a phase the user then
+    # deselected is not an unknown phase, and a run of part of a profile has
+    # not finished the profile, so it does not clear the resume point.
+    def self.options_for(options : Executor::RunOptions, selected : Profile, everything : Bool) : Executor::RunOptions
+      everything ? options : options.restricted_to(selected.phases.map(&.name))
     end
 
     # Keys, read on their own fiber, for every screen this app shows.
@@ -162,9 +177,10 @@ module Fluxion::TUI
       outcome.run?
     end
 
-    private def execute(profile : Profile, orchestrator : Executor::Orchestrator,
+    private def execute(profile : Profile, options : Executor::RunOptions,
+                        orchestrator : Executor::Orchestrator,
                         cancellation : CancellationSignal) : Outcome
-      mode = @options.dry_run? ? "dry-run" : @options.probe_only? ? "probe-only" : "live"
+      mode = options.dry_run? ? "dry-run" : options.probe_only? ? "probe-only" : "live"
       screen = ExecutionScreen.new(profile, mode)
       summary = Executor::RunSummary.new
       failure = nil.as(Exception?)
@@ -173,7 +189,7 @@ module Fluxion::TUI
       # long package install blocks.
       done = Channel(Nil).new
       spawn do
-        summary = orchestrator.run(profile, @options, screen, cancellation)
+        summary = orchestrator.run(profile, options, screen, cancellation)
       rescue error
         failure = error
       ensure

@@ -64,9 +64,9 @@ For every scenario the runner:
    and `$HOME` (mode, owner, mtime and sha256), and Fluxion's state
    directory are snapshotted before and after;
 3. runs `apply`, then the scenario's `assert.sh`;
-4. runs `apply` again and proves the host did not change;
-5. runs `apply --skip-already-installed` and proves nothing executed;
-6. runs `status` and `diff` and requires them to report no drift.
+4. runs `apply` again and proves that nothing executed and the host did not
+   change;
+5. runs `status` and `diff` and requires them to report no drift.
 
 ```bash
 ./dev e2e                      # all of them, 4 at a time
@@ -102,8 +102,8 @@ only this checkout's share of it, `./dev clean --all` the shared caches too.
 `dry-run`, `plan`, `status`, `diff`, and `doctor` never mutate anything, so
 they are safe to run against a real profile on your own machine.
 
-`apply --probe-only` runs every probe and reports what it found without
-installing.
+`dry-run` (and `apply --probe-only`, which is the same thing) runs every probe
+and reports what an apply would still have to do, without doing it.
 
 ## How the tests are written
 

@@ -126,7 +126,7 @@ equals() {
 }
 
 # output_contains STAGE EXTENDED-REGEX — STAGE is validate, dry-run, apply,
-# reapply, skip, status or diff.
+# reapply, status or diff.
 output_contains() {
   if grep -Eq -- "$2" "$E2E_OUT/$1.out" 2>/dev/null; then ok "$1 output matches /$2/"; else fail "$1 output does not match /$2/"; fi
 }
@@ -136,22 +136,24 @@ output_lacks() {
 }
 
 # state_has ITEM-KEY [PROFILE-NAME] — recorded as done in Fluxion's state.
+# State is one file per profile, named for its `metadata.name`; without a
+# name every state file is searched, which is right for the usual scenario
+# that applies one profile.
+_e2e_state_records() {
+  local key=$1 name=${2:-} file
+  for file in "$E2E_STATE_DIR"/${name:-*}.state.json; do
+    [[ -f "$file" ]] || continue
+    jq -e --arg key "$key" '.items | any(.itemKey == $key)' "$file" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
 state_has() {
-  local file="$E2E_STATE_DIR/${2:-default}.state.json"
-  if jq -e --arg key "$1" '.items | any(.itemKey == $key)' "$file" >/dev/null 2>&1; then
-    ok "state records $1"
-  else
-    fail "state does not record $1"
-  fi
+  if _e2e_state_records "$@"; then ok "state records $1"; else fail "state does not record $1"; fi
 }
 
 state_lacks() {
-  local file="$E2E_STATE_DIR/${2:-default}.state.json"
-  if jq -e --arg key "$1" '.items | any(.itemKey == $key)' "$file" >/dev/null 2>&1; then
-    fail "state records $1"
-  else
-    ok "state does not record $1"
-  fi
+  if _e2e_state_records "$@"; then fail "state records $1"; else ok "state does not record $1"; fi
 }
 
 # unit_enabled UNIT / unit_active UNIT — systemd mode only.
@@ -165,4 +167,33 @@ unit_active() {
   local actual
   actual="$(systemctl is-active "$1" 2>&1 || true)"
   if [[ "$actual" == active ]]; then ok "unit $1 active"; else fail "unit $1 is $actual, expected active"; fi
+}
+
+# fluxion_run NAME ARGS... — an extra Fluxion run of the scenario's own, for
+# the flows the fixed stages do not cover (drift, resume, a second profile).
+# Output goes to $E2E_OUT/NAME.out and the exit code to NAME.exit, so
+# `output_contains NAME …` and `exit_is NAME …` work on it like on a stage.
+# Never fails the script by itself: the exit code is something to assert on.
+fluxion_run() {
+  local name=$1 code=0
+  shift
+  echo "\$ fluxion $*"
+  fluxion "$@" >"$E2E_OUT/$name.out" 2>&1 </dev/null || code=$?
+  echo "$code" >"$E2E_OUT/$name.exit"
+  sed 's/^/  | /' "$E2E_OUT/$name.out"
+}
+
+# exit_is NAME CODE — the exit code of a stage or of a `fluxion_run`.
+exit_is() {
+  local actual
+  actual="$(cat "$E2E_OUT/$1.exit" 2>/dev/null || echo "none")"
+  if [[ "$actual" == "$2" ]]; then ok "$1 exited $2"; else fail "$1 exited $actual, expected $2"; fi
+}
+
+# executed_is NAME COUNT — how many items a run executed, from its closing
+# `Summary:` line. Zero is what a converged host looks like.
+executed_is() {
+  local actual
+  actual="$(grep -E '^Summary: ' "$E2E_OUT/$1.out" | tail -n1 | grep -Eo '[0-9]+ ok' | grep -Eo '^[0-9]+' || echo "?")"
+  if [[ "$actual" == "$2" ]]; then ok "$1 executed $2 items"; else fail "$1 executed $actual items, expected $2"; fi
 }

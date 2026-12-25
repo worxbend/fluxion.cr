@@ -21,7 +21,6 @@ module Fluxion::CLI
 
   # Shared plumbing for the state subcommands.
   abstract class StateSubcommand < Command
-    @profile_name = "default"
     @format = Format::Text
 
     protected def store : State::Store
@@ -29,7 +28,7 @@ module Fluxion::CLI
     end
 
     protected def profile_argument(positional : Array(String)) : String
-      positional.first? || @profile_name
+      state_name(positional.first?)
     end
   end
 
@@ -185,7 +184,7 @@ module Fluxion::CLI
     @type : String?
 
     def register(parser : OptionParser) : Nil
-      parser.on("--profile=NAME", "Profile name, instead of PROFILE [default: default]") { |value| @profile_option = value }
+      parser.on("--profile=NAME", "State name, instead of PROFILE [default: the metadata.name of the -c profile]") { |value| @profile_option = value }
       parser.on("--phase=NAME", "Phase to forget") { |value| @phase = value }
       parser.on("--item=KEY", "Item key to forget") { |value| @item = value }
       parser.on("--step=NAME", "Step qualifying --item") { |value| @step = value }
@@ -229,7 +228,7 @@ module Fluxion::CLI
         raise Failure.invalid_input("Two profiles given: '#{named}' and --profile=#{option}")
       end
 
-      named || option || @profile_name
+      state_name(named || option)
     end
 
     private def forget_phase(document : State::Document, phase : String) : ExitCode

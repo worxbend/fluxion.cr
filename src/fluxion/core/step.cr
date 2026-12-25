@@ -164,6 +164,18 @@ module Fluxion
       false
     end
 
+    # True when the step's work is never finished, so every apply does it
+    # again: "upgrade the system" was true of last month's packages and says
+    # nothing about today's.
+    #
+    # Unlike a check (`rechecked_every_run?`) this is real work that changes
+    # the host. What the two share is that a record of having done it must
+    # never be a reason to skip it — recorded once, a `system-update` with no
+    # probe was "done" forever and the machine quietly stopped upgrading.
+    def repeats_every_apply? : Bool
+      false
+    end
+
     # SHA-256 over whatever decides this step's work but is not in its item keys.
     #
     # Read `State::Fingerprint.of` before deciding a new kind does not need

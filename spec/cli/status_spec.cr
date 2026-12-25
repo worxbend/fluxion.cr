@@ -71,9 +71,10 @@ end
 # Records the remote as a previous run would have, which is what turned it into
 # a phantom "no longer declared" entry while the report ignored `spec.sources`.
 private def record_flathub(store : Fluxion::State::Store) : Nil
-  document = store.load("default")
+  # State is kept under the profile's own `metadata.name`.
+  document = store.load("sourced")
   document.record(Fluxion::State::ItemRecord.new(
-    profile: "default", step: "flathub", item_key: "flathub",
+    profile: "sourced", step: "flathub", item_key: "flathub",
     item_type: "flatpak_remote", completed_at: Time.utc))
   store.save(document)
 end
@@ -152,7 +153,7 @@ describe Fluxion::CLI::StatusCommand do
       record_flathub(store)
       # A state file a second account can write could make Fluxion skip work
       # that was never done, which is why the store refuses to read one.
-      File.chmod(store.path("default"), 0o666)
+      File.chmod(store.path("sourced"), 0o666)
       deps = Fluxion::CLI::Deps.new(runner: flatpak_runner, store: store)
 
       ProfileHelpers.with_profile(SOURCED_PROFILE) do |path|

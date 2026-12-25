@@ -262,39 +262,42 @@ describe Fluxion::CLI::ListCommand do
   end
 end
 
+# Driven with `--no-probe`: these are about the plan as the profile declares
+# it. What the plan says about a host is in spec/cli/apply_spec.cr, where the
+# runner and the state directory are fakes.
 describe Fluxion::CLI::PlanCommand do
   it "orders phases by their dependencies" do
-    result = invoke("plan", profile: VALID_PROFILE)
+    result = invoke("plan", "--no-probe", profile: VALID_PROFILE)
     result.success?.should be_true
     result.stdout.index!("base").should be < result.stdout.index!("desktop")
   end
 
   it "lists the items each step would install" do
-    result = invoke("plan", profile: VALID_PROFILE)
+    result = invoke("plan", "--no-probe", profile: VALID_PROFILE)
     result.stdout.should contain("git")
     result.stdout.should contain("curl")
     result.stdout.should contain("would run")
   end
 
   it "reports counts" do
-    invoke("plan", profile: VALID_PROFILE).stdout.should contain("steps=2")
+    invoke("plan", "--no-probe", profile: VALID_PROFILE).stdout.should contain("steps=2")
   end
 
   it "renders a table" do
-    result = invoke("plan", "--format", "table", profile: VALID_PROFILE)
+    result = invoke("plan", "--no-probe", "--format", "table", profile: VALID_PROFILE)
     result.stdout.should contain("PHASE")
     result.stdout.should contain("STEP")
     result.stdout.should contain("ITEM")
   end
 
   it "renders a tree" do
-    result = invoke("plan", "--format", "tree", profile: VALID_PROFILE)
+    result = invoke("plan", "--no-probe", "--format", "tree", profile: VALID_PROFILE)
     result.stdout.should contain("Execution plan for: workstation")
     result.stdout.should contain("core-tools")
   end
 
   it "renders JSON with phases, steps, and items" do
-    json = invoke("plan", "--format", "json", profile: VALID_PROFILE).json
+    json = invoke("plan", "--no-probe", "--format", "json", profile: VALID_PROFILE).json
     phases = json["phases"].as_a
     phases.map(&.["name"].as_s).should eq(%w[base desktop])
     phases[1]["dependsOn"].as_a.map(&.as_s).should eq(["base"])
@@ -302,7 +305,7 @@ describe Fluxion::CLI::PlanCommand do
   end
 
   it "flags a phase that requires a logout" do
-    result = invoke("plan", profile: <<-YAML)
+    result = invoke("plan", "--no-probe", profile: <<-YAML)
       apiVersion: initkit.io/v1alpha1
       kind: WorkstationProfile
       metadata:
@@ -326,7 +329,7 @@ describe Fluxion::CLI::PlanCommand do
   end
 
   it "reports steps the host excluded" do
-    result = invoke("plan", profile: <<-YAML)
+    result = invoke("plan", "--no-probe", profile: <<-YAML)
       apiVersion: initkit.io/v1alpha1
       kind: WorkstationProfile
       metadata:

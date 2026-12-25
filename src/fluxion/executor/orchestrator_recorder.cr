@@ -3,12 +3,6 @@ module Fluxion::Executor
   # traversal methods that feed it. Kept apart from orchestrator.cr so the
   # traversal itself reads in one sitting.
   class Orchestrator
-    # Buffers state changes and writes them once.
-    #
-    # Writing per item would multiply a large profile's run by hundreds of
-    # fsyncs; buffering keeps the file consistent with what actually happened
-    # while touching the disk once. Nothing is recorded for a read-only run —
-    # a dry run that claimed work was done would make the next real run skip it.
     private class Traversal
       # One item's outcome, into the summary, the state and the logout rule.
       private def record(step : Step, item : StepItem, result : StepResult) : Nil
@@ -43,63 +37,78 @@ module Fluxion::Executor
       end
     end
 
+    # Writes state as the run goes, one item at a time.
+    #
+    # State used to be buffered and written once, from an `ensure` at the end
+    # of the run. That `ensure` never ran for the runs that needed it most: a
+    # second Ctrl-C exits from the signal handler, and SIGKILL, the OOM killer
+    # and a power cut unwind nothing. Forty minutes into a bootstrap, all of
+    # it was forgotten. A write per finished item is an atomic rename of a
+    # small file — nothing beside the package install it follows.
+    #
+    # Nothing is recorded for a read-only run: a dry run that claimed work was
+    # done would make the next real run skip it.
     private class Recorder
+      # What went wrong reading or writing state, for the run's summary. Never
+      # swallowed: a run that finishes green having recorded nothing redoes
+      # every one-off command the next time, and nobody was told why.
+      getter warnings = [] of String
+
       def initialize(@store : State::Store?, @options : RunOptions)
         @document = nil.as(State::Document?)
         @loaded = false
-        @dirty = false
+        @load_error = nil.as(String?)
       end
 
-      # A phase holding an assert is never skipped whole: the assert has to run
-      # on this apply, and the rest of the phase is still skipped item by item.
-      # Nor is one that still owes a logout, or the logout would never be asked.
-      def already_completed?(phase : Phase, fingerprint : String) : Bool
-        return false unless @options.mode.trusts_state?
-        return false if phase.rechecked_every_run?
-        return false if logout_owed?(phase)
-        document.try(&.phase_completed?(phase.name, fingerprint)) || false
+      # Refuses a live run whose state file exists and cannot be read.
+      #
+      # The file is what says which commands with no probe have already run.
+      # Carrying on without it would run every one of them again — and then
+      # either overwrite a file a newer Fluxion wrote or record nothing at
+      # all. A preview changes nothing, so it only says so and carries on.
+      def check_state! : Nil
+        document
+        problem = @load_error
+        return unless problem
+
+        unless @options.read_only?
+          raise ExecutionError.new(
+            "#{problem}\nNothing was changed. Repair the file, or discard it with " \
+            "`fluxion state reset #{@options.profile_name} --force` and run again.")
+        end
+
+        @warnings << "#{problem} — previewing without it; items with no probe are shown as not yet applied"
       end
 
       # What a prior run recorded about this item, if anything.
       #
-      # Nothing is answered from state unless the run mode trusts it: a
-      # `--reprobe` run must consult live probes only. The rule lives here, next
-      # to the state document it governs and beside the same check in
-      # `already_completed?`, rather than in the caller — a caller that forgot
-      # it would silently get state-trusting behaviour in every mode.
+      # Only the orchestrator's last resort — see `Traversal#decide_skip` —
+      # and nothing is answered unless the run mode trusts state at all: a
+      # `--re-probe` run consults live probes only and `--force` consults
+      # nothing. The rule lives here, next to the document it governs, rather
+      # than in the caller: a caller that forgot it would silently get
+      # state-trusting behaviour in every mode.
       #
-      # Answered from the document the recorder already holds. The store's own
-      # lookup re-reads and re-parses the whole state file on every call, so
-      # asking it once per item made a run cost a file read and a JSON parse
-      # per package — the same mistake buffering the writes here avoids.
+      # A check answers for the host as it is now and work that is never
+      # finished is never done, so neither is answered from state — including
+      # from records a state file written before those rules already holds.
       #
-      # A check answers for the host as it is now, never from state — including
-      # the passes state files written before that rule already hold.
+      # Answered from the document the recorder already holds: the store's
+      # own lookup re-reads and re-parses the whole file on every call.
       def recorded(item : StepItem) : InstallationStatus::InstalledFromState?
         return unless @options.mode.trusts_state?
-        return if rechecked_every_run?(item)
+        return if never_settled?(item)
 
-        record = document.try(&.find(item.step_name, item.key, item.item_type.json_name))
+        record = document.try(&.applied(item))
         return unless record
-
-        # A step whose work is decided by something outside its item keys — a
-        # delegated tool's config file, a shell script's inline body or remote
-        # sha256 pin, a packages step's pre-install actions — records a digest
-        # of that input, and is only still done while the digest still matches.
-        # That digest is the only thing Fluxion writes to `checksum`, so no new
-        # state field is needed; a state file that predates the digest, or one
-        # migrated from the Java implementation, reports something else and
-        # re-runs the item once.
-        expected = item.step.try(&.content_digest)
-        return if expected && record.checksum != expected
 
         InstallationStatus::InstalledFromState.new(item.key, record.completed_at, record.version)
       end
 
       def item_succeeded(item : StepItem, result : StepResult::Success) : Nil
-        return unless recording?
-        return if rechecked_every_run?(item)
-        document.try do |state|
+        return if never_settled?(item)
+
+        change do |state|
           state.record(State::ItemRecord.new(
             profile: @options.profile_name,
             step: item.step_name,
@@ -109,7 +118,7 @@ module Fluxion::Executor
             version: result.detected_version,
             checksum: item.step.try(&.content_digest),
           ))
-          @dirty = true
+          true
         end
       end
 
@@ -129,39 +138,39 @@ module Fluxion::Executor
       end
 
       def owe_logout(phase : Phase) : Nil
-        return unless recording?
-        document.try do |state|
-          next if state.pending_logout.includes?(phase.name)
+        change do |state|
+          next false if state.pending_logout.includes?(phase.name)
           state.pending_logout << phase.name
-          @dirty = true
+          true
         end
       end
 
       def logout_requested(phase : Phase) : Nil
-        return unless recording?
-        document.try do |state|
-          @dirty = true if state.pending_logout.delete(phase.name)
+        change { |state| !state.pending_logout.delete(phase.name).nil? }
+      end
+
+      # Whether an earlier run already stopped at this interrupt step. Read in
+      # every mode, `--force` included, for the same reason as `logout_owed?`:
+      # it is a fact about what the user was asked, not about the host, and a
+      # run that stopped there again could never get past it.
+      def checkpoint_passed?(step : InterruptStep) : Bool
+        document.try(&.passed_checkpoints.includes?(step.name)) || false
+      end
+
+      def checkpoint_reached(step : InterruptStep) : Nil
+        change do |state|
+          next false if state.passed_checkpoints.includes?(step.name)
+          state.passed_checkpoints << step.name
+          true
         end
       end
 
       def resume_at(phase : String?) : Nil
-        return unless recording?
-        document.try do |state|
+        change do |state|
+          next false if state.next_phase == phase
           state.next_phase = phase
-          @dirty = true
+          true
         end
-      end
-
-      def flush : Nil
-        return unless @dirty
-        store = @store
-        state = @document
-        return unless store && state
-        store.save(state)
-      rescue ExecutionError
-        # A run that installed everything correctly should not be reported as
-        # failed because the bookkeeping could not be written; the next run
-        # simply re-probes.
       end
 
       # Takes the enum rather than a string so the four recordable outcomes come
@@ -169,19 +178,46 @@ module Fluxion::Executor
       # state file is a compatibility surface — the Java implementation's files
       # are read directly — and its shape is not ours to change here.
       private def record_phase(phase : Phase, status : PhaseStatus, fingerprint : String) : Nil
-        return unless recording?
-        document.try do |state|
+        change do |state|
           state.record(State::PhaseRecord.new(phase.name, status.json_name, Time.utc, fingerprint))
-          @dirty = true
+          true
         end
+      end
+
+      # Applies one change to the state document and writes it out at once.
+      # The block answers whether it changed anything, so a no-op costs no
+      # write.
+      private def change(& : State::Document -> Bool) : Nil
+        return unless recording?
+        state = document
+        return unless state
+        return unless yield state
+
+        save(state)
+      end
+
+      # A run that installed everything correctly is not failed because the
+      # bookkeeping could not be written — but it is said, once per distinct
+      # reason, because the next run will redo what this one could not record.
+      private def save(state : State::Document) : Nil
+        @store.try(&.save(state))
+      rescue error : ExecutionError
+        warning = "State was not saved, so the next run will not know what this one did: #{error.message}"
+        @warnings << warning unless @warnings.includes?(warning)
       end
 
       private def recording? : Bool
         !@options.read_only? && !@store.nil?
       end
 
-      private def rechecked_every_run?(item : StepItem) : Bool
-        item.step.try(&.rechecked_every_run?) || false
+      private def never_settled?(item : StepItem) : Bool
+        # A pre-install action belongs to the install it prepares, not to
+        # state: see `Traversal#preparation_skip`.
+        return true if item.item_type.package_action?
+
+        step = item.step
+        return false unless step
+        step.rechecked_every_run? || step.repeats_every_apply?
       end
 
       # The state file, read at most once per run.
@@ -196,9 +232,8 @@ module Fluxion::Executor
         store = @store
         return unless store
         @document = store.load(@options.profile_name)
-      rescue ExecutionError
-        # An unreadable state file is not evidence about the host, so the run
-        # continues with live probes and simply records nothing.
+      rescue error : ExecutionError
+        @load_error = error.message
         nil
       end
     end

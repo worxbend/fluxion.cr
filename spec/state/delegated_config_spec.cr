@@ -136,7 +136,7 @@ describe "Recorder#recorded" do
       profile = Fluxion::Profile.new("test",
         Fluxion::TargetOs.new(Fluxion::Distribution::Fedora), [phase_for(config)])
       options = Fluxion::Executor::RunOptions.new(
-        mode: Fluxion::Executor::RunMode::SkipInstalled)
+        mode: Fluxion::Executor::RunMode::Converge)
       runner = Fluxion::Executor::FakeShellRunner.new.available("binstaller")
 
       orchestrator = Fluxion::Executor::Orchestrator.new(runner, state: store)

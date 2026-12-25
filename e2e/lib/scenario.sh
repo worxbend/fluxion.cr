@@ -15,8 +15,8 @@
 #   dry-run   fluxion dry-run, with the host snapshotted before and after
 #   apply     fluxion apply
 #   assert    assert.sh                                  (E2E_STAGE=apply)
-#   reapply   fluxion apply again; the host must not change
-#   skip      fluxion apply --skip-already-installed; nothing may execute
+#   reapply   fluxion apply again; nothing may execute and the host must
+#             not change
 #   drift     fluxion status / diff; nothing missing, nothing drifted,
 #             then assert.sh once more                   (E2E_STAGE=final)
 set -uo pipefail
@@ -43,18 +43,20 @@ EXPECT_VALIDATE_EXIT=0
 EXPECT_DRYRUN_EXIT=0
 EXPECT_APPLY_EXIT=0
 EXPECT_REAPPLY_EXIT=""
-EXPECT_SKIP_EXIT=""
 EXPECT_VALIDATE_OUTPUT=""
 EXPECT_DRYRUN_OUTPUT=""
 EXPECT_APPLY_OUTPUT=""
 EXPECT_REAPPLY_OUTPUT=""
-EXPECT_SKIP_OUTPUT=""
-# Items a `--skip-already-installed` run is still allowed to execute. Zero
-# unless the profile holds something that runs every time by design, such as
-# an `assert` step.
-EXPECT_SKIP_EXECUTED=0
-# Items `status` may report as unknown: one per item with no probe (a
-# `commands` step without a probeCommand, for example).
+# Items a second apply is still allowed to execute. Zero unless the profile
+# holds something that runs every time by design: an `assert` step, a
+# `system-update`.
+EXPECT_REAPPLY_EXECUTED=""
+# The old name, from when convergence was behind `--skip-already-installed`
+# and had a stage of its own. Still read so a scenario written then keeps its
+# meaning.
+EXPECT_SKIP_EXECUTED=""
+# Items `status` may report as unknown: a probe that exists and cannot answer.
+# An item with no probe at all is not one — it is reported from state.
 EXPECT_STATUS_UNKNOWN=0
 EXPECT_STATUS_MISSING=0
 EXPECT_STATUS_STATE_ONLY=0
@@ -76,11 +78,11 @@ if [[ -z "$STAGES" ]]; then
     # compare against; name the later stages explicitly to opt back in.
     STAGES="validate dry-run apply assert"
   else
-    STAGES="validate dry-run apply assert reapply skip drift"
+    STAGES="validate dry-run apply assert reapply drift"
   fi
 fi
 : "${EXPECT_REAPPLY_EXIT:=$EXPECT_APPLY_EXIT}"
-: "${EXPECT_SKIP_EXIT:=$EXPECT_APPLY_EXIT}"
+: "${EXPECT_REAPPLY_EXECUTED:=${EXPECT_SKIP_EXECUTED:-0}}"
 
 case "$PROFILE" in
   /*) ;;
@@ -303,26 +305,17 @@ if has_stage reapply; then
   snapshot after-reapply
   expect_exit reapply "$EXPECT_REAPPLY_EXIT"
   expect_output reapply "$EXPECT_REAPPLY_OUTPUT"
-  compare_snapshots reapply before-reapply after-reapply packages pacman tree sums
-fi
-
-if has_stage skip; then
-  log "== skip (apply --skip-already-installed)"
-  sleep 1.1
-  snapshot before-skip
-  # shellcheck disable=SC2086
-  run_fluxion skip apply -c "$PROFILE" --skip-already-installed $APPLY_ARGS
-  snapshot after-skip
-  expect_exit skip "$EXPECT_SKIP_EXIT"
-  expect_output skip "$EXPECT_SKIP_OUTPUT"
-  executed="$(summary_count skip ok)"
-  if [[ "$executed" == "$EXPECT_SKIP_EXECUTED" ]]; then
-    check "skip:nothing-executed" pass ""
+  # A converged host leaves a second apply nothing to do. The snapshots below
+  # cannot see a command that ran and happened to change nothing, and the
+  # summary can: it has to say `0 ok`.
+  executed="$(summary_count reapply ok)"
+  if [[ "$executed" == "$EXPECT_REAPPLY_EXECUTED" ]]; then
+    check "reapply:nothing-executed" pass ""
   else
-    check "skip:nothing-executed" fail \
-      "$executed items executed, expected $EXPECT_SKIP_EXECUTED: $(grep -E '✔ ok|✘ failed' "$OUT/skip.out" | head -n5 | tr -s ' ' | tr '\n' ';')"
+    check "reapply:nothing-executed" fail \
+      "$executed items executed, expected $EXPECT_REAPPLY_EXECUTED: $(grep -E '✔ ok|✘ failed' "$OUT/reapply.out" | head -n5 | tr -s ' ' | tr '\n' ';')"
   fi
-  compare_snapshots skip before-skip after-skip packages pacman tree sums
+  compare_snapshots reapply before-reapply after-reapply packages pacman tree sums
 fi
 
 if has_stage drift; then

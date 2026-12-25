@@ -13,22 +13,23 @@ module Fluxion::CLI
       "fluxion report [--profile NAME] [--format markdown|html|json]"
     end
 
-    @profile_name = "default"
+    @profile_option : String?
     @format = Format::Markdown
 
     def register(parser : OptionParser) : Nil
-      parser.on("--profile=NAME", "Profile name [default: default]") { |value| @profile_name = value }
+      parser.on("--profile=NAME", "State name [default: the metadata.name of the -c profile]") { |value| @profile_option = value }
       format_option(parser, [Format::Markdown, Format::Html, Format::Json]) { |value| @format = value }
     end
 
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
+      profile_name = state_name(@profile_option)
 
-      unless store.exists?(@profile_name)
-        raise Failure.configuration("No state recorded for profile: #{@profile_name}")
+      unless store.exists?(profile_name)
+        raise Failure.configuration("No state recorded for profile: #{profile_name}")
       end
 
-      document = store.load(@profile_name)
+      document = store.load(profile_name)
       case @format
       when .html? then render_html(document)
       when .json? then puts document.to_json

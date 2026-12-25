@@ -14,7 +14,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion apply [-c FILE] [--dry-run] [--phase NAME] [--yes]"
+      "fluxion apply [-c FILE] [--dry-run] [--force] [--phase NAME] [--yes]"
     end
 
     # Runs with mutation disabled regardless of flags.
@@ -22,13 +22,13 @@ module Fluxion::CLI
 
     @dry_run = false
     @probe_only = false
-    @skip_installed = false
+    @force = false
     @reprobe = false
     @approved = false
     @stream_output = false
     @only_phases = [] of String
     @from_phase : String?
-    @profile_name = "default"
+    @profile_name : String?
 
     def register(parser : OptionParser) : Nil
       parser.on("--dry-run", "Show what would happen without changing anything") { @dry_run = true }
@@ -37,26 +37,33 @@ module Fluxion::CLI
       end
       parser.on("--from-phase=NAME", "Start from this phase, skipping earlier ones") { |value| @from_phase = value }
       parser.on("-y", "--yes", "Approve items that declared confirm") { @approved = true }
-      parser.on("--skip-already-installed", "Skip work state or a probe says is done") { @skip_installed = true }
-      parser.on("--re-probe", "Ignore saved state and trust only live probes") { @reprobe = true }
-      parser.on("--probe-only", "Probe without installing anything") { @probe_only = true }
+      parser.on("--force", "Run every item, without asking the host or state whether it is done") { @force = true }
+      parser.on("--re-probe", "Ignore saved state: items with no probe run again") { @reprobe = true }
+      parser.on("--probe-only", "Probe and report without changing anything (same as --dry-run)") { @probe_only = true }
+      # What apply does anyway, since skipping what is already there became
+      # the default. Still accepted, so the scripts that pass it keep working.
+      parser.on("--skip-already-installed", "Deprecated: this is the default") { }
       parser.on("--show-output", "Echo each command's own output") { @stream_output = true }
-      parser.on("--profile=NAME", "State profile name [default: default]") { |value| @profile_name = value }
+      parser.on("--profile=NAME", "State name [default: the profile's metadata.name]") { |value| @profile_name = value }
     end
 
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
       profile = load_profile
 
+      if @force && @reprobe
+        raise Failure.invalid_input("--force runs everything and --re-probe asks the host first; choose one")
+      end
+
       dry_run = @dry_run || @forced_dry_run || (profile.policy.dry_run == true)
       options = Executor::RunOptions.new(
-        mode: Executor::RunMode.from_options(@skip_installed, @reprobe),
+        mode: Executor::RunMode.from_options(@force, @reprobe),
         dry_run: dry_run,
         probe_only: @probe_only,
         approved: @approved,
         only_phases: @only_phases,
         from_phase: @from_phase,
-        profile_name: @profile_name,
+        profile_name: state_name(@profile_name, profile),
       )
 
       # A run that mutates the host as root has no way to drop back to the
@@ -77,6 +84,7 @@ module Fluxion::CLI
       orchestrator = Executor::Orchestrator.new(
         deps.runner,
         state: deps.store,
+        host: deps.host_facts,
       )
 
       if use_tui
@@ -85,10 +93,44 @@ module Fluxion::CLI
 
       header(profile, options)
       reporter = Reporter.new(@output, @stream_output)
-      summary = orchestrator.run(profile, options, reporter, cancellation)
+      summary = run_profile(orchestrator, profile, options, reporter, cancellation)
       reporter.print_summary(summary)
+      resume_hint(summary, options)
 
       exit_code_for(summary, cancellation, options.read_only?)
+    end
+
+    # A phase name that matches nothing is the caller's mistake, and the
+    # documented exit code for "a selector matching nothing" is 2.
+    private def run_profile(orchestrator : Executor::Orchestrator, profile : Profile,
+                            options : Executor::RunOptions, listener : ExecutionListener,
+                            cancellation : CancellationSignal) : Executor::RunSummary
+      orchestrator.run(profile, options, listener, cancellation)
+    rescue error : Executor::Orchestrator::UnknownPhaseError
+      raise Failure.invalid_input(error.message || "Unknown phase")
+    end
+
+    # How to carry on after a run that stopped before the end: a checkpoint,
+    # a logout, Ctrl-C.
+    #
+    # The profile's own messages say "run the resume command printed by
+    # Fluxion", and nothing was printed. There is no separate resume mode to
+    # name — a second apply skips what is done and passes the checkpoint — so
+    # the command is the one that was run, spelled out so it can be pasted
+    # after a logout, from any directory.
+    private def resume_hint(summary : Executor::RunSummary, options : Executor::RunOptions) : Nil
+      return if options.read_only? || !summary.resumable?
+
+      puts "#{Style.bold("Resume with:")} #{Process.quote(resume_command)}"
+      puts Style.dim("  What is already done is skipped.")
+    end
+
+    private def resume_command : Array(String)
+      command = ["fluxion", "apply", "-c", File.expand_path(@globals.resolved_config_path)]
+      command << "--yes" if @approved
+      command << "--re-probe" if @reprobe
+      @profile_name.try { |name| command << "--profile=#{name}" }
+      command
     end
 
     private def run_with_tui(profile : Profile, options : Executor::RunOptions,
@@ -104,6 +146,11 @@ module Fluxion::CLI
       # Nil means the user backed out of the selector, which is a decision
       # rather than a failure.
       return ExitCode::Success unless outcome
+
+      # The TUI has left the screen by now, taking everything it showed with
+      # it; what the user has to do next is the one thing worth leaving behind.
+      outcome.summary.warnings.each { |warning| @error_output.puts Style.bold_yellow("Warning: #{warning}") }
+      resume_hint(outcome.summary, options)
 
       exit_code_for(outcome.summary, cancellation, options.read_only?)
     end
@@ -152,11 +199,16 @@ module Fluxion::CLI
     private def exit_code_for(summary : Executor::RunSummary, cancellation : CancellationSignal,
                               read_only : Bool = false) : ExitCode
       return ExitCode::Cancelled if cancellation.cancelled?
+      # Before the checkpoint codes. 75 says "stopped where the profile asked,
+      # nothing is wrong", and a wrapper acts on it — logs out, runs the next
+      # profile. A run in which something failed is not that, wherever it
+      # happened to stop.
+      return ExitCode::ExternalDependencyError unless summary.ok?
       # A preview never pauses. Reporting 75 for one would tell a script the
       # run stopped at a checkpoint when nothing ran at all.
-      return paused_code(summary) if summary.paused > 0 && !read_only
-      return ExitCode::Paused if summary.logout_required? && summary.ok? && !read_only
-      return ExitCode::ExternalDependencyError unless summary.ok?
+      return ExitCode::Success if read_only
+      return paused_code(summary) if summary.paused > 0
+      return ExitCode::Paused if summary.logout_required?
       ExitCode::Success
     end
 

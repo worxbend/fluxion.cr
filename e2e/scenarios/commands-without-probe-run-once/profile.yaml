@@ -1,0 +1,20 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-commands-run-once
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: setup
+      steps:
+        - name: one-off
+          kind: commands
+          spec:
+            commands:
+              # Deliberately not idempotent and with no probeCommand: Fluxion
+              # has nothing to ask the host, so the record of having run it is
+              # all there is.
+              - name: append-line
+                run: "echo ran >> $HOME/one-off.log"

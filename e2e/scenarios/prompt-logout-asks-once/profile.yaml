@@ -1,0 +1,29 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-prompt-logout
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: session-setup
+      restartPolicy:
+        type: prompt-logout
+        message: "Log out so the change takes effect."
+      steps:
+        - name: session-work
+          kind: commands
+          spec:
+            commands:
+              - name: write-session-marker
+                run: "echo session >> $HOME/session.log"
+    - name: afterwards
+      dependsOn: [session-setup]
+      steps:
+        - name: afterwards-work
+          kind: commands
+          spec:
+            commands:
+              - name: write-afterwards
+                run: "echo afterwards >> $HOME/afterwards.log"

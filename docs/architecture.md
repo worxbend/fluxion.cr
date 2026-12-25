@@ -68,17 +68,21 @@ Processes, the filesystem, the network, and the trust checks that guard them.
 
 ### `state` — what previous runs recorded
 
-Successful items with their versions and checksums, completed phases with a
-fingerprint of their configuration, and where to resume.
+Successful items with their versions and checksums, phase outcomes with a
+fingerprint of their configuration, interrupt checkpoints already passed,
+logouts still owed, and where a stopped run left off. One file per profile,
+named for `metadata.name`, written as each item finishes.
 
-A completed phase is skipped only while its fingerprint still matches, so
-editing a package list makes the phase run again rather than being silently
-considered done.
+State is the junior partner. `apply` asks a probe first, and a probe's answer
+is final; state decides only for an item nothing can probe, or whose probe
+could not answer — there, "it ran successfully, for this content" is the only
+evidence there is. No phase is skipped whole on the strength of state: a
+recorded phase outcome is for `state show`, `report` and the TUI's offer to
+deselect finished phases, not for the orchestrator.
 
-An `assert` is never recorded, and a phase that holds one is never skipped
-whole: a check answers for the host as it is now, so a pass on an earlier run
-proves nothing about this one. The rest of that phase is still skipped item by
-item.
+An `assert` and a probe-less `system-update` are never recorded: a check
+answers for the host as it is now, and an upgrade is never finished, so an
+earlier run proves nothing about this one.
 
 ### `registry` — profiles shared through a git repository
 

@@ -50,8 +50,7 @@ the run — the later stages still execute, so one run reports everything.
 | `dry-run` | `fluxion dry-run -c P`, snapshot before and after | `dry-run:exit`, `dry-run:output`, `dry-run:{packages,pacman,tree,sums,state}-unchanged` |
 | `apply` | `fluxion apply -c P $APPLY_ARGS` | `apply:exit`, `apply:output` |
 | `assert` | `assert.sh` with `E2E_STAGE=apply` | `assert:apply` |
-| `reapply` | the same `fluxion apply` again, snapshot before and after | `reapply:exit`, `reapply:output`, `reapply:{packages,pacman,tree,sums}-unchanged` |
-| `skip` | `fluxion apply --skip-already-installed`, snapshot before and after | `skip:exit`, `skip:output`, `skip:nothing-executed`, `skip:{packages,pacman,tree,sums}-unchanged` |
+| `reapply` | the same `fluxion apply` again, snapshot before and after | `reapply:exit`, `reapply:output`, `reapply:nothing-executed`, `reapply:{packages,pacman,tree,sums}-unchanged` |
 | `drift` | `fluxion status --format json`, `fluxion diff --format json`, then `assert.sh` with `E2E_STAGE=final` | `status:exit`, `diff:exit`, `drift:status`, `drift:diff`, `assert:final` |
 
 A **snapshot** is what "the host" means to the harness:
@@ -67,10 +66,13 @@ A **snapshot** is what "the host" means to the harness:
 - `state` — Fluxion's state directory, `~/.local/share/fluxion`. Compared
   only around the dry run; a real apply is meant to write it.
 
-So the two idempotence stages ask different questions. `reapply` asks whether
-running the same command twice leaves the machine alone. `skip` asks whether
-Fluxion *knows* it is done: with `--skip-already-installed` the closing
-`Summary:` line must report `0 ok` — nothing executed at all.
+`reapply` asks the convergence question two ways. The snapshots ask whether
+running the same command twice leaves the machine alone. `nothing-executed`
+asks whether Fluxion *knows* it is done: the closing `Summary:` line of the
+second apply must report `0 ok` — nothing executed at all, not even a command
+that happened to change nothing. (There used to be a third stage, `skip`,
+running `apply --skip-already-installed`; that is what a plain apply does
+now. A `skip` in `STAGES` is ignored.)
 
 `drift:status` requires `missing`, `unknown`, `stateOnly` and `versionDrift`
 all to be zero in `status --format json`, and `drift:diff` requires `changes`
@@ -86,22 +88,22 @@ available. Everything is optional:
 |---|---|---|
 | `MODE` | `plain` | `systemd` boots the container with systemd as PID 1, for `systemd-unit`, `system-setting`, `timedatectl`, `systemctl --user`. |
 | `PROFILE` | `profile.yaml` | Relative to the scenario, or absolute: `PROFILE="$REPO/examples/workstation-arch.yaml"`. |
-| `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply skip drift`. |
+| `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply drift`. |
 | `APPLY_ARGS` | empty | Extra arguments for every `apply`, e.g. `--yes` or `--phase base`. |
 | `TIMEOUT` | `900` | Seconds for the whole scenario. |
 | `EXPECT_VALIDATE_EXIT` | `0` | |
 | `EXPECT_DRYRUN_EXIT` | `0` | |
 | `EXPECT_APPLY_EXIT` | `0` | |
-| `EXPECT_REAPPLY_EXIT`, `EXPECT_SKIP_EXIT` | same as apply | |
-| `EXPECT_<STAGE>_OUTPUT` | empty | `VALIDATE`, `DRYRUN`, `APPLY`, `REAPPLY`, `SKIP`. One extended regex per line; each must match some line of that stage's output. |
-| `EXPECT_SKIP_EXECUTED` | `0` | Items a `--skip-already-installed` run may still execute — one per `assert` step item, which runs every time by design. |
-| `EXPECT_STATUS_UNKNOWN` | `0` | Items `status` may call unknown — one per item with no probe, such as a `commands` step without a `probeCommand`. |
+| `EXPECT_REAPPLY_EXIT` | same as apply | |
+| `EXPECT_<STAGE>_OUTPUT` | empty | `VALIDATE`, `DRYRUN`, `APPLY`, `REAPPLY`. One extended regex per line; each must match some line of that stage's output. |
+| `EXPECT_REAPPLY_EXECUTED` | `0` | Items the second apply may still execute — one per item that runs every time by design: an `assert`, a `system-update`. (`EXPECT_SKIP_EXECUTED` is read as an alias.) |
+| `EXPECT_STATUS_UNKNOWN` | `0` | Items `status` may call unknown — a probe that exists and cannot answer. An item with no probe is reported from state and is not one of them. |
 | `EXPECT_STATUS_MISSING`, `_STATE_ONLY`, `_VERSION_DRIFT` | `0` | |
 | `WATCH=(…)` | empty | Extra paths to snapshot. |
 | `SNAPSHOT_EXCLUDE=(…)` | empty | Paths to leave out of `tree` and `sums`. |
 | `KNOWN_BUGS=(…)` | empty | See below. |
 
-Default `STAGES`: all seven. If `EXPECT_VALIDATE_EXIT` is not 0, only
+Default `STAGES`: all six. If `EXPECT_VALIDATE_EXIT` is not 0, only
 `validate`. If `EXPECT_APPLY_EXIT` is not 0, `validate dry-run apply assert` —
 a run that is meant to fail has no converged state to re-apply.
 
@@ -154,8 +156,10 @@ file_mode PATH 644               file_owner PATH root:root
 symlink_to PATH TARGET
 cmd_ok "description" CMD...      cmd_fails "description" CMD...
 equals "description" "$actual" "expected"
-output_contains STAGE REGEX      output_lacks STAGE REGEX   # apply, reapply, skip, dry-run, validate, status, diff
-state_has ITEM_KEY               state_lacks ITEM_KEY       # Fluxion's state file
+output_contains STAGE REGEX      output_lacks STAGE REGEX   # apply, reapply, dry-run, validate, status, diff
+state_has ITEM_KEY [NAME]        state_lacks ITEM_KEY [NAME]  # Fluxion's state; NAME is a metadata.name, default: any
+fluxion_run NAME ARGS...         # an extra fluxion run; output in $E2E_OUT/NAME.out
+exit_is NAME CODE                executed_is NAME COUNT     # of a stage or a fluxion_run
 unit_enabled UNIT                unit_active UNIT           # MODE=systemd
 ok "message"                     fail "message"
 ```
@@ -175,12 +179,16 @@ well as to arrange it — `pkg_absent tree` there is what makes
 
 Things that will otherwise surprise you:
 
-- **Re-runnable commands.** A plain second apply runs a `commands` step
-  again, so a command that appends to or rewrites a file fails
-  `reapply:tree-unchanged`. Guard it (`test -f x || …`), the way a real
-  profile has to.
-- **Probes.** A `commands` step with no `probeCommand` is `unknown` to
-  `status` forever. Give it one, or set `EXPECT_STATUS_UNKNOWN`.
+- **Commands without a probe.** A `commands` step with no `probeCommand`
+  runs once and is then skipped on the record of that run, and `status`
+  reports it as applied. Give it a `probeCommand` when the scenario is about
+  the host being asked.
+- **Flows the stages do not cover.** Drift, resume after a checkpoint, a
+  killed run, a second profile: drive them from `assert.sh` with
+  `fluxion_run`, guarded by `[[ "$E2E_STAGE" == apply ]]`, and trim `STAGES`
+  when a later stage would be comparing snapshots around a run that is meant
+  to do work. `drift-is-reported-and-repaired`, `interrupt-checkpoint-resumes`
+  and `kill-9-mid-run-keeps-state` are examples.
 - **`${var}` in shell strings.** Fluxion refuses to interpolate profile
   variables into a shell expression; write `$HOME` and let the shell do it.
 - **Packages.** Pick small ones the image does not already ship (`tree`,

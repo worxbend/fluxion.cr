@@ -156,6 +156,9 @@ module Fluxion::CLI
       unless summary.blocked_phases.empty?
         @output.puts Style.yellow("Blocked phases: #{summary.blocked_phases.join(", ")}")
       end
+      summary.warnings.each do |warning|
+        @output.puts Style.bold_yellow("Warning: #{warning}")
+      end
     end
   end
 end

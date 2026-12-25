@@ -82,8 +82,15 @@ module Fluxion::Executor
 
       # What the step being run has decided about batching.
       private class StepBatch
-        # Skip decisions already made, by item key; nil means "run it".
-        getter decisions = {} of String => InstallationStatus?
+        # Every item of the step, in the order they run.
+        getter items : Array(StepItem)
+
+        # Skip decisions already made, by item key: the reason to skip, or nil
+        # for "run it".
+        getter decisions = {} of String => String?
+
+        def initialize(@items : Array(StepItem))
+        end
 
         property? planned = false
 

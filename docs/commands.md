@@ -60,16 +60,22 @@ Scripts branch on these, so they are fixed:
 | 75 | Stopped at an explicit checkpoint — not a failure |
 | 130 | Stopped at a safe boundary after an interrupt |
 
+75 is only ever reported for a run in which nothing failed. A run that reaches
+a checkpoint after a failure exits 5: a wrapper that treats 75 as "log out and
+carry on" must not be told that over a broken step. `status --exit-code` and
+`diff --exit-code` exit 1 when the host differs from the profile.
+
 ---
 
 ## `apply`
 
-Executes a profile.
+Makes the host match a profile.
 
 ```bash
 fluxion apply -c workstation.yaml
 fluxion apply --phase base --phase desktop
-fluxion apply --from-phase development --skip-already-installed
+fluxion apply --from-phase development
+fluxion apply --force --phase dotfiles
 ```
 
 ```text
@@ -77,12 +83,82 @@ fluxion apply --from-phase development --skip-already-installed
 --phase=NAME              Run only these phases (repeatable, or comma-separated)
 --from-phase=NAME         Start from this phase, skipping earlier ones
 -y, --yes                 Approve items that declared confirm
---skip-already-installed  Skip work state or a probe says is done
---re-probe                Ignore saved state; trust only live probes
---probe-only              Probe and report, install nothing
+--force                   Run every item, without asking the host or state
+--re-probe                Ignore saved state: items with no probe run again
+--probe-only              Probe and report, change nothing (same as --dry-run)
+--skip-already-installed  Deprecated and ignored: this is the default
 --show-output             Echo each command's own output
---profile=NAME            State profile name [default: default]
+--profile=NAME            State name [default: the profile's metadata.name]
 ```
+
+### `apply` converges
+
+`apply` is safe to run as often as you like. Before it runs an item it asks
+the host whether the item is already satisfied, and skips it when it is; a
+second `apply` of a machine that already matches the profile executes nothing
+and ends with `Summary: 0 ok · 0 failed · N skipped`.
+
+| The item | What decides |
+|---|---|
+| has a probe — packages, files, units, repositories, anything with a `probeCommand` | **The host.** Present means skip, absent means run. What an earlier run recorded does not come into it, so a package removed by hand is installed again. |
+| has no probe — a `commands` or `shell-scripts` step without a `probeCommand` | **State.** It runs once, and is skipped for as long as state records that it succeeded *for the same content*; edit the command and it runs again. |
+| has a probe that could not answer | State, as above; with no record it runs. |
+| is never finished — `system-update` without a `probeCommand`, `assert` | Nothing: it runs on every apply. |
+
+`--force` skips all of that and runs everything. `--re-probe` asks the host
+but ignores state, so the items in the second row run again.
+`fluxion state forget --item KEY` makes one of them run again without forcing
+the rest.
+
+`dry-run`, `plan`, `status` and `diff` decide the same way, so a preview of a
+converged machine lists nothing to do.
+
+### State
+
+What each run did is recorded under
+`~/.local/share/fluxion/<metadata.name>.state.json` — one file per profile, so
+two profiles applied on one machine never read each other's records.
+`--profile=NAME` chooses another name. Names are made safe for a filename:
+anything outside letters, digits, `.`, `_` and `-` becomes `-`.
+
+State is written as each item finishes, not at the end of the run, so a run
+that is killed — a second Ctrl-C, `kill -9`, a power cut — has lost nothing
+that completed, and the next `apply` carries on from there.
+
+If the state file exists and cannot be read (corrupt, written by a newer
+Fluxion, writable by another account), `apply` refuses to start and names the
+file; a preview carries on without it and says so. If state cannot be
+*written*, the run finishes and the summary ends with a `Warning:` line.
+
+Before 0.5 every profile's state was `default.state.json`. That file is not
+migrated: the first `apply` of each profile probes everything as usual and runs
+its un-probeable commands once more — which is what every plain `apply` did
+before.
+
+### What a failure stops
+
+| What failed | What happens |
+|---|---|
+| An item of a step with `continueOnError: true` (the default for package lists and `commands`) | The rest of the step, the phase and the phases that depend on it carry on. |
+| An item of a step with `continueOnError: false` | The step stops there and the phase is **failed**: phases that depend on it, directly or not, are **blocked**. The rest of the failed phase still runs. |
+| Anything, in a phase with `execution.continueOnError: false` | The phase ends at that item, failed, and its dependents are blocked. |
+
+In every case the failure is listed, counted in the summary, and the run
+exits 5.
+
+### Stopping and carrying on
+
+A run stops before the end at an `interrupt` step, after a `prompt-logout`
+phase, or on Ctrl-C. Each time the summary is followed by the command that
+carries on:
+
+```text
+Resume with: fluxion apply -c /home/me/workstation.yaml
+```
+
+It is the same `apply`: what is done is skipped, a checkpoint that has already
+stopped a run is passed, and the steps after it — in the same phase and in
+later ones — run. A third `apply` has nothing left to do and exits 0.
 
 With a real terminal on both ends, `apply` opens the selector first — see
 [the terminal UI](#the-terminal-ui). Use `--no-tui` for plain output, which
@@ -94,8 +170,11 @@ account for the steps that must not be root-owned.
 Items marked `confirm` need `--yes`. Fluxion does not prompt for them in
 either mode — a run that waits for input is a run that hangs unattended.
 
-The first Ctrl-C asks for a clean stop at the next item boundary and records
-where to resume; the second exits immediately.
+The first Ctrl-C asks for a clean stop at the next item boundary and prints
+how to resume; the second exits immediately. Either way everything that had
+finished is already in state.
+
+A `--phase` or `--from-phase` naming no phase of the profile exits 2.
 
 ## The terminal UI
 
@@ -198,27 +277,45 @@ see them rather than guess.
 
 ## `dry-run`
 
-The same traversal as `apply` with mutation switched off.
+The same traversal as `apply` with mutation switched off — including the
+probes, so an item that is already satisfied is listed as skipped rather than
+as `would run`. On a converged host the summary reads `0 would run`.
 
 ```bash
 fluxion dry-run -c workstation.yaml
 ```
+
+A step guarded by `when: commands:` on a tool an earlier step would install is
+shown as skipped `(yet; asked again when an apply gets here)`: a preview
+installs nothing, so it cannot know.
 
 A separate command rather than a flag alias, because it is the one people
 reach for first and it should not be one character away from a real run.
 
 ## `plan`
 
-The execution plan, without touching the host.
+The execution plan, without touching the host. Each item is marked with what
+an `apply` would do with it on this machine — `would run`, `up to date`,
+`unknown` (its probe could not answer) or `skipped: when is not met` — and the
+text view ends with a tally:
+
+```text
+Plan: 3 to run · 41 up to date · 0 unknown
+```
 
 ```bash
-fluxion plan --format tree
+fluxion plan
 fluxion plan --format json | jq '.phases[].name'
+fluxion plan --no-probe --format tree
 ```
 
 ```text
 --format=FORMAT   text (default), table, tree, json
+--no-probe        Do not ask the host: list every item as declared
+--profile=NAME    State name [default: the profile's metadata.name]
 ```
+
+The `tree` format lists structure only.
 
 ## `status`
 
@@ -236,18 +333,26 @@ fluxion status --summary --format json
 --state-only      Only state entries the profile no longer declares
 --version-drift   Only items whose live version differs from state
 --failed          Missing, unknown, and version-drift together
+--exit-code       Exit 1 when anything is missing, unknown, drifted or left over
 --format=FORMAT   text (default), json
+--profile=NAME    State name [default: the profile's metadata.name]
 ```
 
 The filters are not combinable: each answers one question, and intersecting
 them produces a set nobody asked for.
 
-An item Fluxion could not check is reported as **unknown**, not missing.
-Absence of evidence is not evidence of absence, and reinstalling on that basis
-would be wrong.
+An item whose probe could not answer is reported as **unknown**, not missing.
+Absence of evidence is not evidence of absence.
 
-`status` answers from the host as it is now, never from what the last run
-recorded — `fluxion state show` prints that, phase outcomes included. An
+`status` answers from the host as it is now wherever the host can be asked,
+never from what the last run recorded — `fluxion state show` prints that,
+phase outcomes included. The exception is an item that has no probe at all (a
+`commands` step without a `probeCommand`): there is nothing to ask, so it is
+**installed** with the detail `applied <date> (no probe; from state)` once an
+apply has run it for its current content, and **missing** (`not applied yet`)
+before — exactly the rule `apply` uses to decide whether to run it. A
+`system-update` is **installed** with `runs on every apply`. Steps whose
+`when` does not hold on this host right now are left out. An
 `assert` is answered by running its check, with the step's own shell and
 working directory, for at most 60 seconds: one that holds is **installed**
 (`check passes`), one that fails is **missing** with the profile's `message`
@@ -262,7 +367,11 @@ Only what differs from this host, grouped by what would happen.
 ```bash
 fluxion diff
 fluxion diff --format json
+fluxion diff --exit-code && echo "in sync"
 ```
+
+`--exit-code` exits 1 when there is anything to list and 0 when the host
+matches the profile.
 
 ## `explain`
 
@@ -390,12 +499,15 @@ fluxion state path
 fluxion state reset --force
 fluxion state forget --item git --step core-tools --type package
 fluxion state forget --phase base
-fluxion state forget workstation --item git   # a profile other than "default"
+fluxion state forget workstation --item git   # another profile's state, by name
+fluxion state forget --item relogin           # arm an interrupt checkpoint again
 ```
 
-Every `state` subcommand takes the profile name as its first argument and falls
-back to `default`; `forget` also accepts it as `--profile=NAME`, and refuses two
-different names or any further argument rather than acting on the wrong profile.
+Every `state` subcommand takes the state name — a profile's `metadata.name` —
+as its first argument. Without one it uses the profile `-c` points at (or the
+default config path), and `default` when that cannot be loaded. `forget` also
+accepts the name as `--profile=NAME`, and refuses two different names or any
+further argument rather than acting on the wrong profile.
 
 `forget` refuses an ambiguous key rather than deleting several entries; qualify
 it with `--step` and `--type`.

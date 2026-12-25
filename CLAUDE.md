@@ -42,9 +42,8 @@ every worktree shares — do not run it while other work is in flight.
 `e2e/scenarios/<name>/` holds a `profile.yaml`, an optional `assert.sh`,
 `setup.sh` and `scenario.conf`. For each, in a fresh container, the runner
 validates, dry-runs and proves nothing changed, applies, runs the assertions,
-applies again and proves nothing changed, applies with
-`--skip-already-installed` and proves nothing executed, then checks `status`
-and `diff` report no drift. The format is documented in `e2e/README.md`.
+applies again and proves nothing executed and nothing changed, then checks
+`status` and `diff` report no drift. The format is documented in `e2e/README.md`.
 
 ```bash
 mkdir e2e/scenarios/my-thing        # profile.yaml + assert.sh

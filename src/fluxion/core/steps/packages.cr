@@ -271,6 +271,12 @@ module Fluxion
       [item(@package_manager.config_name, "system-update")]
     end
 
+    # Unless the profile says how to tell that the system is current: a
+    # `probeCommand` (no pending updates, say) is then asked like any other.
+    def repeats_every_apply? : Bool
+      @probe_command.nil?
+    end
+
     def summary : String
       return "refresh #{@package_manager} metadata" if @refresh_only
       return "#{@package_manager} distribution upgrade" if @dist_upgrade

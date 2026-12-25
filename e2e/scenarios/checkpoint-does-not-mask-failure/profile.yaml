@@ -1,0 +1,28 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-checkpoint-failure
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: session
+      steps:
+        - name: broken-work
+          kind: commands
+          spec:
+            continueOnError: true
+            commands:
+              - name: always-fails
+                run: "exit 3"
+        - name: relogin
+          kind: interrupt
+          spec:
+            message: "Log out and back in."
+        - name: after-checkpoint
+          kind: commands
+          spec:
+            commands:
+              - name: write-after
+                run: "touch $HOME/after.txt"

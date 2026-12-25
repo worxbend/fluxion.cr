@@ -99,6 +99,15 @@ private class FirstItemSatisfiesProbe < Fluxion::Executor::FakeShellRunner
   end
 end
 
+private def with_store(& : Fluxion::State::Store ->)
+  directory = File.tempname("fluxion-state")
+  begin
+    yield Fluxion::State::Store.new(directory)
+  ensure
+    FileUtils.rm_rf(directory)
+  end
+end
+
 describe Fluxion::Executor::Orchestrator do
   it "fails a step whose kind nothing can carry out" do
     summary, listener, _ = run(profile([phase("base", [UnknownStep.new("mystery")] of Fluxion::Step)]))
@@ -198,15 +207,162 @@ describe Fluxion::Executor::Orchestrator do
       phase("base", [
         packages("tools", "git"),
         Fluxion::InterruptStep.new("relogin", "Log out and back in."),
+        packages("after", "vim"),
       ] of Fluxion::Step),
       phase("later", [packages("more", "curl")] of Fluxion::Step),
     ])
     summary, _, runner = run(subject)
 
     summary.paused.should eq(1)
-    summary.next_phase.should eq("later")
-    # The interrupt stops the run, so the later phase must not have started.
+    # The interrupted phase itself: it still has steps after the checkpoint.
+    summary.next_phase.should eq("base")
+    summary.resumable?.should be_true
+    # The interrupt stops the run, so nothing after it may have started.
+    runner.ran?("install -y vim").should be_false
     runner.ran?("install -y curl").should be_false
+  end
+
+  describe "an interrupt that already stopped a run" do
+    # It used to stop every run. Nothing recorded that the checkpoint had been
+    # reached, so the next apply halted at the same step again, with the same
+    # exit 75, and the steps behind it could never run.
+    it "is passed by the next run, which reaches the steps after it" do
+      with_store do |store|
+        subject = profile([
+          phase("base", [
+            packages("tools", "git"),
+            Fluxion::InterruptStep.new("relogin", "Log out and back in."),
+            packages("after", "vim"),
+          ] of Fluxion::Step),
+          phase("later", [packages("more", "curl")] of Fluxion::Step),
+        ])
+        run(subject, store: store)
+        store.load("default").passed_checkpoints.should eq(["relogin"])
+
+        summary, listener, second = run(subject, store: store)
+
+        summary.paused.should eq(0)
+        summary.next_phase.should be_nil
+        second.ran?("install -y git").should be_false
+        second.ran?("install -y vim").should be_true
+        second.ran?("install -y curl").should be_true
+        listener.results.compact_map(&.as?(Fluxion::StepResult::Skipped)).map(&.reason)
+          .should contain("checkpoint already passed")
+        store.load("default").next_phase.should be_nil
+      end
+    end
+
+    it "is passed under --force too, or nothing behind it could be forced" do
+      with_store do |store|
+        subject = profile([phase("base", [
+          Fluxion::InterruptStep.new("relogin", "Log out."),
+          packages("after", "vim"),
+        ] of Fluxion::Step)])
+        run(subject, store: store)
+
+        forcing = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Force)
+        summary, _, second = run(subject, options: forcing, store: store)
+
+        summary.paused.should eq(0)
+        second.ran?("install -y vim").should be_true
+      end
+    end
+
+    it "stops a run again once it is forgotten" do
+      with_store do |store|
+        subject = profile([phase("base", [Fluxion::InterruptStep.new("relogin", "Log out.")] of Fluxion::Step)])
+        run(subject, store: store)
+        store.update("default", &.forget_item("relogin"))
+
+        summary, _, _ = run(subject, store: store)
+        summary.paused.should eq(1)
+      end
+    end
+  end
+
+  it "does not stop at an interrupt when an earlier step of the phase failed" do
+    # "Log out and carry on" is the wrong advice over a broken base, and a
+    # checkpoint marked passed would let the next run sail by it.
+    with_store do |store|
+      failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)
+      subject = profile([phase("base", [
+        packages("tools", "broken"),
+        Fluxion::InterruptStep.new("relogin", "Log out."),
+        packages("after", "vim"),
+      ] of Fluxion::Step)])
+      summary, _, runner = run(subject, failing, store: store)
+
+      summary.paused.should eq(0)
+      summary.failed_phases.should eq(["base"])
+      runner.ran?("install -y vim").should be_false
+      store.load("default").passed_checkpoints.should be_empty
+    end
+  end
+
+  describe "what a failure stops" do
+    it "lets dependents run after a failure in a step that tolerates them" do
+      # One mistyped package name in `base` used to block every phase that
+      # depended on it, though the list said `continueOnError: true`.
+      failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)
+      subject = profile([
+        phase("base", [packages("tools", "git", "broken")] of Fluxion::Step),
+        phase("desktop", [packages("apps", "vim")] of Fluxion::Step, depends_on: ["base"]),
+      ])
+      summary, listener, runner = run(subject, failing)
+
+      summary.failed.should eq(1)
+      summary.ok?.should be_false
+      summary.failed_phases.should be_empty
+      summary.blocked_phases.should be_empty
+      runner.ran?("install -y vim").should be_true
+      listener.events.any?(&.kind.phase_failed?).should be_false
+    end
+
+    it "fails the phase and blocks dependents when a required step fails" do
+      failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)
+      subject = profile([
+        phase("base", [
+          packages("tools", "broken", continue_on_error: false),
+          packages("more", "git"),
+        ] of Fluxion::Step),
+        phase("desktop", [packages("apps", "vim")] of Fluxion::Step, depends_on: ["base"]),
+      ])
+      summary, _, runner = run(subject, failing)
+
+      summary.failed_phases.should eq(["base"])
+      summary.blocked_phases.should eq(["desktop"])
+      # The phase did not ask to stop, so its other steps still ran.
+      runner.ran?("install -y git").should be_true
+      runner.ran?("install -y vim").should be_false
+    end
+
+    it "ends a strict phase at its first failure of any kind" do
+      failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)
+      subject = profile([
+        phase("base", [
+          packages("tools", "broken"),
+          packages("more", "git"),
+        ] of Fluxion::Step, continue_on_step_error: false),
+        phase("desktop", [packages("apps", "vim")] of Fluxion::Step, depends_on: ["base"]),
+      ])
+      summary, _, runner = run(subject, failing)
+
+      summary.failed_phases.should eq(["base"])
+      summary.blocked_phases.should eq(["desktop"])
+      runner.ran?("install -y git").should be_false
+    end
+
+    it "does not record a phase with tolerated failures as completed" do
+      with_store do |store|
+        failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)
+        subject = profile([phase("base", [packages("tools", "git", "broken")] of Fluxion::Step)])
+        run(subject, failing, store: store)
+
+        document = store.load("default")
+        document.phase_completed?("base", Fluxion::State::Fingerprint.of(subject.phases.first)).should be_false
+        document.items.map(&.item_key).should eq(["git"])
+      end
+    end
   end
 
   it "halts after a phase that requires a logout" do
@@ -250,7 +406,7 @@ describe Fluxion::Executor::Orchestrator do
       document.phase_completed?("shell", Fluxion::State::Fingerprint.of(subject.phases.first)).should be_true
       document.next_phase.should eq("later")
 
-      skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+      skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
       summary, listener, second = run(subject, options: skipping, store: store)
 
       listener.events.any?(&.kind.restart_required?).should be_false
@@ -275,7 +431,8 @@ describe Fluxion::Executor::Orchestrator do
       begin
         failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)
         first = profile([phase("session",
-          [packages("groups", "zsh"), packages("extras", "broken")] of Fluxion::Step, restart: logout)])
+          [packages("groups", "zsh"),
+           packages("extras", "broken", continue_on_error: false)] of Fluxion::Step, restart: logout)])
         summary, listener, _ = run(first, failing, store: store)
 
         summary.failed_phases.should eq(["session"])
@@ -284,7 +441,7 @@ describe Fluxion::Executor::Orchestrator do
 
         # The user fixed the failing item by hand and dropped it.
         fixed = profile([phase("session", [packages("groups", "zsh")] of Fluxion::Step, restart: logout)])
-        skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+        skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
         summary, listener, second = run(fixed, options: skipping, store: store)
 
         second.ran?("install -y zsh").should be_false
@@ -382,7 +539,7 @@ describe Fluxion::Executor::Orchestrator do
         first, _, _ = run(subject, store: store)
         first.logout_required?.should be_true
 
-        skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+        skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
         summary, listener, second = run(subject, options: skipping, store: store)
 
         second.ran?("command -v zsh").should be_true
@@ -597,7 +754,7 @@ describe Fluxion::Executor::Orchestrator do
   end
 
   describe "a step's probeCommand" do
-    skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+    skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
 
     it "runs every script of a step it said was not done when the step began" do
       # The probe describes the step, not the item. Asked again before each
@@ -817,7 +974,7 @@ describe Fluxion::Executor::Orchestrator do
         subject = profile([phase("base", [packages("tools", "git")] of Fluxion::Step)])
         run(subject, store: store)
 
-        skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+        skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
         _, _, second = run(subject, options: skipping, store: store)
 
         second.commands.should be_empty
@@ -836,7 +993,7 @@ describe Fluxion::Executor::Orchestrator do
         # Adding a package changes the fingerprint, so the phase is no longer
         # considered done.
         changed = profile([phase("base", [packages("tools", "git", "curl")] of Fluxion::Step)])
-        skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+        skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
         _, _, second = run(changed, options: skipping, store: store)
 
         second.ran?("install -y curl").should be_true
@@ -881,7 +1038,7 @@ describe Fluxion::Executor::Orchestrator do
         begin
           guard = Fluxion::AssertStep.new("marker-guard", "test -e /srv/marker", "marker must exist")
           subject = profile([phase("guard", [guard] of Fluxion::Step)])
-          skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+          skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
           run(subject, options: skipping, store: store)
 
           gone = Fluxion::Executor::FakeShellRunner.new.on("test -e /srv/marker", 1)
@@ -909,7 +1066,7 @@ describe Fluxion::Executor::Orchestrator do
               item_type: "assert", completed_at: Time.utc))
           end
 
-          skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+          skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
           _, _, second = run(subject, options: skipping, store: store)
 
           second.ran?("test -e /srv/marker").should be_true
@@ -944,7 +1101,7 @@ describe Fluxion::Executor::Orchestrator do
           subject = profile([phase("base", [guard, packages("tools", "git")] of Fluxion::Step)])
           run(subject, store: store)
 
-          skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::SkipInstalled)
+          skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
           _, _, second = run(subject, options: skipping, store: store)
 
           second.ran?("test -e /srv/marker").should be_true
@@ -966,7 +1123,9 @@ describe Fluxion::Executor::Orchestrator do
         ])
         run(subject, store: store)
 
-        store.load("default").next_phase.should eq("later")
+        # The phase the checkpoint is in, not the one after it: steps behind
+        # an interrupt in its own phase are reached by walking it again.
+        store.load("default").next_phase.should eq("base")
       ensure
         FileUtils.rm_rf(directory)
       end

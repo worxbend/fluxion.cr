@@ -179,8 +179,12 @@ module Fluxion::Config
         # A phase whose `when` is unmet contributes no steps, but every one of
         # them is still recorded as skipped: a step that vanishes from `plan`
         # looks like it was never in the profile.
+        #
+        # Only the host facts are settled here. Whether a guard's commands are
+        # on PATH is asked when the phase is about to run, so a phase guarded
+        # on a tool an earlier phase installs runs in the same apply.
         condition = ConditionParser.parse(@context, entry["when"])
-        unmet = condition.try(&.unmet_reason(@context.host) { |command| Host.command_exists?(command) })
+        unmet = condition.try(&.unmet_host_reason(@context.host))
 
         steps_node = entry["steps"]
         @context.error(steps_node.path, "at least one step is required") if steps_node.items.empty?
@@ -204,6 +208,7 @@ module Fluxion::Config
           restart_policy: restart_policy,
           continue_on_step_error: @context.bool(entry["execution"]["continueOnError"], true),
           description: @context.optional_string(entry["description"]) || "",
+          condition: unmet ? nil : condition,
         )
       end
 
@@ -251,8 +256,10 @@ module Fluxion::Config
           return
         end
 
+        # Host facts only, as for a phase: the step keeps its guard, and the
+        # run asks about commands when it reaches the step.
         condition = ConditionParser.parse(@context, entry["when"])
-        reason = condition.try(&.unmet_reason(@context.host) { |command| Host.command_exists?(command) })
+        reason = condition.try(&.unmet_host_reason(@context.host))
         if reason
           @skipped << SkippedPlanEntry.new(label, kind.id, "when.#{reason}")
           return

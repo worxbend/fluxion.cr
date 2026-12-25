@@ -10,7 +10,17 @@ module Fluxion::Config
   # number 1.2; `mode: 0644` is the permission string, not the integer 420
   # (which then reads as mode 0420); `release: 2024-01-01` is a label, not a
   # `Time`. Those scalars are therefore kept as the text that was written.
-  # Booleans, nulls and ordinary integers resolve as usual.
+  #
+  # The same goes for the YAML 1.1 words. `[nmcli, radio, wifi, off]` names
+  # the argument `off`, and the core schema hands back `false`, which the
+  # string fields then print as "false" — a different command. So only the
+  # literal `true` and `false` are booleans; `yes`, `no`, `on`, `off`, `y` and
+  # `n` stay the words they are, and a flag field still reads them as a flag
+  # (`Node#bool?`). An integer stays a number only when the number prints
+  # back as what was written: `+3` and `1_000` are text.
+  #
+  # A mapping key is always the text that was written, for the same reason:
+  # `env: {ON: "1"}` declares a variable called ON, not one called `true`.
   #
   # It also refuses a mapping that declares the same key twice. The stock
   # parser keeps the last one, so a profile with two `spec:` blocks silently
@@ -45,7 +55,7 @@ module Fluxion::Config
         parse_mapping(mapping) do
           tag = @pull_parser.tag
           line, column = @pull_parser.location
-          key = parse_node
+          key = parse_key
           value = parse_node
 
           if key.raw == "<<" && tag != "tag:yaml.org,2002:str" && merge(raw_mapping, value, declared)
@@ -58,6 +68,18 @@ module Fluxion::Config
         end
 
         mapping
+      end
+
+      # A scalar key is its text, whatever the core schema would make of it:
+      # nothing in a profile is keyed by a number, a boolean or a null, so
+      # `1:`, `on:` and `~:` are names, and a reader that looks a name up
+      # finds it. A quoted or tagged key was already a string.
+      private def parse_key : YAML::Any
+        return parse_node unless @pull_parser.kind.scalar?
+
+        text = @pull_parser.value
+        key = parse_node
+        key.raw.is_a?(String) ? key : YAML::Any.new(text)
       end
 
       # Merged keys never override ones the mapping declares itself, whichever
@@ -75,21 +97,17 @@ module Fluxion::Config
     end
 
     # Decides what a plain scalar becomes. See the module comment for why
-    # floats, times, binary and zero-prefixed numbers stay text.
+    # anything but a null, a literal boolean and a plainly written integer
+    # stays text.
     def literal(value, text : String) : YAML::Any::Type
       case value
-      when Float64, Time, Bytes then text
-      when Int64                then zero_prefixed?(text) ? text : value
-      when Nil, Bool, String    then value
-      else                           text
+      when Nil, String then value
+        # `0644`, `0x1f`, `-012`, `+3`, `1_000`: the number is not what was
+        # written, and the fields that want a number read the text anyway.
+      when Int64 then value.to_s == text ? value : text
+      when Bool  then text.downcase.in?("true", "false") ? value : text
+      else            text
       end
-    end
-
-    # `0644`, `0x1f`, `0o17`, `-012`: an integer in a base other than ten.
-    # `0` alone is just zero.
-    private def zero_prefixed?(text : String) : Bool
-      digits = text.lchop('-').lchop('+')
-      digits.size > 1 && digits.starts_with?('0')
     end
   end
 end

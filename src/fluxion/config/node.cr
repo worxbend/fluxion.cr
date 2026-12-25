@@ -82,9 +82,10 @@ module Fluxion::Config
       mapping.keys.compact_map(&.as_s?)
     end
 
-    # Keys that are not strings, rendered for a diagnostic. An unquoted `on:`
-    # or `yes:` is a YAML boolean, and `each_entry` — which every parser reads
-    # through — never yields it, so it has to be reported separately.
+    # Keys that are not strings, rendered for a diagnostic. `Document` keeps
+    # every scalar key as its text, so what is left is a list or a mapping
+    # used as a key (`? [a, b]`). `each_entry` — which every parser reads
+    # through — never yields one, so it has to be reported separately.
     def non_string_keys : Array(String)
       mapping = @raw.try(&.as_h?)
       return [] of String unless mapping
@@ -135,25 +136,13 @@ module Fluxion::Config
       case value = raw.raw
       when Bool then value
       when String
+        # The YAML 1.1 words, which `Document` leaves as text so that a
+        # string field holding one is not rewritten to "true".
         case value.strip.downcase
-        when "true", "yes", "on"  then true
-        when "false", "no", "off" then false
+        when "true", "yes", "on", "y"  then true
+        when "false", "no", "off", "n" then false
         end
       end
-    end
-
-    # A YAML boolean and nothing else.
-    #
-    # Needed by the fields where a string is meaningful in its own right, so
-    # neither of the two accessors above can be asked first: `string?`
-    # stringifies a boolean, and `bool?` reads the string "yes" as true. A
-    # field that accepts `true` OR wording has to tell an actual boolean from a
-    # word that merely looks like one, and this is the only accessor that does.
-    def literal_bool? : Bool?
-      raw = @raw
-      return unless raw
-      value = raw.raw
-      value if value.is_a?(Bool)
     end
 
     def int? : Int32?
@@ -161,8 +150,10 @@ module Fluxion::Config
       return unless raw
       case value = raw.raw
       # Out of range is "not an integer this field can hold", not a crash.
+      # A number written as `1_000` or `+3` reaches here as text; see
+      # `Document.literal`.
       when Int64  then value.to_i32 if Int32::MIN <= value <= Int32::MAX
-      when String then value.strip.to_i32?
+      when String then value.strip.to_i32?(underscore: true)
       end
     end
 

@@ -28,6 +28,35 @@ describe Fluxion::Config::Document do
       parse("a: -012")["a"].raw.should eq("-012")
     end
 
+    it "keeps the YAML 1.1 words as the words that were written" do
+      # The stock schema reads these as booleans, and a string field then
+      # printed "true" or "false": `[nmcli, radio, wifi, off]` ran
+      # `nmcli radio wifi false`.
+      document = parse("argv: [on, off, yes, no, y, n, On, NO]")
+      document["argv"].as_a.map(&.raw).should eq(%w[on off yes no y n On NO])
+      YAML.parse("a: off")["a"].raw.should be_false
+    end
+
+    it "reads only true and false as booleans" do
+      parse("a: true\nb: False\nc: TRUE")["a"].raw.should be_true
+      parse("b: False")["b"].raw.should be_false
+      parse("c: TRUE")["c"].raw.should be_true
+    end
+
+    it "keeps an integer whose text is not the number printed back" do
+      # `tail -n +3` and `tail -n 3` are different commands.
+      parse("a: +3")["a"].raw.should eq("+3")
+      parse("a: 1_000")["a"].raw.should eq("1_000")
+      parse("a: 2024_01")["a"].raw.should eq("2024_01")
+    end
+
+    it "keeps a mapping key as its text" do
+      # `env: {ON: "1"}` declares a variable called ON. Keyed by `true`, no
+      # reader ever found it.
+      document = parse("env: {ON: a, no: b, 1: c, ~: d, 1.5: e}")
+      document["env"].as_h.keys.map(&.raw).should eq(["ON", "no", "1", "~", "1.5"])
+    end
+
     it "still resolves ordinary integers, booleans and nulls" do
       document = parse("count: 44\nzero: 0\nflag: true\nnothing:\nnegative: -3")
 

@@ -151,6 +151,11 @@ module Fluxion::Config
       return required unless node.present?
 
       if node.mapping?
+        # Dropped without a word, such an entry would leave the guard weaker
+        # than it was written.
+        node.non_string_keys.each do |key|
+          context.error(node.path, "has a key that is not a string: #{key}", "a key is a variable name")
+        end
         node.each_entry do |name, value|
           next unless environment_name?(context, value.path, name)
           required[name] = matcher(context, value)

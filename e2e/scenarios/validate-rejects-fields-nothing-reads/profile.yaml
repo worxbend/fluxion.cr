@@ -1,0 +1,29 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-fields-nothing-reads
+spec:
+  phases:
+    - name: base
+      steps:
+        # Every item field is accepted on the spec, for a step that is one
+        # script. Beside `scripts` none of them was read.
+        - name: setup
+          kind: shell-scripts
+          spec:
+            when: {distribution: fedora}
+            sudo: true
+            confirm: true
+            timeout: 45m
+            env: {MODE: prod}
+            creates: /nonexistent
+            scripts:
+              - {name: one, shell: sh, content: "touch /tmp/e2e-ran"}
+        - name: spellings
+          kind: commands
+          spec:
+            commands:
+              - {name: stray-args, argv: [pacman, -S, --needed], args: [git]}
+              - {name: twice, argv: [echo, a], command: echo}
+              - [ls, -la, ~]
+              - {name: listed, run: [ls, null]}

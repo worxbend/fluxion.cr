@@ -28,7 +28,8 @@ spec:
           kind: shell-scripts
           spec:
             exports:
-              path: ["~/.e2e-sdk/bin"]
+              # One path, written without the list: read as a list of one.
+              path: ~/.e2e-sdk/bin
               env:
                 E2E_SDK_HOME: "${HOME}/.e2e-sdk"
             scripts:

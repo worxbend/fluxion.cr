@@ -185,8 +185,53 @@ describe Fluxion::Config::FieldCheck do
     result.step("files").as(Fluxion::FileWriteStep).files.map(&.mode).should eq(["0644", "0600"])
   end
 
-  it "names a key YAML read as a boolean" do
+  it "reads a key that YAML 1.1 calls a boolean as the name it is" do
     yaml = ProfileHelpers.manifest("- name: a\n  kind: manual\n  spec:\n    message: hi\n    probeCommand: 'true'\n    on: x")
-    ProfileHelpers.parse(yaml).error_messages.join.should contain("spec.phases[0].steps[0].spec: has a key that is not a string: true")
+    ProfileHelpers.parse(yaml).error_messages.join.should contain("spec.phases[0].steps[0].spec.on: unknown field 'on'")
+  end
+
+  it "keeps a step called off, and an environment variable called ON or NO" do
+    result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS))
+      - name: off
+        kind: commands
+        spec:
+          commands:
+            - run: "true"
+              env: {ON: 1, NO: 0, YES: y}
+      STEPS
+
+    result.error_messages.should be_empty
+    item = result.step("off").as(Fluxion::ShellCommandStep).commands.first
+    item.environment.map { |variable| {variable.name, variable.value} }.should eq([{"ON", "1"}, {"NO", "0"}, {"YES", "y"}])
+  end
+
+  it "reports a key that is not a name in a mapping of free keys" do
+    result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS))
+      - name: a
+        kind: commands
+        spec:
+          commands:
+            - run: "true"
+              env:
+                ? [A, B]
+                : x
+      STEPS
+
+    result.error_messages.join.should contain("env: has a key that is not a string")
+  end
+
+  it "still reads a flag written as a YAML 1.1 word" do
+    result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS))
+      - name: a
+        kind: commands
+        spec:
+          commands:
+            - {run: "true", sudo: yes}
+            - {run: "false", sudo: off}
+            - {run: "id", sudo: y}
+      STEPS
+
+    result.error_messages.should be_empty
+    result.step("a").as(Fluxion::ShellCommandStep).commands.map(&.sudo?).should eq([true, false, true])
   end
 end

@@ -1152,6 +1152,17 @@ and time are shown against the first package in it.
 
 #### pacman specifics
 
+**A declared package is an explicitly installed one.** pacman records why each
+package is on the machine: asked for by name, or pulled in as a dependency. A
+dependency nothing needs any more is an orphan, and `pacman -Rns` — what
+`state: absent` runs, and what `pacman -Rns $(pacman -Qdtq)` cleans up with —
+removes orphans. So a package listed under `pacman-packages` or `aur-packages`
+that is installed, but as a dependency, is not converged: `status` and `diff`
+show it as `drifted: installed as a dependency…`, and `apply` runs
+`pacman -D --asexplicit NAME` for it rather than installing it again. The
+reason is read from pacman's local database in `/var/lib/pacman/local`; with a
+`DBPath` elsewhere the check is not made.
+
 - **Installs are `pacman -S --needed --noconfirm`.** A package that is already
   current is left alone, so applying the same profile again reinstalls nothing
   and runs no hooks.
@@ -1238,6 +1249,8 @@ yay  -S --needed --noconfirm --answerclean None --answerdiff None --answeredit N
 - A package counts as installed when `pacman -Q NAME` knows it, whichever way
   it got there. That includes `-git` packages: Fluxion does not rebuild one
   because its upstream moved. Upgrading is the helper's job (`paru -Syu`).
+  One that pacman holds as a dependency is marked as explicitly installed —
+  see [pacman specifics](#pacman-specifics).
 
 **PKGBUILD review.** There is none during a run. Fluxion runs the helper
 unattended, with its input closed, so the review, diff and edit prompts are

@@ -22,7 +22,8 @@ module Fluxion::Executor
       STALE_SYNC_MESSAGES.any? { |message| output.includes?(message) }
     end
 
-    def initialize(@upgrades : PacmanUpgrades = PacmanUpgrades.new)
+    def initialize(@upgrades : PacmanUpgrades = PacmanUpgrades.new,
+                   @pacman_database : String = PacmanInstallReason::LOCAL_DATABASE)
     end
 
     def supports?(step : Step) : Bool
@@ -59,6 +60,11 @@ module Fluxion::Executor
         return [Command.new(argv, timeout: packages.action_timeout, success_codes: success)]
       end
 
+      if held_as_dependency?(packages, item)
+        mark = PacmanInstallReason.mark_argv(PackageManager.pacman_local_name(item.key))
+        return [Command.new(mark, timeout: packages.install_timeout)]
+      end
+
       [Command.new(manager.install_argv(item.key), timeout: packages.install_timeout)]
     end
 
@@ -69,11 +75,15 @@ module Fluxion::Executor
       family = pacman_family?(packages.package_manager)
       return upgrade(packages, item, runner) { |line| sink.call(line) } if family && item.item_type.package_action?
 
-      if failure = missing_helper(step, item, runner)
-        return failure
-      end
-      if family && item.item_type.package? && (refusal = @upgrades.refusal(runner))
-        return StepResult::Failure.new(item.key, refusal, 1)
+      # Marking a package that is already there is pacman's own business and
+      # installs nothing, so neither the helper nor a failed upgrade matters.
+      unless held_as_dependency?(packages, item)
+        if failure = missing_helper(step, item, runner)
+          return failure
+        end
+        if family && item.item_type.package? && (refusal = @upgrades.refusal(runner))
+          return StepResult::Failure.new(item.key, refusal, 1)
+        end
       end
 
       started = Time.instant
@@ -88,6 +98,18 @@ module Fluxion::Executor
       return StepResult::Success.new(item.key, Time.instant - started) if command.success?(result.exit_code)
 
       StepResult::Failure.new(item.key, failure_message(command, result), result.exit_code, Time.instant - started)
+    end
+
+    # Whether the package is there already, as a dependency of something.
+    #
+    # A declared package is one the user asked for by name, however it came
+    # onto the machine, and installing it again changes nothing about that:
+    # `pacman -S --needed` leaves it recorded as a dependency, an orphan-to-be
+    # that `pacman -Rns` takes away. It is marked instead — see
+    # `PacmanInstallReason`.
+    private def held_as_dependency?(packages : PackagesStep, item : StepItem) : Bool
+      item.item_type.package? && pacman_family?(packages.package_manager) &&
+        PacmanInstallReason.dependency?(PackageManager.pacman_local_name(item.key), @pacman_database)
     end
 
     # A `syu` action: the keyrings the host has, then the upgrade. A failure
@@ -129,8 +151,11 @@ module Fluxion::Executor
 
     # Packages batch; pre-install actions never do, since they have to finish
     # before any package is installed and each is its own tracked item.
+    #
+    # Nor does a package that only needs marking: that is not an install.
     def batches?(step : Step, item : StepItem) : Bool
-      item.item_type.package? && step.as(PackagesStep).package_manager.batches?
+      packages = step.as(PackagesStep)
+      item.item_type.package? && packages.package_manager.batches? && !held_as_dependency?(packages, item)
     end
 
     # No batch while a failed upgrade stands: each package then goes through

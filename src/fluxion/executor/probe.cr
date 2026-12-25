@@ -133,6 +133,9 @@ module Fluxion::Executor
 
   # System packages, via each manager's query command.
   class PackageProbe < Probe
+    def initialize(@pacman_database : String = PacmanInstallReason::LOCAL_DATABASE)
+    end
+
     def supports?(item : StepItem) : Bool
       item.item_type.package? && !item.package_manager.nil?
     end
@@ -169,9 +172,17 @@ module Fluxion::Executor
         interpret_query(item.key, result, manager)
       in .pacman?, .paru?, .yay?
         status = interpret_query(item.key, result, manager)
-        status.is_a?(InstallationStatus::NotInstalled) ? probe_pacman_group(item.key, runner) : status
+        return probe_pacman_group(item.key, runner) if status.is_a?(InstallationStatus::NotInstalled)
+        return status unless status.is_a?(InstallationStatus::InstalledByProbe)
+
+        held = PacmanInstallReason.dependency?(PackageManager.pacman_local_name(item.key), @pacman_database)
+        held ? InstallationStatus::NotInstalled.new(item.key, AS_DEPENDENCY) : status
       end
     end
+
+    # Installed, but as something pacman would take away again — see
+    # `PacmanInstallReason`.
+    AS_DEPENDENCY = "drifted: installed as a dependency, which pacman removes as an orphan once nothing needs it"
 
     # A name `pacman -Q` does not know may be a package group, which pacman
     # installs by name and then forgets: the local database records the

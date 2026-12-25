@@ -650,3 +650,66 @@ describe "system-update on pacman" do
     Fluxion::SystemUpdateStep.new("update", Fluxion::PackageManager::Pacman).repeats_every_apply?.should be_true
   end
 end
+
+# pacman's local database, with one entry per package: name, version and
+# whether it is held as a dependency.
+private def with_pacman_database(entries : Array({String, String, Bool}), & : String ->)
+  directory = File.tempname("fluxion-pacman-local")
+  entries.each do |name, version, dependency|
+    Dir.mkdir_p(File.join(directory, "#{name}-#{version}"))
+    reason = dependency ? "%REASON%\n1\n\n" : ""
+    File.write(File.join(directory, "#{name}-#{version}", "desc"), "%NAME%\n#{name}\n\n%VERSION%\n#{version}\n\n#{reason}")
+  end
+  begin
+    yield directory
+  ensure
+    FileUtils.rm_rf(directory)
+  end
+end
+
+# A package the profile declares that arrived as somebody's dependency is an
+# orphan-to-be: `pacman -Rns` of the package that needed it takes it along.
+describe "a declared pacman package that is installed as a dependency" do
+  entries = [{"libfoo", "1.2-3", true}, {"libfoo-utils", "1.2-3", false}, {"git", "2.45.2-1", false}]
+
+  it "is told apart by name, from pacman's own record" do
+    with_pacman_database(entries) do |database|
+      reason = Fluxion::Executor::PacmanInstallReason
+      reason.dependency?("libfoo", database).should be_true
+      # Not by prefix: libfoo-utils-1.2-3 is another package.
+      reason.dependency?("libfoo-utils", database).should be_false
+      reason.dependency?("git", database).should be_false
+      reason.dependency?("absent", database).should be_false
+      reason.dependency?("libfoo", "/nonexistent/pacman/local").should be_false
+    end
+  end
+
+  it "reads as drift to the probe, with the reason" do
+    with_pacman_database(entries) do |database|
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q libfoo", 0, "libfoo 1.2-3\n")
+      step = Fluxion::PackagesStep.new("base", Fluxion::PackageManager::Pacman, ["libfoo", "extra/git"])
+      probe = Fluxion::Executor::PackageProbe.new(database)
+      statuses = Fluxion::Executor::PackagesExecutor.new.items(step).map { |item| probe.probe(item, runner) }
+
+      statuses[0].to_s.should contain("installed as a dependency")
+      statuses[1].should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    end
+  end
+
+  it "is marked as explicitly installed instead of being installed again" do
+    with_pacman_database(entries) do |database|
+      step = Fluxion::PackagesStep.new("base", Fluxion::PackageManager::Pacman, ["extra/libfoo", "tree"])
+      executor = Fluxion::Executor::PackagesExecutor.new(Fluxion::Executor::PacmanUpgrades.new, database)
+      held, missing = executor.items(step)
+      runner = Fluxion::Executor::FakeShellRunner.new
+
+      # Not part of the one-transaction install, and previewed as what it is.
+      executor.batches?(step, held).should be_false
+      executor.batches?(step, missing).should be_true
+      executor.commands(step, held).map(&.argv).should eq([["sudo", "pacman", "-D", "--asexplicit", "libfoo"]])
+
+      executor.execute(step, held, runner) { }.should be_a(Fluxion::StepResult::Success)
+      runner.argv.should eq([["sudo", "pacman", "-D", "--asexplicit", "libfoo"]])
+    end
+  end
+end

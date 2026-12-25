@@ -1,0 +1,18 @@
+# profile.yaml with bc dropped from the list, under the same name and so the
+# same state: what "I removed a package from my profile" looks like.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-diff-exit-code
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: tools
+      steps:
+        - name: cli-tools
+          kind: pacman-packages
+          spec:
+            packages:
+              - tree

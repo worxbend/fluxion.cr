@@ -34,6 +34,19 @@ if [[ "$E2E_STAGE" == final ]]; then
     "$(fluxion status -c "$E2E_PROFILE" --format json | jq -r '.summary.missing // .missing')" "1"
   equals "and words it as a removal that has not happened" \
     "$(fluxion status -c "$E2E_PROFILE" --format json | jq -r '.items[] | select(.key == "tree") | .detail')" "still installed"
+  # And in words a person reads: the one destructive thing Fluxion does was
+  # listed under "Would install", as a package that is "missing".
+  fluxion diff -c "$E2E_PROFILE" >"$E2E_OUT/diff-text.out" 2>&1 || true
+  if grep -A1 '^Would remove:$' "$E2E_OUT/diff-text.out" | grep -q 'remove tree (package_removal): still installed'; then
+    ok "diff lists the pending removal under Would remove"
+  else
+    fail "diff does not word the removal as one: $(cat "$E2E_OUT/diff-text.out")"
+  fi
+  cmd_fails "and never under an install heading" grep -Eq 'Would (install|apply)' "$E2E_OUT/diff-text.out"
+  fluxion status -c "$E2E_PROFILE" >"$E2E_OUT/status-text.out" 2>&1 || true
+  cmd_ok "status says the package is to remove" grep -Eq 'remove tree +to remove +still installed' "$E2E_OUT/status-text.out"
+  cmd_ok "and that the one already gone is absent" grep -Eq 'remove bc +absent' "$E2E_OUT/status-text.out"
+
   fluxion apply -c "$E2E_PROFILE" >/dev/null
   pkg_absent tree
 fi

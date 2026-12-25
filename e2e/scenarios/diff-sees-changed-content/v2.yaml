@@ -1,0 +1,17 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-diff-sees-changed-content
+spec:
+  phases:
+    - name: tools
+      steps:
+        # The probe sees that the tool is there, not which version of this
+        # step put it there — as a binstaller or aur-helper probe does.
+        - name: tool
+          kind: commands
+          spec:
+            probeCommand: 'test -x "$HOME/tool"'
+            commands:
+              - name: install
+                run: 'printf "#!/bin/sh\necho tool 2\n" > "$HOME/tool" && chmod +x "$HOME/tool"'

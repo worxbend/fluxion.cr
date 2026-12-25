@@ -266,3 +266,109 @@ describe Fluxion::CLI::DiffCommand do
     end
   end
 end
+
+# A step whose probe is satisfied by what an older version of it left behind:
+# the probe sees the tool, not which command installed it.
+private def tool_profile(command : String) : String
+  ProfileHelpers.manifest(<<-STEPS, distribution: "arch")
+    - name: tool
+      kind: commands
+      spec:
+        probeCommand: "test -e /opt/tool"
+        commands:
+          - name: install
+            run: "#{command}"
+    STEPS
+end
+
+describe "an item whose declared content changed since it was applied" do
+  it "is reported as pending by status, diff and plan, as apply would run it" do
+    with_state do |store|
+      # Every command succeeds, so the probe finds the tool.
+      deps = CliHelpers.offline_deps(Fluxion::Executor::FakeShellRunner.new, store: store)
+
+      ProfileHelpers.with_profile(tool_profile("install-tool --version 1")) do |path|
+        CliHelpers.run(["apply", "--no-tui", "-c", path], deps).exit_code.success?.should be_true
+        CliHelpers.run(["diff", "-c", path, "--exit-code"], deps).exit_code.success?.should be_true
+      end
+
+      ProfileHelpers.with_profile(tool_profile("install-tool --version 2")) do |path|
+        # What apply is going to do: the probe is not asked, the item runs.
+        CliHelpers.run(["dry-run", "-c", path], deps).stdout.should contain("Summary: 1 would run")
+
+        diff = CliHelpers.run(["diff", "-c", path, "--exit-code", "--format", "json"], deps)
+        diff.exit_code.should eq(Fluxion::CLI::ExitCode::ChangesPending)
+        diff.json["inSync"].as_bool.should be_false
+        diff.json["changes"].as_a.map { |change| {change["key"].as_s, change["status"].as_s, change["detail"].as_s} }
+          .should eq([{"install", "missing", "declared content changed since it was applied"}])
+
+        CliHelpers.run(["status", "-c", path, "--exit-code"], deps).exit_code.should eq(Fluxion::CLI::ExitCode::ChangesPending)
+        CliHelpers.run(["plan", "-c", path], deps).stdout.should contain("Plan: 1 to run")
+      end
+    end
+  end
+end
+
+describe "the words status and diff use" do
+  removal = ProfileHelpers.manifest(<<-STEPS, distribution: "arch")
+    - name: gone
+      kind: pacman-packages
+      spec:
+        state: absent
+        packages: [tree]
+    - name: host-ok
+      kind: assert
+      spec:
+        command: "test -e /srv/ok"
+        message: "needs /srv/ok"
+    - name: tools
+      kind: pacman-packages
+      spec:
+        packages: [bc]
+    STEPS
+
+  it "does not list a package to remove, or a failing check, as something to install" do
+    with_state do |store|
+      # tree is installed, bc is not, and the check fails.
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+        .on("pacman -Q tree", 0, "tree 2.2.1-1\n").on("pacman -Q", 1).on("test -e /srv/ok", 1)
+      deps = CliHelpers.offline_deps(runner, store: store)
+
+      ProfileHelpers.with_profile(removal) do |path|
+        diff = CliHelpers.run(["diff", "-c", path], deps).stdout
+        diff.should contain("Would remove:\n  * remove tree (package_removal): still installed")
+        diff.should contain("Failing checks:\n  * host-ok (assert): check fails: needs /srv/ok")
+        diff.should contain("Would apply:\n  * bc (package)")
+        diff.should_not contain("Would install")
+
+        status = CliHelpers.run(["status", "-c", path], deps).stdout
+        status.should match(/gone\/remove tree +to remove +still installed/)
+        status.should match(/host-ok\/host-ok +failing +check fails/)
+        status.should match(/tools\/bc +missing/)
+      end
+    end
+  end
+
+  it "says the host is in sync, and what can be done, when only a forgotten record is left" do
+    with_state do |store|
+      document = store.load("spec")
+      document.record(Fluxion::State::ItemRecord.new(
+        profile: "spec", step: "tools", item_key: "htop", item_type: "package", completed_at: Time.utc))
+      store.save(document)
+      present = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q", 0, "bc 1.08-1\n")
+      deps = CliHelpers.offline_deps(present, store: store)
+      profile = ProfileHelpers.manifest("- name: tools\n  kind: pacman-packages\n  spec:\n    packages: [bc]", distribution: "arch")
+
+      ProfileHelpers.with_profile(profile) do |path|
+        diff = CliHelpers.run(["diff", "-c", path, "--exit-code", "--profile", "spec"], deps)
+        diff.exit_code.success?.should be_true
+        diff.stdout.should contain("Only in state:\n  * htop (package)")
+        diff.stdout.should contain("Nothing to apply: the host matches the profile.")
+        diff.stdout.should contain("state: absent")
+        diff.stdout.should contain("fluxion state forget --item KEY")
+
+        CliHelpers.run(["status", "-c", path, "--profile", "spec"], deps).stdout.should contain("fluxion state forget --item KEY")
+      end
+    end
+  end
+end

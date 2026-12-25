@@ -44,6 +44,45 @@ private def running_screen
 end
 
 describe Fluxion::TUI::ExecutionScreen do
+  describe "the tally" do
+    events = [
+      Fluxion::ExecutionEvent.item_completed("tools", "git", Fluxion::StepResult::Success.new("git")),
+      Fluxion::ExecutionEvent.item_completed("tools", "curl",
+        Fluxion::StepResult::Skipped.new("curl", "already installed")),
+      Fluxion::ExecutionEvent.item_completed("extras", "jq",
+        Fluxion::StepResult::Skipped.new("jq", "already installed")),
+      Fluxion::ExecutionEvent.item_completed("apps", "firefox",
+        Fluxion::StepResult::Skipped.left_out("firefox", "when.none of [flatpak] is on PATH")),
+    ]
+
+    it "counts what the closing Summary line counts, in its words" do
+      # "1 ok  0 failed  3 skipped" here, then "1 changed · 2 unchanged ·
+      # 1 skipped" once the screen closed: two answers to one question.
+      screen = Fluxion::TUI::ExecutionScreen.new(sample_profile, "live")
+      events.each { |event| screen.on_event(event) }
+
+      screenshot(screen).should match(/1 changed\s+2 unchanged\s+1 skipped\s+0 failed/)
+    end
+
+    it "counts the entries this host's `when` left out of the profile, as the Summary does" do
+      profile = sample_profile
+      narrowed = Fluxion::Profile.new(profile.name, profile.target, profile.phases,
+        skipped_plan_entries: [Fluxion::SkippedPlanEntry.new("fedora-only", "packages", "distribution")])
+      screen = Fluxion::TUI::ExecutionScreen.new(narrowed, "live")
+      events.each { |event| screen.on_event(event) }
+
+      screenshot(screen).should match(/1 changed\s+2 unchanged\s+2 skipped\s+0 failed/)
+    end
+
+    it "says `would run` in a preview, where nothing changes" do
+      screen = Fluxion::TUI::ExecutionScreen.new(sample_profile, "dry-run")
+      screen.on_event(Fluxion::ExecutionEvent.item_completed("tools", "git",
+        Fluxion::StepResult::DryRun.new("git", %w[sudo dnf install git])))
+
+      screenshot(screen).should match(/1 would run\s+0 unchanged\s+0 skipped\s+0 failed/)
+    end
+  end
+
   describe "grouping" do
     it "files items under their step and their phase" do
       rendered = screenshot(running_screen)

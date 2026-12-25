@@ -67,6 +67,10 @@ module Fluxion::TUI
 
     def initialize(@profile : Profile, @mode : String)
       @summary = Executor::RunSummary.new
+      # Entries whose `when` excluded this host never became steps, so no
+      # event names them; the closing line counts them as skipped, and so
+      # does this.
+      @left_out = @profile.skipped_plan_entries.size
       @tree = RunTree.new
       @log = Deque(OutputLine).new
       @notices = Deque(String).new
@@ -155,6 +159,7 @@ module Fluxion::TUI
 
     private def complete(event : ExecutionEvent, result : StepResult) : Nil
       @summary.record(result)
+      @left_out += 1 if result.is_a?(StepResult::Skipped) && !result.in_place?
 
       row = @tree.item(event.step_name, event.item)
 
@@ -788,11 +793,20 @@ module Fluxion::TUI
     private def render_footer(buffer : CryTUI::Buffer, area : CryTUI::Rect) : Nil
       return if area.empty?
 
+      # The categories, the words and the order of the `Summary:` line that
+      # is printed when this screen closes (`CLI::RunReport`). It used to
+      # count "ok / failed / skipped", with every item found in place among
+      # the skipped: a converged run read "0 ok · 41 skipped" here and
+      # "0 changed · 41 unchanged · 0 skipped" a moment later.
       parts = [] of CryTUI::Span
-      parts << count_span("#{@summary.succeeded} ok", Theme.success)
+      parts << if @mode == "live"
+        count_span("#{@summary.succeeded} changed", Theme.success)
+      else
+        count_span("#{@summary.dry_run} would run", Theme.info)
+      end
+      parts << count_span("#{@summary.skipped - (@left_out - @profile.skipped_plan_entries.size)} unchanged", Theme.hint)
+      parts << count_span("#{@left_out} skipped", Theme.hint)
       parts << count_span("#{@summary.failed} failed", @summary.failed > 0 ? Theme.failure : Theme.hint)
-      parts << count_span("#{@summary.skipped} skipped", Theme.hint)
-      parts << count_span("#{@summary.dry_run} would run", Theme.info) if @summary.dry_run > 0
       parts << count_span("#{@summary.paused} paused", Theme.warning) if @summary.paused > 0
 
       hints = if @finished

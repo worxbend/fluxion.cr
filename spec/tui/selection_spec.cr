@@ -218,7 +218,7 @@ describe Fluxion::TUI::ExecutionScreen do
 
     rendered = backend.buffer.lines.join('\n')
     rendered.should contain("git")
-    rendered.should contain("1 ok")
+    rendered.should contain("1 changed")
   end
 
   it "replaces an item's row rather than appending to it" do

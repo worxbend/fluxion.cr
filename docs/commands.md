@@ -369,6 +369,9 @@ The progress bar is a real fraction, not a sweep — by the time the run starts,
 the selector has counted every item it will touch, so the bar can say how much
 is behind you and roughly how long is left.
 
+The line at the bottom counts what the closing `Summary:` counts, in the
+same words: changed (or would run), unchanged, skipped, failed, paused.
+
 `q` means "stop after the current item" while the run is going and "close this"
 once it is over. Pressed again while the run is still stopping, it interrupts
 the command that item is running — see

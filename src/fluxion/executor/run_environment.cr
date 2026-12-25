@@ -33,7 +33,7 @@ module Fluxion::Executor
     VOLATILE = Set{"_", "SHLVL", "PWD", "OLDPWD", "BASHOPTS", "SHELLOPTS", "BASH_EXECUTION_STRING"}
 
     @@directories = [] of String
-    @@files = {} of String => Time?
+    @@files = {} of String => Array(Time?)?
 
     # Where the common per-user installers put executables, in the order a
     # login shell would end up with them. Resolved on every call because the
@@ -67,12 +67,18 @@ module Fluxion::Executor
     # skipped because its work is already done never reaches its executor, and
     # the steps after it need its tool all the same. A declared directory that
     # does not exist yet is simply not on PATH until it does.
-    def declare(profile : Profile) : Nil
+    #
+    # `sourcing: false` registers the files without running them yet: they
+    # are sourced when the first command is run or looked up through
+    # `SystemShellRunner`, and so never by a command that asks the host
+    # nothing. Sourcing a file runs it, and `fluxion validate` on a profile
+    # somebody sent used to run whatever file that profile named.
+    def declare(profile : Profile, sourcing : Bool = true) : Nil
       profile.steps.each do |step|
         exporter = step.as?(ExportsEnvironment)
         declare(exporter.exports) if exporter
       end
-      refresh
+      sourcing ? refresh : extend_path
     end
 
     def declare(exports : StepExports) : Nil
@@ -86,6 +92,10 @@ module Fluxion::Executor
     # declared file appeared or changed.
     def refresh : Nil
       source_changed_files
+      extend_path
+    end
+
+    private def extend_path : Nil
       prepend_to_path((@@directories + well_known_directories).select { |directory| Dir.exists?(directory) })
     end
 
@@ -100,12 +110,31 @@ module Fluxion::Executor
 
     private def source_changed_files : Nil
       @@files.each do |file, sourced_at|
-        modified = File.info?(file).try(&.modification_time)
-        next if modified.nil? || modified == sourced_at
+        next unless File.file?(file)
+        seen = stamp(file)
+        next if seen == sourced_at
 
-        @@files[file] = modified
+        @@files[file] = seen
         merge(exported_by(file))
       end
+    end
+
+    # What a sourced file's answer depends on, as modification times: the
+    # file, and for nvm the places that say which Node is the default.
+    #
+    # `nvm.sh` never changes when `nvm install` runs, so a profile that
+    # installed nvm and then Node had no `node` or `npm` for the steps after
+    # it until the next run. What does change is `alias/default` and the
+    # directory of installed versions beside it.
+    private def stamp(file : String) : Array(Time?)
+      ([file] + companions(file)).map { |path| File.info?(path).try(&.modification_time) }
+    end
+
+    private def companions(file : String) : Array(String)
+      return [] of String unless File.basename(file) == "nvm.sh"
+
+      root = File.dirname(file)
+      [File.join(root, "alias"), File.join(root, "alias", "default"), File.join(root, "versions", "node")]
     end
 
     # What the environment looks like to a shell that has sourced `file`.
@@ -116,7 +145,10 @@ module Fluxion::Executor
     # nothing rather than failing the run: the step that needed the tool will
     # say so itself, in terms the user can act on.
     def exported_by(file : String) : Hash(String, String)
-      script = %(set -a; . "$1" >/dev/null 2>&1 || exit 97; env -0)
+      # The file's path is taken off the positional parameters before it is
+      # sourced: a sourced file sees its caller's, and one that looks at `$1`
+      # — `sdkman-init.sh` does — would have found its own path there.
+      script = %(file=$1; shift; set -a; . "$file" >/dev/null 2>&1 || exit 97; unset file; env -0)
       process = Process.new(sourcing_shell, ["-c", script, "fluxion-env", file],
         input: Process::Redirect::Close, output: Process::Redirect::Pipe, error: Process::Redirect::Close)
       watchdog = spawn_watchdog(process)

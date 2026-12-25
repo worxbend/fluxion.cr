@@ -1,0 +1,15 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-read-only-commands-source-nothing
+spec:
+  steps:
+    - name: environment
+      commands:
+        commands:
+          - name: uses-it
+            run: 'echo "from-file=$E2E_FROM_FILE args=$E2E_ARGUMENTS" > "$HOME/e2e-env.txt"'
+            creates: ~/e2e-env.txt
+        exports:
+          source: [/tmp/e2e-env.sh]
+        probeCommand: "test -f $HOME/e2e-env.txt"

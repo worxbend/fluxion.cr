@@ -144,6 +144,55 @@ describe Fluxion::Executor::RunEnvironment do
       end
     end
 
+    # Sourcing a file runs it, and loading a profile — all `validate` does —
+    # must run nothing.
+    it "registers a profile's files without running them when told not to source" do
+      with_home do |home|
+        file = File.join(home, "tool-env.sh")
+        File.write(file, "FLUXION_SPEC_SOURCED=yes\nFLUXION_SPEC_ARGUMENTS=$#\n")
+        step = Fluxion::ShellCommandStep.new("install",
+          [Fluxion::ShellCommandItem.shell("true")],
+          exports: Fluxion::StepExports.new(files: [file]))
+        profile = Fluxion::Profile.new("p", Fluxion::TargetOs.new(Fluxion::Distribution::Arch),
+          [Fluxion::Phase.new("base", [step] of Fluxion::Step)])
+
+        Fluxion::Executor::RunEnvironment.declare(profile, sourcing: false)
+        ENV["FLUXION_SPEC_SOURCED"]?.should be_nil
+
+        # The first thing that asks the host does.
+        Fluxion::Executor::RunEnvironment.refresh
+        ENV["FLUXION_SPEC_SOURCED"]?.should eq("yes")
+        # And the file is sourced with no arguments of its own, not with its
+        # own path in $1.
+        ENV["FLUXION_SPEC_ARGUMENTS"]?.should eq("0")
+      ensure
+        ENV.delete("FLUXION_SPEC_SOURCED")
+        ENV.delete("FLUXION_SPEC_ARGUMENTS")
+      end
+    end
+
+    # `nvm install` changes nothing about nvm.sh: what it changes is the
+    # default alias beside it.
+    it "sources nvm.sh again when nvm's default version changes" do
+      with_home do |home|
+        root = File.join(home, ".nvm")
+        Dir.mkdir_p(root)
+        file = File.join(root, "nvm.sh")
+        File.write(file, "FLUXION_SPEC_NODE=$(cat \"#{root}/alias/default\" 2>/dev/null || echo none)\n")
+        Fluxion::Executor::RunEnvironment.declare(Fluxion::StepExports.new(files: [file]))
+        Fluxion::Executor::RunEnvironment.refresh
+        ENV["FLUXION_SPEC_NODE"]?.should eq("none")
+
+        Dir.mkdir_p(File.join(root, "alias"))
+        File.write(File.join(root, "alias", "default"), "v22")
+        Fluxion::Executor::RunEnvironment.refresh
+
+        ENV["FLUXION_SPEC_NODE"]?.should eq("v22")
+      ensure
+        ENV.delete("FLUXION_SPEC_NODE")
+      end
+    end
+
     it "ignores a file that fails instead of failing the run" do
       with_home do |home|
         file = File.join(home, "broken.sh")

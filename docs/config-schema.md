@@ -740,10 +740,18 @@ Three things feed it:
    again whenever it changes; whatever it sets — exported or not — is exported
    to later steps. A file that fails or takes longer than ten seconds is
    ignored.
+
+   Sourcing a file runs it. That happens when Fluxion first asks the host
+   something — a probe, a `when` check, a command — so `apply`, `dry-run`,
+   `status`, `diff` and a probing `plan` see what the file sets, and
+   `validate`, `plan --no-probe`, `graph`, `list` and `lint`, which only read
+   the profile, source nothing.
 3. **The toolchain kinds' own files**: an `NVM` toolchain sources
    `~/.nvm/nvm.sh` and an `SDKMAN` one `~/.sdkman/bin/sdkman-init.sh`, so
-   `npm` and `mvn` are found once a version is installed. `postInstallEnvSource`
-   is the older spelling of one `exports.source` entry.
+   `npm` and `mvn` are found once a version is installed. `nvm.sh` is sourced
+   again when nvm's default alias or its set of installed versions changes,
+   so a Node installed by one step is on PATH for the next.
+   `postInstallEnvSource` is the older spelling of one `exports.source` entry.
 
 Exports are declared for the whole profile, not replayed step by step: a step
 that is skipped because its work is already done still leaves its directory on

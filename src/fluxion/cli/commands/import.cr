@@ -133,14 +133,11 @@ module Fluxion::CLI
       parse(arguments)
       path = destination
 
-      raise Failure.external("Flatpak command not found") unless Host.command_exists?("flatpak")
-
       runner = deps.runner
-      apps = list(runner, ["flatpak", "list", "--app", "--columns=application"])
-      raise Failure.external("No installed Flatpak apps found") if apps.empty?
+      raise Failure.external("Flatpak command not found") unless runner.command_exists?("flatpak")
 
-      remotes = list(runner, ["flatpak", "remotes", "--columns=name"])
-      remote = remotes.includes?("flathub") ? "flathub" : (remotes.first? || "flathub")
+      installations = FlatpakScope.values.compact_map { |scope| installation(runner, scope) }
+      raise Failure.external("No installed Flatpak apps found") if installations.empty?
 
       finish(path, "Flatpaks") do
         String.build do |io|
@@ -150,14 +147,37 @@ module Fluxion::CLI
           io << "  phases:\n"
           io << "    - name: imported-flatpaks\n"
           io << "      steps:\n"
-          io << "        - name: imported-flatpaks\n"
-          io << "          kind: flatpak-packages\n"
-          io << "          spec:\n"
-          io << "            remote: " << yaml_scalar(remote) << '\n'
-          io << "            apps:\n"
-          apps.each { |app| io << "              - " << yaml_scalar(app) << '\n' }
+          installations.each { |found| write_step(io, found, installations.size > 1) }
         end
       end
+    end
+
+    private record Installation, scope : FlatpakScope, remote : String, apps : Array(String)
+
+    # The applications of one installation, or nil when it has none.
+    #
+    # Asked per scope because the two are separate: an unscoped listing merges
+    # them, and the profile written from it installed every application
+    # system-wide, including the ones this machine has for one user only.
+    private def installation(runner : Executor::ShellRunner, scope : FlatpakScope) : Installation?
+      apps = list(runner, ["flatpak", "list", scope.flag, "--app", "--columns=application"])
+      return if apps.empty?
+
+      remotes = list(runner, ["flatpak", "remotes", scope.flag, "--columns=name"])
+      remote = remotes.includes?("flathub") ? "flathub" : (remotes.first? || "flathub")
+      Installation.new(scope, remote, apps)
+    end
+
+    # One step per installation that has applications. With only one, the step
+    # keeps the name it always had.
+    private def write_step(io : IO, found : Installation, several : Bool) : Nil
+      io << "        - name: imported-flatpaks" << (several ? "-#{found.scope}" : "") << '\n'
+      io << "          kind: flatpak-packages\n"
+      io << "          spec:\n"
+      io << "            remote: " << yaml_scalar(found.remote) << '\n'
+      io << "            scope: " << found.scope << '\n'
+      io << "            apps:\n"
+      found.apps.each { |app| io << "              - " << yaml_scalar(app) << '\n' }
     end
 
     private def list(runner : Executor::ShellRunner, argv : Array(String)) : Array(String)

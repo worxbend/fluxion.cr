@@ -128,11 +128,15 @@ module Fluxion::CLI
       checks = [] of Check
       checks << Check.new(Level::Pass, "target os", profile.target.to_s)
 
+      # A command the profile itself installs is not a problem on the machine
+      # it has not been applied to yet — which is where `doctor` is run.
+      provided = profile.steps.flat_map(&.provided_commands).to_set
+
       seen = Set(String).new
       profile.steps.each do |step|
         step.required_commands.each do |command|
           next unless seen.add?(command)
-          checks << command_check(command)
+          checks << (provided.includes?(command) ? provided_command_check(command) : command_check(command))
         end
 
         step.delegated_config.try { |config| checks << delegated_check(step, config) }
@@ -146,6 +150,11 @@ module Fluxion::CLI
     private def command_check(command : String, required : Bool = true) : Check
       return Check.new(Level::Pass, "#{command} command", command) if Host.command_exists?(command)
       Check.new(required ? Level::Fail : Level::Warn, "#{command} command", "not found on PATH")
+    end
+
+    private def provided_command_check(command : String) : Check
+      return Check.new(Level::Pass, "#{command} command", command) if Host.command_exists?(command)
+      Check.new(Level::Warn, "#{command} command", "not on PATH yet; a step of this profile installs it")
     end
 
     # Deliberately does not require a regular file: the executor rejects that

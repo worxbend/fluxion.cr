@@ -141,7 +141,7 @@ and ends with `Summary: 0 changed · N unchanged · 0 skipped · 0 failed`.
 | The item | What decides |
 |---|---|
 | has a probe — packages, files, units, repositories, anything with a `probeCommand` | **The host.** Present means skip, absent means run. What an earlier run recorded does not come into it, so a package removed by hand is installed again. |
-| has no probe — a `commands` or `shell-scripts` step without a `probeCommand` | **State.** It runs once, and is skipped for as long as state records that it succeeded *for the same content*; edit the command and it runs again. |
+| has no probe — a `commands` or `shell-scripts` step without a `probeCommand` | **State.** It runs once, and is skipped for as long as state records that it succeeded *for the same content*; edit the command, the script file, its arguments or its environment and that item runs again — the items beside it do not. |
 | has a probe that could not answer — the tool it asks is missing, say | Nothing: it runs. A record of an earlier success is not evidence about a host that cannot be asked, and every kind with a probe is safe to run again. If what the probe needs is what went missing, the item fails and says so. |
 | is delegated to a tool with a config of its own — `dotfiles-apply`, `nerd-fonts`, `binstaller-profile` | **The host, and the config.** The tool's own plan is the probe; an edit to the config since the item was last applied makes it run whatever the probe finds. |
 | is never finished — `system-update` without a `probeCommand`, `assert` | Nothing: it runs on every apply. |

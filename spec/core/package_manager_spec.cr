@@ -122,7 +122,7 @@ describe Fluxion::ToolBackend do
     Fluxion::ToolBackend::Cargo.install_argv(pinned)
       .should eq(["cargo", "install", "--locked", "--version", "14.1.0", "ripgrep"])
     Fluxion::ToolBackend::Pipx.install_argv(pinned)
-      .should eq(["pipx", "install", "ripgrep==14.1.0"])
+      .should eq(["pipx", "install", "--force", "ripgrep==14.1.0"])
     Fluxion::ToolBackend::Snap.install_argv(pinned)
       .should eq(["sudo", "snap", "install", "ripgrep", "--channel", "14.1.0"])
   end

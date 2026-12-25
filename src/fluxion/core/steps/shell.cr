@@ -88,6 +88,13 @@ module Fluxion
     protected def self.normalize_exit_codes(codes : Array(Int32)) : Array(Int32)
       codes.empty? ? [0] : codes
     end
+
+    # How a variable counts towards an item's digest. A secret counts by
+    # name only: a rotated token is not a reason to run a one-off again, and
+    # its value belongs in no file, hashed or not.
+    def self.environment_input(variable : ShellEnvironmentVariable) : String
+      variable.sensitive? ? "env=#{variable.name}" : "env=#{variable.name}=#{variable.value}"
+    end
   end
 
   # One script inside a `shell-script` step.
@@ -261,14 +268,55 @@ module Fluxion
       item.shell || @shell
     end
 
-    # Inline bodies and remote `sha256` pins live in the profile but in no item
-    # key, so editing a body or re-pinning a URL would otherwise leave a
-    # completed phase looking unchanged and be skipped.
+    # Stands in for a local script that is not on disk, framed so that no
+    # file's digest can produce it.
+    MISSING_SCRIPT = "script=\0missing"
+
+    # What decides the work is in no item key: an inline body, a remote
+    # `sha256` pin, the bytes of a local file, and how each is run. Every
+    # script's inputs, so that editing any of them changes the phase
+    # fingerprint.
     def content_digest : String?
-      Step.digest_of(@scripts.compact_map do |script|
-        digest = script.sha256
-        script.content.try { |body| "content=#{body}" } || digest.try { |sha| "sha256=#{sha.value}" }
-      end)
+      Step.digest_of(@scripts.flat_map { |script| inputs_of(script) })
+    end
+
+    # One script's own inputs: editing the second script of a step runs the
+    # second script again, not the one-off beside it.
+    def item_digest(key : String) : String?
+      @scripts.find { |script| script.name == key }.try { |script| Step.digest_of(inputs_of(script)) }
+    end
+
+    # Bodies and pins only, as state recorded them before local files,
+    # arguments, environment and privilege counted.
+    def former_digest : String?
+      Step.digest_of(@scripts.compact_map { |script| source_input(script) })
+    end
+
+    private def source_input(script : ShellScriptItem) : String?
+      digest = script.sha256
+      script.content.try { |body| "content=#{body}" } || digest.try { |sha| "sha256=#{sha.value}" }
+    end
+
+    # A local `script:` is hashed by its bytes, like a delegated tool's
+    # config: it is the most common thing a migrated bootstrap repository
+    # consists of, and "I edited the script and apply said unchanged" is the
+    # failure this is here to prevent. Arguments, environment and privilege
+    # are part of what running it means, so they count as well.
+    private def inputs_of(script : ShellScriptItem) : Array(String)
+      inputs = [] of String
+      source = source_input(script) || script.script.try { |path| file_input(path) }
+      inputs << source if source
+      script.args.each { |argument| inputs << "arg=#{argument}" }
+      script.environment.each { |variable| inputs << ShellItemFields.environment_input(variable) }
+      inputs << "sudo=true" if script.sudo?
+      inputs
+    end
+
+    private def file_input(path : String) : String
+      return MISSING_SCRIPT unless File.file?(path)
+      "script=#{Digest::SHA256.new.file(path).hexfinal}"
+    rescue File::Error | IO::Error
+      MISSING_SCRIPT
     end
 
     def summary : String
@@ -334,16 +382,42 @@ module Fluxion
     # boundary this file's header calls load-bearing while the name does not
     # move. Each element is inspected so the boundaries between them survive
     # the join.
+    #
+    # The environment and privilege a command declares are part of what
+    # running it means, and count the same way; a command with neither
+    # digests exactly as it did before they counted.
     def content_digest : String?
-      Step.digest_of(@commands.compact_map do |command|
-        if argv = command.argv
-          next "argv=#{argv.map(&.inspect).join(' ')}"
-        end
+      Step.digest_of(@commands.flat_map { |command| inputs_of(command) })
+    end
 
-        executed = command.shell_command
-        next if executed.nil? || executed == command.name
-        "command=#{executed}"
-      end)
+    # One command's own inputs: editing the command behind one name runs that
+    # command again, not every one-off recorded beside it.
+    def item_digest(key : String) : String?
+      @commands.find { |command| command.name == key }.try { |command| Step.digest_of(inputs_of(command)) }
+    end
+
+    # What was run only, as state recorded it before environment and
+    # privilege counted.
+    def former_digest : String?
+      Step.digest_of(@commands.compact_map { |command| executed_input(command) })
+    end
+
+    private def executed_input(command : ShellCommandItem) : String?
+      if argv = command.argv
+        return "argv=#{argv.map(&.inspect).join(' ')}"
+      end
+
+      executed = command.shell_command
+      return if executed.nil? || executed == command.name
+      "command=#{executed}"
+    end
+
+    private def inputs_of(command : ShellCommandItem) : Array(String)
+      inputs = [] of String
+      executed_input(command).try { |executed| inputs << executed }
+      command.environment.each { |variable| inputs << ShellItemFields.environment_input(variable) }
+      inputs << "sudo=true" if command.sudo?
+      inputs
     end
 
     def requires_approval?(item_key : String) : Bool

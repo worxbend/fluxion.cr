@@ -240,6 +240,27 @@ module Fluxion
       nil
     end
 
+    # The same question as `content_digest`, asked for one item: SHA-256 over
+    # what decides *this item's* work. It is what state records beside an
+    # item, and what a record is later held against.
+    #
+    # The whole step's digest unless a kind says otherwise — right for a kind
+    # whose items are applied together, or are safe to apply again. A kind of
+    # one-offs must override it: recorded under the step's digest, editing one
+    # inline script ran every sibling again, the ones that append a line to
+    # `~/.profile` included.
+    def item_digest(key : String) : String?
+      content_digest
+    end
+
+    # What a state file written before `item_digest` existed holds beside
+    # this step's items: the step-wide digest as it was computed then. A
+    # record that still matches it is not out of date; it is re-stamped with
+    # the item's own digest the next time a run looks at it.
+    def former_digest : String?
+      content_digest
+    end
+
     # Length-prefixed SHA-256 over the values a `content_digest` is built from.
     #
     # The same length-prefixed idea `State::Fingerprint` and `DelegatedConfig`

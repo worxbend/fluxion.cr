@@ -1465,8 +1465,14 @@ the run disagree. Declare `shell:` to choose its interpreter, or it is bash.
 
 It reaches argv as the bare name so that under `sudo` the target is resolved
 against the root-owned system directories rather than a hardcoded location.
-Editing an inline body changes the phase fingerprint, so the step runs again
-instead of being skipped as already done.
+A script runs once and is then skipped on the record of that run, for as long
+as it is the same script. What counts as the same is the item's own: its inline
+body, the `sha256` of a remote one, the bytes of a local `script:` file, its
+`args`, its `env` and `sudo`. Change any of them and that item runs again on
+the next apply — that item only, not the scripts listed beside it. A variable
+whose name marks it as a secret counts by name, so rotating a token does not
+run anything again. A named `commands` item works the same way, from its
+command, `env` and `sudo`.
 
 Item fields are `name`, `shell`, `args`, `cwd` or `workingDir`, `env`, `sudo`,
 `allowedExitCodes`, `creates`, `unless`, `confirm`, `timeout`, `timeoutSeconds`,
@@ -1719,7 +1725,7 @@ plan and checks it against the filesystem:
 A probe sees presence, not versions: binaries from an older revision of a
 binstaller profile satisfy it. What covers that is the config digest. Fluxion
 hashes the referenced file's bytes — and, for binstaller, `only`, `skip`,
-`locked` and `lockFile` — into state when the step succeeds, and a step whose
+`locked`, `lockFile` and the lock file's bytes — into state when the step succeeds, and a step whose
 digest no longer matches its record runs again whatever the probe says. It
 never parses the file to decide what runs.
 
@@ -2189,7 +2195,12 @@ one on `PATH`, else the one rustup installs into `$CARGO_HOME/bin`
 gets an answer; with neither, the answer is unknown. The other backends have no built-in probe: their items
 run once and are then skipped on the record of that run (`status` shows them
 as applied, from state) unless the step has a `probeCommand`, which then
-answers for every package in the step.
+answers for every package in the step. The record includes the version pin:
+move `cowsay@5.0` to `cowsay@6.0` and that package is installed again at the
+new version (`pipx install --force` for pipx, which otherwise leaves an
+installed package alone). The exception is `snap`, where `snap install` does
+not move an installed snap to another channel: run `snap refresh --channel`
+yourself.
 
 ### `toolchain`
 

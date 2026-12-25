@@ -93,7 +93,14 @@ module Fluxion
       @only.each { |tool| inputs << "only=#{tool}" }
       @skip.each { |tool| inputs << "skip=#{tool}" }
       inputs << "locked=#{@locked}"
-      @lock_file.try { |lock| inputs << "lockFile=#{lock}" }
+      @lock_file.try do |lock|
+        inputs << "lockFile=#{lock}"
+        # With `locked`, the lock file decides which versions are installed,
+        # so its bytes are input like the config's are. Only the path was
+        # hashed: a lock moved to new versions left the step "installed" on
+        # the old ones.
+        inputs << "lockFileContent=#{File.file?(lock) ? File.read(lock) : MISSING_CONFIG}"
+      end
       inputs
     end
 

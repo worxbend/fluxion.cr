@@ -150,6 +150,92 @@ describe "Fluxion::Executor::Orchestrator convergence" do
       end
     end
 
+    # One digest for the whole step used to sit beside every item's record,
+    # so editing `second` ran `first` again — and `first` may append a line
+    # to ~/.profile.
+    it "runs only the command that changed, not the one-offs recorded beside it" do
+      step = ->(second : String) do
+        Fluxion::ShellCommandStep.new("setup", [
+          Fluxion::ShellCommandItem.new("first", "echo first"),
+          Fluxion::ShellCommandItem.new("second", second),
+        ])
+      end
+      with_store do |store|
+        run(profile(step.call("echo second")), Fluxion::Executor::FakeShellRunner.new, store)
+        again = Fluxion::Executor::FakeShellRunner.new
+
+        run(profile(step.call("echo second, edited")), again, store)
+
+        again.ran?("echo second, edited").should be_true
+        again.ran?("echo first").should be_false
+      end
+    end
+
+    it "keeps a record written when the whole step shared one digest" do
+      step = Fluxion::ShellCommandStep.new("setup", [
+        Fluxion::ShellCommandItem.new("first", "echo first"),
+        Fluxion::ShellCommandItem.new("second", "echo second"),
+      ])
+      with_store do |store|
+        document = store.load("default")
+        %w[first second].each do |key|
+          document.record(Fluxion::State::ItemRecord.new("default", "setup", key, "shell_command", Time.utc,
+            checksum: step.former_digest))
+        end
+        store.save(document)
+        runner = Fluxion::Executor::FakeShellRunner.new
+
+        run(profile(step), runner, store)
+
+        runner.argv.should be_empty
+        # Re-stamped, so the next edit to one is not read as a change to both.
+        store.load("default").items.map(&.checksum).should eq(%w[first second].map { |key| step.item_digest(key) })
+      end
+    end
+
+    it "runs a local script again when the file, its arguments or its environment change" do
+      directory = File.tempname("fluxion-script")
+      Dir.mkdir_p(directory)
+      path = File.join(directory, "setup.sh")
+      File.write(path, "echo one\n")
+      script = ->(arguments : Array(String), token : String) do
+        Fluxion::ShellScriptStep.new("scripts", [Fluxion::ShellScriptItem.new("setup", script: path, args: arguments,
+          environment: [Fluxion::ShellEnvironmentVariable.new("TOKEN", token)])])
+      end
+      begin
+        unchanged = script.call(["a"], "t").item_digest("setup")
+        script.call(["a"], "t").item_digest("setup").should eq(unchanged)
+        script.call(["b"], "t").item_digest("setup").should_not eq(unchanged)
+        script.call(["a"], "u").item_digest("setup").should_not eq(unchanged)
+
+        File.write(path, "echo two\n")
+        script.call(["a"], "t").item_digest("setup").should_not eq(unchanged)
+        File.delete(path)
+        script.call(["a"], "t").item_digest("setup").should_not be_nil
+      ensure
+        FileUtils.rm_rf(directory)
+      end
+    end
+
+    # No probe for pipx, uv, npm or go: the record was the whole answer, and
+    # the pin was in nothing the record was held against.
+    it "installs a tool again when its version pin moves" do
+      tool = ->(version : String) do
+        Fluxion::ToolPackagesStep.new("py", Fluxion::ToolBackend::Pipx, [Fluxion::ToolPackage.new("cowsay", version)])
+      end
+      with_store do |store|
+        run(profile(tool.call("5.0")), Fluxion::Executor::FakeShellRunner.new.available("pipx"), store)
+        same = Fluxion::Executor::FakeShellRunner.new.available("pipx")
+        run(profile(tool.call("5.0")), same, store)
+        moved = Fluxion::Executor::FakeShellRunner.new.available("pipx")
+
+        run(profile(tool.call("6.0")), moved, store)
+
+        same.ran?("pipx install").should be_false
+        moved.argv.should eq([["pipx", "install", "--force", "cowsay==6.0"]])
+      end
+    end
+
     it "lets a probeCommand decide, whatever state says" do
       with_store do |store|
         subject = profile(commands("setup", "make-thing", probe: "test -e /thing"))

@@ -313,6 +313,24 @@ module Fluxion
       @packages.map { |package| item(package.name, @backend.config_name, package.to_s) }
     end
 
+    # A version pin is in the item's label and in no key. Most backends have
+    # no probe, so a package is skipped on the record of having installed it —
+    # and with the pin in nothing that is compared, moving it from 5.0 to 6.0
+    # was reported unchanged while 5.0 stayed installed.
+    def content_digest : String?
+      Step.digest_of(@packages.select(&.version).map(&.to_s))
+    end
+
+    def item_digest(key : String) : String?
+      version = @packages.find { |package| package.name == key }.try(&.version)
+      version.try { |pin| Step.digest_of(["version=#{pin}"]) }
+    end
+
+    # No pin was recorded before pins counted.
+    def former_digest : String?
+      nil
+    end
+
     def summary : String
       "#{@packages.size} #{@backend} #{Text.singular_or_plural(@packages.size, "package")}"
     end

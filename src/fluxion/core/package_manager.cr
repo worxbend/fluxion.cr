@@ -338,7 +338,10 @@ module Fluxion
       in .snap?
         version ? ["sudo", "snap", "install", name, "--channel", version] : ["sudo", "snap", "install", name]
       in .pipx?
-        ["pipx", "install", version ? "#{name}==#{version}" : name]
+        # pipx leaves an installed package alone whatever version is asked
+        # for ("already seems to be installed"), so a pin is forced: this
+        # runs when the package is new or its pin has moved.
+        version ? ["pipx", "install", "--force", "#{name}==#{version}"] : ["pipx", "install", name]
       in .uv_tool?
         ["uv", "tool", "install", version ? "#{name}==#{version}" : name]
       in .npm_global?

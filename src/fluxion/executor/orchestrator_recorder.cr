@@ -107,17 +107,34 @@ module Fluxion::Executor
       end
 
       # Whether the item was applied from different input than it has now: a
-      # record exists, and the digest of what decides the step's work — see
-      # `Step#content_digest` — is no longer the one recorded with it.
+      # record exists, and the digest of what decides the item's work — see
+      # `Step#item_digest` — is no longer the one recorded with it.
       #
       # Asked in every mode, unlike `recorded`. That one decides whether state
       # may stand in for a probe; this one is evidence a probe cannot have.
       def outdated?(item : StepItem) : Bool
-        expected = item.step.try(&.content_digest)
+        expected = item.step.try(&.item_digest(item.key))
         return false unless expected
 
-        record = document.try(&.find(item.step_name, item.key, item.item_type.json_name))
-        !record.nil? && record.checksum != expected
+        state = document
+        record = state.try(&.find(item.step_name, item.key, item.item_type.json_name))
+        return false unless state && record
+        return true unless state.current?(record, item)
+
+        restamp(record, expected)
+        false
+      end
+
+      # A record written when the whole step shared one digest is given the
+      # item's own, so the next edit to a sibling does not read as a change
+      # to this item.
+      private def restamp(record : State::ItemRecord, digest : String) : Nil
+        return if record.checksum == digest
+
+        change do |state|
+          state.record(record.with_checksum(digest))
+          true
+        end
       end
 
       # Remembers the input an item was found already satisfied under.
@@ -126,15 +143,14 @@ module Fluxion::Executor
       # replaces — passes every probe on the first apply, so nothing runs and
       # nothing was recorded. The next edit to the delegated config then had no
       # record to be `outdated?` against, and the probe, still satisfied by
-      # the old binaries, skipped it for good. Only steps with a
-      # `content_digest` need this: for the rest the probe is the whole answer.
+      # the old binaries, skipped it for good. Only items with a digest need
+      # this: for the rest the probe is the whole answer.
       def item_adopted(item : StepItem) : Nil
-        return unless recording?
-        digest = item.step.try(&.content_digest)
+        digest = item.step.try(&.item_digest(item.key))
         return unless digest
 
-        document.try do |state|
-          next if state.find(item.step_name, item.key, item.item_type.json_name)
+        change do |state|
+          next false if state.find(item.step_name, item.key, item.item_type.json_name)
           state.record(State::ItemRecord.new(
             profile: @options.profile_name,
             step: item.step_name,
@@ -144,7 +160,7 @@ module Fluxion::Executor
             version: nil,
             checksum: digest,
           ))
-          @dirty = true
+          true
         end
       end
 
@@ -159,7 +175,7 @@ module Fluxion::Executor
             item_type: item.item_type.json_name,
             completed_at: Time.utc,
             version: result.detected_version,
-            checksum: item.step.try(&.content_digest),
+            checksum: item.step.try(&.item_digest(item.key)),
           ))
           true
         end

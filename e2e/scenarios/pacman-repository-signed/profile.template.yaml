@@ -1,0 +1,29 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-repository-signed
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: repositories
+      steps:
+        - name: fluxion-e2e
+          kind: pacman-repository
+          spec:
+            server: file:///srv/fluxion-e2e-repo
+            # Signed packages and a signed database, from a key pacman trusts.
+            sigLevel: Required TrustedOnly
+            signingKey:
+              fingerprint: "@FINGERPRINT@"
+              url: file:///var/tmp/fluxion-e2e-repo.asc
+    - name: packages
+      dependsOn: [repositories]
+      steps:
+        - name: from-the-repository
+          kind: pacman-packages
+          spec:
+            packages:
+              - fluxion-e2e-hello
+              - fluxion-e2e/fluxion-e2e-world

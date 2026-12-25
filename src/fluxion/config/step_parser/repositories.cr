@@ -234,8 +234,11 @@ module Fluxion::Config
     private def pacman_repository(context : Context, node : Node, name : String, description : String?, probe : String?) : Step?
       repository = context.optional_string(node["repository"]) || name
       validate_repository_id(context, node["repository"], repository)
+      if repository == PacmanRepositoryStep::OPTIONS_SECTION
+        context.error(node["repository"].path, "must not be 'options', which is pacman.conf's settings section")
+      end
 
-      server = context.https_url(node["server"], required: false)
+      server = pacman_server(context, node["server"])
       config = context.absolute_path(node["config"], required: false) || PacmanRepositoryStep::DEFAULT_CONFIG
       unless config == PacmanRepositoryStep::DEFAULT_CONFIG
         context.error(node["config"].path, "must be #{PacmanRepositoryStep::DEFAULT_CONFIG}")
@@ -248,30 +251,93 @@ module Fluxion::Config
       end
 
       enabled = context.bool(node["enabled"], true)
+      # A section with no server is one pacman cannot synchronise, and one
+      # such section fails every sync of every repository.
+      if enabled && server.nil? && include_path.nil? && !node["server"].present?
+        context.error(node["server"].path, "an enabled repository needs a server or an include",
+          "pacman refuses to synchronise at all while a repository has no servers")
+      end
+
       sig_level = context.optional_string(node["sigLevel"])
-      validate_sig_level(context, node["sigLevel"], sig_level, enabled)
+      local = server.try(&.starts_with?(PacmanRepositoryStep::LOCAL_SCHEME)) || false
+      validate_sig_level(context, node["sigLevel"], sig_level, enabled && !local)
 
       PacmanRepositoryStep.new(
         name, repository, server, config, sig_level, include_path,
         enabled: enabled,
+        signing_key: pacman_signing_key(context, node["signingKey"]),
         description: description,
         continue_on_error: context.bool(node["continueOnError"], false),
         probe_command: probe,
       )
     end
 
-    # Pacman's SigLevel is a fold, not a set: later tokens override earlier
-    # ones, and `Package`/`Database` prefixes scope an override to one side.
-    # An enabled repository has to end up requiring signed, trusted packages
-    # *and* databases, so both sides are tracked independently.
-    private def validate_sig_level(context : Context, node : Node, sig_level : String?, enabled : Bool) : Nil
-      unless sig_level
-        if enabled
-          context.error(node.path, "enabled repositories must declare a signed and trusted SigLevel",
-            "for example: Required TrustedOnly")
+    # A pacman server is an HTTPS mirror or a directory on this machine.
+    #
+    # `file://` is how pacman serves a local repository — packages built here,
+    # or a mirror kept on disk — and it is inside the trust boundary already:
+    # whoever can write that directory can do what the packages would.
+    private def pacman_server(context : Context, node : Node) : String?
+      raw = context.optional_string(node).try(&.strip)
+      return context.https_url(node, required: false) unless raw && raw.starts_with?("file:")
+
+      path = raw.lchop?(PacmanRepositoryStep::LOCAL_SCHEME)
+      if path.nil? || !path.starts_with?('/') || path.matches?(/\s/)
+        context.error(node.path, "a local repository must be file:// followed by an absolute path",
+          "for example file:///srv/pacman/custom")
+        return
+      end
+      raw
+    end
+
+    KEYSERVER = /\A(?:hkps?:\/\/|https:\/\/)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?\z/
+
+    private def pacman_signing_key(context : Context, node : Node) : PacmanSigningKey?
+      return unless node.present?
+
+      fingerprint = context.fingerprint(node["fingerprint"])
+      if fingerprint.nil?
+        unless node["fingerprint"].present?
+          context.error(node["fingerprint"].path, "a full OpenPGP fingerprint is required",
+            "pacman will install as root whatever this key has signed")
         end
         return
       end
+
+      url_node = node["url"]
+      url = if raw = context.optional_string(url_node)
+              raw.strip.starts_with?("file:") ? raw.strip : context.https_url(url_node)
+            end
+
+      keyserver = context.optional_string(node["keyserver"]).try(&.strip)
+      if keyserver && !keyserver.matches?(KEYSERVER)
+        context.error(node["keyserver"].path, "must be a keyserver host, optionally with hkps:// or https://",
+          "for example keyserver.ubuntu.com")
+      end
+      if keyserver && url
+        context.error(node["keyserver"].path, "cannot be combined with url",
+          "the key comes from the file at url, or from a keyserver, not both")
+      end
+
+      PacmanSigningKey.new(fingerprint, url, keyserver)
+    end
+
+    # Pacman's SigLevel is a fold, not a set: later tokens override earlier
+    # ones, and `Package`/`Database` prefixes scope an override to one side.
+    #
+    # What is enforced is the package side, for a repository that is enabled
+    # and reached over the network: its packages must be signed, by a key
+    # pacman trusts. The fold starts there, because that is pacman's own
+    # default and what a repository with no SigLevel inherits.
+    #
+    # The database side is left alone. Arch, CachyOS and nearly every
+    # third-party repository publish unsigned databases, and
+    # `Required DatabaseOptional` — the line in the pacman.conf both
+    # distributions ship — is the setting that works with them. Demanding
+    # signed databases, as this once did, rejected that line and accepted
+    # only values pacman then failed to synchronise with.
+    private def validate_sig_level(context : Context, node : Node, sig_level : String?, enforced : Bool) : Nil
+      return unless sig_level
 
       tokens = sig_level.split(/\s+/).reject(&.empty?)
       unknown = tokens.reject { |token| PacmanRepositoryStep::SIG_LEVEL_TOKENS.includes?(token) }
@@ -279,29 +345,18 @@ module Fluxion::Config
         context.error(node.path, "contains unsupported SigLevel tokens: #{unknown.join(", ")}")
         return
       end
-      return unless enabled
+      return unless enforced
 
-      package = {required: false, trusted: false}
-      database = {required: false, trusted: false}
-
+      package = {required: true, trusted: true}
       tokens.each do |token|
-        scope, setting = if token.starts_with?("Package")
-                           {:package, token.lchop("Package")}
-                         elsif token.starts_with?("Database")
-                           {:database, token.lchop("Database")}
-                         else
-                           {:both, token}
-                         end
-
-        package = apply_sig_setting(package, setting) unless scope == :database
-        database = apply_sig_setting(database, setting) unless scope == :package
+        next if token.starts_with?("Database")
+        package = apply_sig_setting(package, token.lchop("Package"))
       end
+      return if package[:required] && package[:trusted]
 
-      unless package[:required] && package[:trusted] && database[:required] && database[:trusted]
-        context.error(node.path,
-          "enabled repositories must require signed, trusted packages and databases",
-          "'Required TrustedOnly' satisfies both")
-      end
+      context.error(node.path,
+        "an enabled repository must require signed packages from trusted keys",
+        "'Required DatabaseOptional' is what Arch and CachyOS use; omit sigLevel to inherit pacman.conf's own")
     end
 
     private alias SigState = NamedTuple(required: Bool, trusted: Bool)

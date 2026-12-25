@@ -1195,6 +1195,41 @@ describe Fluxion::Config::Manifest do
       result.profile.source_setups.first.package_manager.should eq(Fluxion::PackageManager::Dnf)
     end
 
+    it "sets up a pacman repository declared under sources" do
+      # The section was documented and silently dropped: the profile
+      # validated, planned clean, and configured nothing.
+      result = ProfileHelpers.parse(<<-YAML, ProfileHelpers.arch_host)
+        apiVersion: initkit.io/v1alpha1
+        kind: WorkstationProfile
+        metadata:
+          name: test
+        spec:
+          target:
+            os:
+              distribution: arch
+          sources:
+            pacman:
+              - name: chaotic-aur
+                kind: pacman-repository
+                spec:
+                  server: https://cdn-mirror.chaotic.cx/$repo/$arch
+                  sigLevel: Required DatabaseOptional
+          phases:
+            - name: base
+              steps:
+                - name: core
+                  kind: aur-packages
+                  spec:
+                    packageManager: paru
+                    packages: [git]
+        YAML
+
+      result.errors.should be_empty
+      setup = result.profile.source_setups.first
+      setup.package_manager.should eq(Fluxion::PackageManager::Pacman)
+      setup.step.as(Fluxion::PacmanRepositoryStep).repository.should eq("chaotic-aur")
+    end
+
     it "reports a source section no selected step needs" do
       result = ProfileHelpers.parse(<<-YAML, ProfileHelpers.fedora_host)
         apiVersion: initkit.io/v1alpha1

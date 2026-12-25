@@ -1,0 +1,31 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-repository-siglevel
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: repositories
+      steps:
+        # What /etc/pacman.conf itself says on Arch and CachyOS: signed
+        # packages, and a database signature only if the mirror has one.
+        - name: arch-default
+          kind: pacman-repository
+          spec:
+            repository: fluxion-e2e-a
+            server: https://mirror.fluxion.invalid/$repo/os/$arch
+            sigLevel: Required DatabaseOptional
+        # No SigLevel at all: the repository inherits the global one.
+        - name: inherits
+          kind: pacman-repository
+          spec:
+            repository: fluxion-e2e-b
+            server: https://mirror.fluxion.invalid/$repo/os/$arch
+        - name: package-scoped
+          kind: pacman-repository
+          spec:
+            repository: fluxion-e2e-c
+            include: /etc/pacman.d/mirrorlist
+            sigLevel: PackageRequired PackageTrustedOnly DatabaseNever

@@ -198,14 +198,30 @@ module Fluxion
     end
   end
 
-  # `type: pacman-repository` — declare an Arch repository block.
+  # The key a pacman repository signs with, and where to get it.
   #
-  # Unlike the other three this edits a shared file (/etc/pacman.conf) rather
-  # than dropping in its own, so execution stages a complete replacement
-  # privately and installs it atomically instead of appending in place.
+  # The fingerprint is the trust decision and is always required. The key
+  # itself comes from `url` when there is one — a file, checked against the
+  # fingerprint before pacman sees it — and from a keyserver otherwise, asked
+  # for exactly that fingerprint.
+  struct PacmanSigningKey
+    getter fingerprint : Fingerprint
+    getter url : String?
+    getter keyserver : String?
+
+    def initialize(@fingerprint : Fingerprint, @url : String? = nil, @keyserver : String? = nil)
+    end
+  end
+
+  # `type: pacman-repository` — declare a repository section in pacman.conf.
+  #
+  # `enabled: false` means the repository must not be configured: an existing
+  # section is removed and nothing is written for one that is not there.
   class PacmanRepositoryStep < Step
     DEFAULT_CONFIG    = "/etc/pacman.conf"
     INCLUDE_DIRECTORY = "/etc/pacman.d"
+    OPTIONS_SECTION   = "options"
+    LOCAL_SCHEME      = "file://"
 
     # Pacman's documented trust-policy tokens. Anything else is rejected rather
     # than passed through, because an unrecognized token silently weakens
@@ -224,6 +240,7 @@ module Fluxion
     getter config : String
     getter sig_level : String?
     getter include_path : String?
+    getter signing_key : PacmanSigningKey?
     getter? enabled : Bool
 
     def initialize(
@@ -234,6 +251,7 @@ module Fluxion
       @sig_level : String? = nil,
       @include_path : String? = nil,
       @enabled : Bool = true,
+      @signing_key : PacmanSigningKey? = nil,
       description : String? = nil,
       continue_on_error : Bool = false,
       probe_command : String? = nil,
@@ -249,12 +267,38 @@ module Fluxion
       ItemType::PacmanRepository
     end
 
+    def required_commands : Array(String)
+      ["pacman"]
+    end
+
+    # What makes `validate` refuse this kind in a profile whose target is not
+    # an Arch-family distribution, the same way it refuses `pacman-packages`.
+    def item_package_manager : PackageManager?
+      PackageManager::Pacman
+    end
+
     def items : Array(ItemRef)
       [item(@repository, "pacman-repository")]
     end
 
+    # The item key is only the repository's name. Everything that decides
+    # what its section says has to be hashed here, or a changed server would
+    # leave a completed phase's fingerprint as it was.
+    def content_digest : String?
+      values = ["enabled=#{@enabled}"]
+      @server.try { |value| values << "server=#{value}" }
+      @sig_level.try { |value| values << "sigLevel=#{value}" }
+      @include_path.try { |value| values << "include=#{value}" }
+      @signing_key.try do |key|
+        values << "key=#{key.fingerprint.value}"
+        key.url.try { |value| values << "keyUrl=#{value}" }
+        key.keyserver.try { |value| values << "keyserver=#{value}" }
+      end
+      Step.digest_of(values)
+    end
+
     def summary : String
-      "pacman repository #{@repository}"
+      @enabled ? "pacman repository #{@repository}" : "no pacman repository #{@repository}"
     end
   end
 

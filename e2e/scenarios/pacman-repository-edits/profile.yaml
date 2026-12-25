@@ -1,0 +1,41 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-repository-edits
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: repositories
+      steps:
+        # Already in pacman.conf, pointing at a server that is gone.
+        - name: moved
+          kind: pacman-repository
+          spec:
+            repository: fluxion-e2e
+            server: file:///srv/fluxion-e2e-repo
+            sigLevel: Optional TrustAll
+        # In pacman.conf and enabled; the profile says it must not be.
+        - name: retired
+          kind: pacman-repository
+          spec:
+            repository: fluxion-e2e-retired
+            server: file:///srv/fluxion-e2e-retired
+            sigLevel: Optional TrustAll
+            enabled: false
+        # Not in pacman.conf, and declared disabled: nothing to write.
+        - name: never-there
+          kind: pacman-repository
+          spec:
+            repository: fluxion-e2e-never
+            server: https://mirror.fluxion.invalid/$repo/os/$arch
+            enabled: false
+    - name: packages
+      dependsOn: [repositories]
+      steps:
+        - name: from-the-repository
+          kind: pacman-packages
+          spec:
+            packages:
+              - fluxion-e2e-hello

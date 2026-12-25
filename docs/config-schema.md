@@ -359,11 +359,25 @@ spec:
             value: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
-The sections are `apt`, `dnf`, `rpm` (an alias for `dnf`), `zypper`, and
-`flatpak`, and each entry's `spec` is exactly the corresponding repository
-kind's. `pacman` entries are accepted by the schema but generate no setup
-operations; their server URL is still transport-validated, and a checksum is
-rejected because a mirror base URL is not a finite artifact Fluxion can verify.
+The sections are `apt`, `dnf`, `rpm` (an alias for `dnf`), `zypper`, `pacman`
+and `flatpak`, and each entry's `spec` is exactly the corresponding repository
+kind's:
+
+```yaml
+spec:
+  sources:
+    pacman:
+      - name: chaotic-aur
+        kind: pacman-repository
+        spec:
+          server: https://cdn-mirror.chaotic.cx/$repo/$arch
+          sigLevel: Required DatabaseOptional
+          signingKey:
+            fingerprint: 0123456789ABCDEF0123456789ABCDEF01234567
+            keyserver: keyserver.ubuntu.com
+```
+
+A `pacman` section applies when the profile installs with pacman, paru or yay.
 
 The repository and remote kinds these sections use are also available as
 ordinary phase steps. Use `sources` when the repository should exist before
@@ -462,7 +476,7 @@ Items may also be objects with a `name`, which is what `fluxion import` emits.
 ### `apt-packages`, `dnf-packages`, `pacman-packages`, `zypper-packages`
 
 The system package managers. Each takes `packages`, an optional
-`continueOnError`, and optional pre-install `actions`:
+`continueOnError`, an optional `timeout`, and optional pre-install `actions`:
 
 ```yaml
 - name: base
@@ -471,8 +485,17 @@ The system package managers. Each takes `packages`, an optional
     actions:
       - action: update
       - action: upgrade
+    timeout: 45m                 # optional; see below
     packages: [git, curl]
 ```
+
+`timeout` is how long one install command may run, in the same forms
+`system-update` accepts (`90m`, `PT3H`). Left out, a command gets 10 minutes
+per package it installs; with pacman it gets at least 2 hours, because one
+package can be several gigabytes and killing pacman in the middle of a
+transaction is the expensive kind of failure. A declared `timeout` applies to
+each command as written, whether it installs one package or the whole list,
+and to the step's pre-install actions.
 
 | Kind | Accepted actions |
 |---|---|
@@ -489,6 +512,37 @@ report missing — then go into one `install` transaction. If that fails, each i
 installed in its own process, so a bad name fails only its own item. Each
 package is reported and recorded as its own item either way; the batch's output
 and time are shown against the first package in it.
+
+#### pacman specifics
+
+- **Installs are `pacman -S --needed --noconfirm`.** A package that is already
+  current is left alone, so applying the same profile again reinstalls nothing
+  and runs no hooks.
+- **Names may be anything `pacman -S` accepts**: a package, a package group
+  (`xorg-fonts`, `gnome`), or a repository-qualified name (`extra/git`). A
+  group counts as installed when every member the sync databases list for it
+  is; a qualified name is looked up under the package's own name.
+- **There is no `pacman -Sy` on its own.** Refreshing the databases without
+  upgrading leaves the next install running against a system older than its
+  databases, which Arch does not support. The actions are all `pacman -Syu`,
+  and `system-update` does not accept `refreshOnly` for pacman.
+- **Stale databases are answered with one `pacman -Syu --needed <packages>`.**
+  When the install fails because the mirror no longer has a file the local
+  sync database names (`failed retrieving file … 404`), Fluxion says so and
+  runs the install again as refresh + upgrade + install in a single
+  transaction. That upgrades the whole system, which is the only supported way
+  to install anything at that point. To choose when the upgrade happens, put a
+  `system-update` step ahead of the packages.
+- **A prompt `--noconfirm` cannot answer fails the item at once.** pacman's
+  stdin is closed, and `--noconfirm` answers a conflict ("Remove cronie?
+  [y/N]") with no. The item fails with pacman's own explanation — which two
+  packages conflict — and the packages that conflict with nothing are still
+  installed. Fluxion does not remove a package to make room for another;
+  remove it yourself or in a `commands` step first.
+- **A name that does not exist fails only itself.** pacman rejects the whole
+  transaction for one unknown target, so the list is then installed one
+  package at a time: the good names are installed, the bad one is reported as
+  `target not found: <name>`, and `apply` exits 5.
 
 ### `aur-packages`
 
@@ -952,11 +1006,15 @@ reported unknown and applied.
 - name: full-update
   kind: system-update
   spec:
-    packageManager: zypper   # dnf | zypper | pacman | apt
+    packageManager: zypper   # dnf | zypper | pacman | paru | yay | apt
     distUpgrade: true        # zypper dup / apt full-upgrade
-    refreshOnly: false       # metadata only
+    refreshOnly: false       # metadata only; not available with pacman
     timeout: PT2H            # ISO-8601 or 30m; default 2 hours
 ```
+
+A system update runs on **every** `apply`, including one with
+`--skip-already-installed`: that it succeeded last week says nothing about what
+the mirrors have published since, so it is never recorded as done.
 
 `packageManager` is required and must own the whole system's packages — Cargo
 and Flatpak each own a slice of it, so "upgrade everything" has no meaning for
@@ -968,6 +1026,29 @@ is the wrong verb.
 `dnf check-update` exits **100** when updates are available. That is a successful
 outcome and is treated as one — otherwise a refresh step would fail on exactly
 the machines that had something to install.
+
+With `packageManager: pacman` (or `paru`/`yay`, which upgrade the repository
+packages the same way) the step runs two commands:
+
+```text
+sudo pacman -Sy --needed --noconfirm archlinux-keyring cachyos-keyring
+sudo pacman -Su --noconfirm
+```
+
+The first names whichever keyring packages the host has installed
+(`archlinux-keyring`, `cachyos-keyring`, `chaotic-keyring`,
+`endeavouros-keyring`, `manjaro-keyring`, `garuda-keyring`, `artix-keyring`,
+`archlinuxarm-keyring`). On a system that has not been upgraded for a while,
+new packages are signed with keys the installed keyring does not hold yet, and
+a plain `pacman -Syu` stops at "signature is unknown trust" before it reaches
+the keyring package that would have fixed it. A host with none of them
+installed gets a single `pacman -Syu --noconfirm`.
+
+`refreshOnly: true` is a validation error for pacman: a refresh without the
+upgrade is a partial upgrade. `distUpgrade` has no effect there, since
+`pacman -Su` is already the full upgrade. `status` and `diff` report a pacman
+`system-update` as missing while `pacman -Qu` lists an upgrade the local sync
+databases know about.
 
 ### `gpg-key`
 
@@ -1215,26 +1296,85 @@ Behaves like `rpm-repository`, with `autoRefresh` emitted as `autorefresh=1` or
   spec:
     repository: chaotic-aur                  # default: the step name
     server: https://cdn-mirror.chaotic.cx/$repo/$arch
-    config: /etc/pacman.conf                 # default and only accepted value
-    sigLevel: Required TrustedOnly
     include: /etc/pacman.d/chaotic-mirrorlist
+    sigLevel: Required DatabaseOptional      # default: inherit pacman.conf's
     enabled: true                            # default: true
+    signingKey:
+      fingerprint: 0123456789ABCDEF0123456789ABCDEF01234567   # required
+      keyserver: keyserver.ubuntu.com        # optional
+      url: https://example.org/key.asc       # optional, instead of a keyserver
+    config: /etc/pacman.conf                 # default and only accepted value
 ```
 
-Execution probes the repository header with structured `grep` arguments. When
-the repository is missing, Fluxion reads only a bounded, root-owned,
-non-symbolic config beneath secure privileged directories, stages the complete
-replacement privately, and installs it with a structured `sudo install` command
-before `sudo pacman -Sy`. Optional includes are normalized direct children of
-`/etc/pacman.d`. The repository name is the item key.
+The step makes one section of `/etc/pacman.conf` say what the profile says, and
+changes nothing else in the file. The repository name is the item key.
 
-`sigLevel` accepts only Pacman's documented trust-policy tokens. It is a fold
-rather than a set — later tokens override earlier ones, and `Package`/`Database`
-prefixes scope an override to one side — so an enabled repository must end up
-requiring signed, trusted packages *and* databases. `Required TrustedOnly`
-satisfies both. Validation fails when the target OS is not Arch, when the server
-is not HTTPS or contains user-info, or when an enabled repository omits or
-weakens `sigLevel`.
+**What is written.** An enabled repository becomes
+
+```ini
+[chaotic-aur]
+SigLevel = Required DatabaseOptional
+Server = https://cdn-mirror.chaotic.cx/$repo/$arch
+Include = /etc/pacman.d/chaotic-mirrorlist
+```
+
+with only the lines the profile declares. A repository that is not in the file
+is appended at the end, the lowest priority. One that is already there — found
+the way pacman reads the file, so `[cachyos-v3] ` with a trailing space is the
+same section as `[cachyos-v3]` — is rewritten where it stands when its
+`SigLevel`, `Server` and `Include` differ from the declared ones, and left
+alone, byte for byte, when they do not. Comments, options, other repositories
+and their order are never touched.
+
+**`enabled: false`** means the repository must not be configured. An existing
+section is removed; nothing is written for one that is not there. No `server`
+is needed.
+
+**How the file is replaced.** The new content is staged beside the file as
+`/etc/pacman.conf.fluxion-new` and checked with pacman's own reader
+(`pacman-conf --config`): it has to parse, list the repository exactly once,
+and give an enabled repository at least one server. Only then is the current
+file copied to `/etc/pacman.conf.fluxion-backup` and the staged one renamed
+over it — one atomic rename, so pacman never reads a half-written file. If the
+check fails, `/etc/pacman.conf` is not touched.
+
+**Synchronising.** After adding or changing an enabled repository Fluxion runs
+`sudo pacman -Syu --noconfirm`: the new database has to be fetched before
+anything can be installed from it, and refreshing without upgrading
+(`pacman -Sy`) would be a partial upgrade. If pacman cannot synchronise with
+the repository configured — an unreachable server, a signature it does not
+trust — the backup is put back and the step fails, because a repository pacman
+cannot use fails every later sync of every repository. If the sync succeeds
+and only the upgrade after it fails, the repository stays and the step fails
+with pacman's output. A step that had nothing to change runs no pacman at all.
+
+**`signingKey`** makes pacman trust the key the repository signs with, before
+the section is written. The 40-hex `fingerprint` is required. With `url`
+(`https://`, or `file:` for a key on this machine) the file is read without
+importing it, must hold exactly that fingerprint, and is added with
+`pacman-key --add`; otherwise the fingerprint is fetched with
+`pacman-key --recv-keys`, from `keyserver` when one is given. Either way the
+key is then signed locally with `pacman-key --lsign-key`. A key pacman already
+trusts is left alone.
+
+**`server`** is `https://` without user-info, or `file://` followed by an
+absolute path for a repository on this machine. pacman's own `$repo` and
+`$arch` are passed through as written. An enabled repository needs a `server`,
+an `include`, or both; `include` must be a file directly under `/etc/pacman.d`.
+
+**`sigLevel`** accepts only pacman's documented tokens. It is a fold rather than
+a set — later tokens override earlier ones, and `Package`/`Database` prefixes
+scope an override to one side. For an enabled repository reached over the
+network the *package* side must end up `Required` and `TrustedOnly`, which is
+also what a repository with no `sigLevel` inherits, so `Optional`, `Never` and
+`TrustAll` are refused unless they are scoped to the database. The database
+side is yours to choose: Arch, CachyOS and most third-party repositories
+publish unsigned databases, and `Required DatabaseOptional` is what their own
+`pacman.conf` uses. A `file://` repository may use any policy, including
+`Optional TrustAll` for unsigned local builds.
+
+Validation also fails when the profile's target is not an Arch-family
+distribution, and when the repository is named `options`.
 
 #### `flatpak-remote`
 

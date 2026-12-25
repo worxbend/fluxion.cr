@@ -25,16 +25,7 @@ module Fluxion::Executor
     end
 
     def probe(item : StepItem, runner : ShellRunner) : InstallationStatus
-      if item.item_type.pacman_repository?
-        # Pacman repositories are sections inside a shared config file, so the
-        # section header is what marks presence.
-        result = runner.run(Command.new(
-          ["grep", "-Fqx", "--", "[#{item.key}]", PacmanRepositoryStep::DEFAULT_CONFIG],
-          timeout: PROBE_TIMEOUT))
-        return InstallationStatus::InstalledByProbe.new(item.key) if result.success?
-        return InstallationStatus::NotInstalled.new(item.key) if result.exit_code == 1
-        return InstallationStatus::Unknown.new(item.key, "grep exited #{result.exit_code}")
-      end
+      return probe_pacman(item, runner) if item.item_type.pacman_repository?
 
       info = File.info?(item.key)
       return InstallationStatus::NotInstalled.new(item.key) unless info && info.file?
@@ -44,6 +35,41 @@ module Fluxion::Executor
         return probe_apt_source(item, repository, info)
       end
       InstallationStatus::InstalledByProbe.new(item.key)
+    end
+
+    # A pacman repository is a section of a shared file, so it is compared
+    # with what the step would make of that file: installed means the executor
+    # would change nothing — the section says what the profile says, or is
+    # absent when the profile disables it — and pacman trusts the declared key.
+    #
+    # Presence of the header alone used to be the answer. A changed server
+    # was then never applied, and a header with trailing whitespace, which
+    # pacman reads like any other, was not found at all.
+    private def probe_pacman(item : StepItem, runner : ShellRunner) : InstallationStatus
+      step = item.step.as?(PacmanRepositoryStep)
+      text = read_pacman_config(step.try(&.config) || PacmanRepositoryStep::DEFAULT_CONFIG)
+      return InstallationStatus::Unknown.new(item.key, text.message || "could not read pacman.conf") if text.is_a?(Exception)
+
+      # An item known from state alone has no declaration to compare with.
+      unless step
+        present = PacmanConf.new(text).repository?(item.key)
+        return present ? InstallationStatus::InstalledByProbe.new(item.key) : InstallationStatus::NotInstalled.new(item.key)
+      end
+
+      return InstallationStatus::NotInstalled.new(item.key) unless PacmanRepositoryState.configured?(step, text)
+
+      key = step.signing_key
+      if step.enabled? && key && !PacmanKeyring.trusted?(runner, key.fingerprint)
+        return InstallationStatus::NotInstalled.new(item.key)
+      end
+      InstallationStatus::InstalledByProbe.new(item.key)
+    end
+
+    private def read_pacman_config(path : String) : String | Exception
+      return "" unless File.exists?(path)
+      File.read(path)
+    rescue error : IO::Error
+      error
     end
 
     # The executor writes exactly `source` and a newline; a file without the

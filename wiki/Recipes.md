@@ -45,6 +45,50 @@ accepted even though the target is Fedora. A step with no such guard is still
 checked, which is what catches a genuine mistake like an `apt` step in a profile
 targeting Fedora.
 
+## A third-party pacman repository on Arch or CachyOS
+
+```yaml
+phases:
+  - name: update
+    steps:
+      - name: upgrade
+        kind: system-update
+        spec:
+          packageManager: pacman
+
+  - name: repositories
+    dependsOn: [update]
+    steps:
+      - name: chaotic-aur
+        kind: pacman-repository
+        spec:
+          server: https://cdn-mirror.chaotic.cx/$repo/$arch
+          sigLevel: Required DatabaseOptional
+          signingKey:
+            # The repository's published key; check it against their site.
+            fingerprint: 0123456789ABCDEF0123456789ABCDEF01234567
+            keyserver: keyserver.ubuntu.com
+
+  - name: packages
+    dependsOn: [repositories]
+    steps:
+      - name: tools
+        kind: pacman-packages
+        spec:
+          packages:
+            - base-devel
+            - chaotic-aur/paru     # pinned to the repository it comes from
+            - xorg-fonts           # a group
+```
+
+`system-update` refreshes the installed keyrings and then upgrades, on every
+apply. `pacman-repository` imports and locally signs the key, writes the
+section into `/etc/pacman.conf` — keeping the previous file as
+`/etc/pacman.conf.fluxion-backup` — and synchronises with `pacman -Syu`; when
+the section is already as declared it does nothing. Packages are installed with
+`--needed`, so a second apply changes nothing. Fluxion never runs `pacman -Sy`
+on its own. `enabled: false` on a repository removes its section.
+
 ## A binary that is not packaged
 
 Binaries are installed by [binstaller](https://github.com/worxbend/binstaller),

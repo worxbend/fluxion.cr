@@ -410,11 +410,10 @@ module Fluxion::Config
     private record SourceSection, manager : PackageManager, kind : String
 
     # Each section maps onto the package manager whose entries it configures
-    # and the step kind its entries are built as. `rpm` is an alias for `dnf`,
-    # and `pacman` is accepted by the schema but produces no setup operations —
-    # a pacman mirror is not a finite artifact Fluxion can verify.
+    # and the step kind its entries are built as. `rpm` is an alias for `dnf`.
     SOURCE_SECTIONS = {
       "apt"     => SourceSection.new(PackageManager::Apt, "apt-repository"),
+      "pacman"  => SourceSection.new(PackageManager::Pacman, "pacman-repository"),
       "dnf"     => SourceSection.new(PackageManager::Dnf, "rpm-repository"),
       "rpm"     => SourceSection.new(PackageManager::Dnf, "rpm-repository"),
       "zypper"  => SourceSection.new(PackageManager::Zypper, "zypper-repository"),

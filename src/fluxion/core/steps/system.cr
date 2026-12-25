@@ -304,13 +304,26 @@ module Fluxion
     ALREADY_ENABLED = %w[enabled enabled-runtime]
 
     getter unit : String
+
+    # What should happen at boot. False is a state to reach — the unit is
+    # disabled — not "leave it alone".
     getter? enabled : Bool
     getter state : SystemdState
 
-    # Masking is a refusal to start, so it cannot coexist with enabling.
-    getter? masked : Bool
+    # Three answers: true masks the unit, false lifts a mask that is there,
+    # and nil — the profile does not say — leaves masking to whoever did it.
+    getter masked : Bool?
 
-    def initialize(@unit : String, @enabled : Bool = true, @state : SystemdState = SystemdState::Unchanged, @masked : Bool = false)
+    def initialize(@unit : String, @enabled : Bool = true, @state : SystemdState = SystemdState::Unchanged, @masked : Bool? = nil)
+    end
+
+    # Masking is a refusal to start, so it cannot coexist with enabling.
+    def masked? : Bool
+      @masked == true
+    end
+
+    def unmask? : Bool
+      @masked == false
     end
 
     # A bare name is a `.service`.
@@ -319,7 +332,7 @@ module Fluxion
     end
   end
 
-  # `type: systemd-unit` — enable, start, stop, or mask units.
+  # `type: systemd-unit` — enable or disable, start or stop, mask or unmask units.
   class SystemdUnitStep < Step
     getter scope : SystemdScope
     getter units : Array(SystemdUnit)
@@ -364,6 +377,9 @@ module Fluxion
         inputs << "enabled=#{unit.enabled?}"
         inputs << "state=#{unit.state}"
         inputs << "masked=#{unit.masked?}"
+        # Only when set, so a profile that never mentions it keeps the
+        # fingerprint it had before the field had a third answer.
+        inputs << "unmask=true" if unit.unmask?
       end
       Step.digest_of(inputs)
     end

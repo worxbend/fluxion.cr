@@ -935,23 +935,50 @@ accepted only as `none`. Recursive submodule checkout allows HTTPS only.
   spec:
     scope: system            # system (default) | user
     units:
+      - docker.socket                                    # enable, leave running state alone
       - { name: docker, enabled: true, state: started }
-      - { name: sshd, enabled: false, state: stopped, mask: true }
+      - { name: bluetooth, enabled: false, state: stopped }
+      - { name: sshd, masked: true, state: stopped }
+      - { name: cups, masked: false, enabled: true }     # lift a mask, then enable
 ```
 
 A bare name is treated as a `.service`, and a bare string is a unit to enable and
-leave in its current state. `state` is `started`, `stopped`, or `unchanged`.
-`scope: user` acts on your own manager and uses no sudo.
+leave in its current state. `scope: user` acts on your own manager
+(`systemctl --user`) and uses no sudo.
 
-A unit cannot be both masked and enabled: masking is a refusal to start, so the
-pair is a contradiction rather than a precedence question.
+| Field | Default | |
+|---|---|---|
+| `enabled` | `true` | `true` runs `systemctl enable`, `false` runs `systemctl disable`. It is a state to reach, not a switch for the step: a unit declared `enabled: false` that is enabled is disabled. |
+| `state` | `unchanged` | `started`, `stopped`, or `unchanged`. |
+| `masked` (alias `mask`) | unset | `true` masks the unit instead of enabling or disabling it. `false` unmasks it first. Unset leaves a mask somebody else put there alone — `enable` then fails and says the unit is masked. |
 
-`systemctl is-enabled` is read by its output word rather than its exit code,
-because several non-zero codes mean different things. `static`, `indirect`,
-`generated`, and `alias` units are never passed to `enable` — that is an error
-for a unit with no `[Install]` section, and it is already reachable as a
-dependency. When `systemctl` is absent (containers, image builds) the step is
-skipped rather than failed, so the same profile stays usable in CI.
+A unit cannot be both masked and enabled, or both masked and started: masking
+is a refusal to start, so the pair is a contradiction rather than a precedence
+question. Masking does not stop a unit that is already running; add
+`state: stopped` for that.
+
+The probe reads `systemctl is-enabled` by its output word rather than its exit
+code, because several non-zero codes mean different things, and compares it
+with the declaration in both directions: `status` reports
+`drifted: disabled, want enabled`, `drifted: enabled, want disabled`,
+`drifted: masked, want enabled`, and for the running state
+`drifted: inactive, want started`. `static`, `indirect`, `generated`, and
+`alias` units have no `[Install]` section and are reachable as a dependency, so
+they count as satisfied for `enabled: true`.
+
+**Where systemd is not running.** A container, a chroot and an image build
+ship `systemctl` while something else is PID 1 (Fluxion checks
+`/run/systemd/system`, as `sd_booted(3)` does; for `scope: user`, the user
+manager's socket). There `enable`, `disable` and `mask` still work — they are
+only symlinks — so Fluxion does them, and reports the part it cannot do:
+
+```text
+▸ docker.service ... ○ skipped: enabled, but not started: systemd is not running here
+```
+
+The phase does not fail, `status` judges such a unit by its enablement alone,
+and the next apply on a booted machine starts it. When `systemctl` is absent
+altogether the item is skipped.
 
 ### `system-setting`
 
@@ -959,23 +986,30 @@ skipped rather than failed, so the same profile stays usable in CI.
 - name: clock-and-locale
   kind: system-setting
   spec:
-    localRtc: false
-    ntp: true
-    timezone: Europe/Warsaw
-    hostname: workstation
+    localRtc: false          # timedatectl set-local-rtc 0
+    ntp: true                # timedatectl set-ntp true
+    timezone: Europe/Warsaw  # timedatectl set-timezone
+    hostname: workstation    # hostnamectl set-hostname
     locale:
-      LANG: en_US.UTF-8
+      LANG: en_US.UTF-8      # localectl set-locale LANG=...
 ```
 
 At least one setting must be present; a step that declares none is a
 configuration mistake, not a no-op. Every setting has a built-in probe that
 reads the current value back — `timedatectl show -p NTP|LocalRTC|Timezone`,
 `hostnamectl --static`, and `localectl status` for each locale variable — so
-under `--skip-already-installed` or `--re-probe` only what actually differs is
-applied, and `status` shows each setting as installed or missing rather than
-unknown. No `probeCommand` is needed; a typed probe takes precedence over one.
-Where the tools cannot answer (a container without systemd), the setting is
-reported unknown and applied.
+`status` shows each setting as installed or, with both values,
+`drifted: is UTC, want Europe/Warsaw`. No `probeCommand` is needed; one that is
+declared takes precedence over the typed probe.
+
+All three tools talk to services systemd starts on demand. Where systemd is
+not running (a container, an image build) each setting is skipped with that
+reason rather than failed, and `status` reports it unknown.
+
+Two things a container cannot do even with systemd as PID 1, which is why the
+end-to-end scenarios do not cover them: `ntp: true` (systemd-timesyncd refuses
+to run in a container, so `NTP` stays `no`), and `hostname` under Docker (it
+bind-mounts `/etc/hostname`).
 
 ### `system-update`
 

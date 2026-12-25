@@ -1,0 +1,28 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-systemd-unit-states
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: services
+      steps:
+        - name: system-units
+          kind: systemd-unit
+          spec:
+            units:
+              - { name: e2e-on, enabled: true, state: started }
+              # Desired state, not "do not bother": an enabled unit is disabled.
+              - { name: e2e-off, enabled: false, state: stopped }
+              - { name: e2e-masked, masked: true, state: stopped }
+              # masked: false lifts a mask somebody put there.
+              - { name: e2e-unmasked, masked: false, enabled: true }
+              - e2e-bare.timer
+        - name: user-units
+          kind: systemd-unit
+          spec:
+            scope: user
+            units:
+              - { name: e2e-user, enabled: true, state: started }

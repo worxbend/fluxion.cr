@@ -167,11 +167,14 @@ module Fluxion::Config
       state = context.optional_enum(entry["state"], "state", SystemdState::Unchanged)
 
       enabled = context.bool(entry["enabled"], true)
-      masked = context.bool(entry["mask", "masked"], false)
+      masked = context.bool?(entry["mask", "masked"])
       if masked && enabled && entry["enabled"].present?
         # Masking is a refusal to start, so the pair is a contradiction rather
         # than a precedence question.
         context.error(entry.path, "cannot both mask and enable '#{unit}'")
+      end
+      if masked && state.started?
+        context.error(entry.path, "cannot both mask and start '#{unit}'")
       end
 
       SystemdUnit.new(unit, masked ? false : enabled, state, masked)

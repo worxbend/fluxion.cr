@@ -146,7 +146,14 @@ module Fluxion::Executor
     end
   end
 
-  # `systemd-unit` — enable, start, stop, or mask.
+  # `systemd-unit` — enable or disable, start or stop, mask or unmask.
+  #
+  # A unit's declaration has two halves. What happens at boot — enabled,
+  # disabled, masked — is symlinks, and `systemctl` arranges those with or
+  # without a running manager. Whether it is running now is a question only a
+  # manager can act on. Where there is none, the first half is still done and
+  # the second is reported as skipped, with the reason, instead of failing the
+  # phase with systemctl's own "System has not been booted with systemd".
   class SystemdUnitExecutor < StepExecutor
     TIMEOUT = 2.minutes
 
@@ -154,37 +161,99 @@ module Fluxion::Executor
       step.is_a?(SystemdUnitStep)
     end
 
+    # The whole declaration, which is what a preview should show.
     def commands(step : Step, item : StepItem) : Array(Command)
       units = step.as(SystemdUnitStep)
-      unit = units.units.find { |candidate| candidate.qualified_name == item.key }
+      unit = find(units, item)
       return [] of Command unless unit
 
-      # Masking is a refusal to start, so it replaces the rest rather than
-      # combining with it.
-      return [systemctl(units, "mask", unit.qualified_name)] if unit.masked?
-
-      commands = [] of Command
-      commands << systemctl(units, "enable", unit.qualified_name) if unit.enabled?
-      case unit.state
-      when .started? then commands << systemctl(units, "start", unit.qualified_name)
-      when .stopped? then commands << systemctl(units, "stop", unit.qualified_name)
-      end
-      commands
+      boot_commands(units, unit) + runtime_commands(units, unit)
     end
 
-    # A profile that mentions units should stay usable in a container or an
-    # image build, so a missing systemd skips rather than fails.
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      # No systemctl at all — a non-systemd distribution — is nothing to fail
+      # a workstation profile over either.
       unless runner.command_exists?("systemctl")
         return StepResult::Skipped.new(item.key, "systemctl is not available")
       end
-      run_commands(step, item, runner) { |line| sink.call(line) }
+
+      units = step.as(SystemdUnitStep)
+      unit = find(units, item)
+      return StepResult::Success.new(item.key) unless unit
+      return run_commands(step, item, runner) { |line| sink.call(line) } if SystemdManager.running?(units.scope)
+
+      apply_offline(units, unit, item, runner) { |line| sink.call(line) }
+    end
+
+    private def apply_offline(units : SystemdUnitStep, unit : SystemdUnit, item : StepItem,
+                              runner : ShellRunner, &sink : String ->) : StepResult
+      result = run_sequence(item, boot_commands(units, unit), runner) { |line| sink.call(line) }
+      return result if unit.state.unchanged? || !result.is_a?(StepResult::Success)
+
+      # Skipped rather than ok: the unit is not in the state the profile asks
+      # for, and "ok" on the line would say it is.
+      StepResult::Skipped.new(item.key,
+        "#{boot_word(unit)}, but not #{unit.state}: #{SystemdManager.absence(units.scope)}")
+    end
+
+    private def boot_commands(units : SystemdUnitStep, unit : SystemdUnit) : Array(Command)
+      name = unit.qualified_name
+      # Masking is a refusal to start, so it replaces enablement rather than
+      # combining with it.
+      return [systemctl(units, "mask", name)] if unit.masked?
+
+      commands = [] of Command
+      # Only when the profile says `masked: false`. Lifting a mask an admin
+      # put there because the profile merely enables the unit would be
+      # deciding for them; then `enable` fails and says the unit is masked.
+      commands << systemctl(units, "unmask", name) if unit.unmask?
+      # `enabled: false` is a state to reach, not an instruction to skip: a
+      # unit left enabled would start again at the next boot.
+      commands << systemctl(units, unit.enabled? ? "enable" : "disable", name)
+      commands
+    end
+
+    private def runtime_commands(units : SystemdUnitStep, unit : SystemdUnit) : Array(Command)
+      name = unit.qualified_name
+      case unit.state
+      in .started?   then [systemctl(units, "start", name)]
+      in .stopped?   then [systemctl(units, "stop", name)]
+      in .unchanged? then [] of Command
+      end
+    end
+
+    private def boot_word(unit : SystemdUnit) : String
+      return "masked" if unit.masked?
+      unit.enabled? ? "enabled" : "disabled"
+    end
+
+    private def run_sequence(item : StepItem, sequence : Array(Command), runner : ShellRunner,
+                             &sink : String ->) : StepResult
+      started = Time.instant
+      sequence.each do |command|
+        result = runner.run(command) { |line| sink.call(line) }
+        next if command.success?(result.exit_code)
+
+        return StepResult::Failure.new(item.key,
+          "#{command.preview.join(' ')} exited #{result.exit_code}: #{result.detail}",
+          result.exit_code, Time.instant - started)
+      end
+      StepResult::Success.new(item.key, Time.instant - started)
+    end
+
+    private def find(units : SystemdUnitStep, item : StepItem) : SystemdUnit?
+      units.units.find { |candidate| candidate.qualified_name == item.key }
     end
 
     private def systemctl(step : SystemdUnitStep, verb : String, unit : String) : Command
-      argv = ["systemctl", step.scope.flag, verb, unit]
-      argv.unshift("sudo") if step.scope.privileged?
-      Command.new(argv, timeout: TIMEOUT)
+      # The scope goes last. Anything shown to the user passes through the
+      # redactor, which reads `--user <word>` as curl's credential flag: with
+      # the flag first, a dry run printed `systemctl --user <redacted> unit`
+      # and hid the one word that says what would happen.
+      argv = ["systemctl", verb, unit, step.scope.flag]
+      return Command.new(["sudo"] + argv, timeout: TIMEOUT) if step.scope.privileged?
+
+      Command.new(argv, env: SystemdManager.user_environment, timeout: TIMEOUT)
     end
   end
 
@@ -194,6 +263,17 @@ module Fluxion::Executor
 
     def supports?(step : Step) : Bool
       step.is_a?(SystemSettingStep)
+    end
+
+    # All three tools are D-Bus clients of services systemd starts on demand,
+    # so with no manager there is nobody to ask. Skipped, not failed: the
+    # same profile has to stay usable in a container or an image build.
+    def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      unless SystemdManager.running?(SystemdScope::System)
+        return StepResult::Skipped.new(item.key,
+          "#{SystemdManager.absence(SystemdScope::System)}, so #{item.key} cannot be set")
+      end
+      run_commands(step, item, runner) { |line| sink.call(line) }
     end
 
     def commands(step : Step, item : StepItem) : Array(Command)

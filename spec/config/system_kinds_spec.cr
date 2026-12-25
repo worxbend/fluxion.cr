@@ -105,3 +105,38 @@ describe "file-writes parsing" do
       STEP
   end
 end
+
+private def unit(entry : String) : Fluxion::SystemdUnit
+  result = parse_step("- name: services\n  kind: systemd-unit\n  spec:\n    units:\n      - #{entry}\n")
+  result.errors.should be_empty
+  result.step("services").as(Fluxion::SystemdUnitStep).units.first
+end
+
+describe "systemd-unit parsing" do
+  it "enables a unit that says nothing about it" do
+    unit("docker").enabled?.should be_true
+    unit("{ name: docker, state: started }").enabled?.should be_true
+  end
+
+  it "reads enabled: false as a state to reach" do
+    unit("{ name: bluetooth, enabled: false }").enabled?.should be_false
+  end
+
+  it "tells masked: false from a profile that does not mention masking" do
+    unit("docker").unmask?.should be_false
+    unit("{ name: docker, masked: false }").unmask?.should be_true
+    unit("{ name: docker, masked: true }").masked?.should be_true
+  end
+
+  it "refuses to mask a unit it is also told to start" do
+    result = parse_step(<<-STEP)
+      - name: services
+        kind: systemd-unit
+        spec:
+          units:
+            - { name: sshd, masked: true, state: started }
+      STEP
+
+    result.error_messages.any?(&.includes?("cannot both mask and start 'sshd'")).should be_true
+  end
+end

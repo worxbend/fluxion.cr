@@ -204,8 +204,20 @@ describe "systemd-unit" do
     step = Fluxion::SystemdUnitStep.new("services", [unit])
 
     argv_for(step).should eq([
-      ["sudo", "systemctl", "--system", "enable", "docker.service"],
-      ["sudo", "systemctl", "--system", "start", "docker.service"],
+      ["sudo", "systemctl", "enable", "docker.service", "--system"],
+      ["sudo", "systemctl", "start", "docker.service", "--system"],
+    ])
+  end
+
+  it "disables a unit declared enabled: false" do
+    # It used to emit nothing for this, so a unit the profile said was off
+    # stayed enabled and came back at the next boot.
+    unit = Fluxion::SystemdUnit.new("bluetooth", false, Fluxion::SystemdState::Stopped)
+    step = Fluxion::SystemdUnitStep.new("services", [unit])
+
+    argv_for(step).should eq([
+      ["sudo", "systemctl", "disable", "bluetooth.service", "--system"],
+      ["sudo", "systemctl", "stop", "bluetooth.service", "--system"],
     ])
   end
 
@@ -213,7 +225,16 @@ describe "systemd-unit" do
     unit = Fluxion::SystemdUnit.new("sshd", false, Fluxion::SystemdState::Unchanged, true)
     step = Fluxion::SystemdUnitStep.new("services", [unit])
 
-    argv_for(step).should eq([["sudo", "systemctl", "--system", "mask", "sshd.service"]])
+    argv_for(step).should eq([["sudo", "systemctl", "mask", "sshd.service", "--system"]])
+  end
+
+  it "lifts a mask only when the profile says masked: false" do
+    explicit = Fluxion::SystemdUnitStep.new("services",
+      [Fluxion::SystemdUnit.new("sshd", true, Fluxion::SystemdState::Unchanged, false)])
+    silent = Fluxion::SystemdUnitStep.new("services", [Fluxion::SystemdUnit.new("sshd")])
+
+    argv_for(explicit).map(&.[2]).should eq(["unmask", "enable"])
+    argv_for(silent).map(&.[2]).should eq(["enable"])
   end
 
   it "does not escalate for the user scope" do
@@ -222,13 +243,57 @@ describe "systemd-unit" do
     argv_for(step).first.first.should eq("systemctl")
   end
 
-  it "skips rather than fails where systemd is absent" do
-    # The same profile stays usable in a container or an image build.
+  it "keeps the verb readable in a preview of a user unit" do
+    # The redactor masks the word after `--user`, curl's credential flag, so
+    # the scope has to come after the verb and the unit.
+    unit = Fluxion::SystemdUnit.new("syncthing")
+    step = Fluxion::SystemdUnitStep.new("services", [unit], scope: Fluxion::SystemdScope::User)
+    executor = Fluxion::Executor::SystemdUnitExecutor.new
+
+    executor.commands(step, executor.items(step).first).first.preview
+      .should eq(["systemctl", "enable", "syncthing.service", "--user"])
+  end
+
+  it "skips rather than fails where systemctl is absent" do
     unit = Fluxion::SystemdUnit.new("docker")
     step = Fluxion::SystemdUnitStep.new("services", [unit])
 
     result = run_item(step, Fluxion::Executor::FakeShellRunner.new)
     result.should be_a(Fluxion::StepResult::Skipped)
+  end
+
+  describe "where systemd is installed but not running" do
+    # A container, a chroot, an image build: `enable` is only symlinks and
+    # still works, `start` can only fail with "System has not been booted".
+    it "enables, and reports the start it could not do as skipped" do
+      Fluxion::Executor::SystemdManager.assumed = false
+      unit = Fluxion::SystemdUnit.new("docker", true, Fluxion::SystemdState::Started)
+      step = Fluxion::SystemdUnitStep.new("services", [unit])
+      runner = Fluxion::Executor::FakeShellRunner.new.available("systemctl")
+
+      result = run_item(step, runner)
+
+      runner.argv.should eq([["sudo", "systemctl", "enable", "docker.service", "--system"]])
+      result.as(Fluxion::StepResult::Skipped).reason
+        .should eq("enabled, but not started: systemd is not running here")
+    end
+
+    it "is simply done when only enablement was asked for" do
+      Fluxion::Executor::SystemdManager.assumed = false
+      step = Fluxion::SystemdUnitStep.new("services", [Fluxion::SystemdUnit.new("docker")])
+      runner = Fluxion::Executor::FakeShellRunner.new.available("systemctl")
+
+      run_item(step, runner).should be_a(Fluxion::StepResult::Success)
+    end
+
+    it "still fails when the enable itself fails" do
+      Fluxion::Executor::SystemdManager.assumed = false
+      unit = Fluxion::SystemdUnit.new("docker", true, Fluxion::SystemdState::Started)
+      step = Fluxion::SystemdUnitStep.new("services", [unit])
+      runner = Fluxion::Executor::FakeShellRunner.new.available("systemctl").on("enable", 1, "no such unit")
+
+      run_item(step, runner).should be_a(Fluxion::StepResult::Failure)
+    end
   end
 end
 
@@ -240,6 +305,19 @@ describe "system-setting" do
     argv_for(step, "ntp").should eq([["sudo", "timedatectl", "set-ntp", "true"]])
     argv_for(step, "timezone").should eq([["sudo", "timedatectl", "set-timezone", "Europe/Warsaw"]])
     argv_for(step, "locale:LANG").should eq([["sudo", "localectl", "set-locale", "LANG=en_US.UTF-8"]])
+  end
+
+  it "skips, with the reason, where systemd is not running" do
+    # timedatectl is a D-Bus client; in a container it can only fail the phase.
+    Fluxion::Executor::SystemdManager.assumed = false
+    step = Fluxion::SystemSettingStep.new("clock", timezone: "Europe/Warsaw")
+    runner = Fluxion::Executor::FakeShellRunner.new
+
+    result = run_item(step, runner, "timezone")
+
+    result.as(Fluxion::StepResult::Skipped).reason
+      .should eq("systemd is not running here, so timezone cannot be set")
+    runner.commands.should be_empty
   end
 end
 

@@ -1,0 +1,73 @@
+# The round trip a new user makes on a machine that is already set up:
+# import what is installed, and get a profile that validates, previews
+# cleanly and — applied to the machine it came from — changes nothing.
+
+# --- no AUR helper: the foreign package must not land in a step that runs --
+
+@ import-without-a-helper
+$ fluxion import all --output no-helper.yaml && cat no-helper.yaml
+~ ^apiVersion: initkit.io/v1alpha1$
+~ distribution: arch$
+~ kind: pacman-packages$
+~ No AUR helper \(paru or yay\) is installed
+~ ^ +# - name: foreign-packages$
+~ ^ +#       - fluxion-e2e-foreign$
+!~ ^ +- fluxion-e2e-foreign$
+!~ release:
+
+@ validates-without-a-helper
+$ fluxion validate -c no-helper.yaml
+~ Config is valid
+
+@ native-step-is-exactly-the-explicit-native-packages
+$ fluxion import packages --output - | grep -E '^ {14}- ' | sed -e 's/^ *- //' -e 's/"//g' | sort > imported.txt; pacman -Qqen | sort > expected.txt; diff imported.txt expected.txt && wc -l < imported.txt | grep -Eq '^[1-9]' && echo same
+~ ^same$
+
+@ from-host-flag-still-accepted
+$ fluxion import packages --from-host --output legacy.yaml && fluxion validate -c legacy.yaml
+~ Config is valid
+
+@ no-flatpak-is-said-plainly
+$ fluxion import flatpaks --output flatpaks.yaml
+= 5
+~ flatpak is not installed, or has no apps installed
+
+# --- with a helper: the documented flow, default paths throughout ----------
+
+@ install-a-helper
+$ sudo pacman -S --needed --noconfirm paru >/dev/null 2>&1; command -v paru
+~ paru$
+
+@ import
+$ fluxion import all
+~ Imported profile: /home/tester/\.config/fluxion/default\.yaml
+~ fluxion validate
+
+@ foreign-package-is-an-aur-step
+$ sed -n '/- name: foreign-packages/,$p' "$HOME/.config/fluxion/default.yaml"
+~ kind: aur-packages$
+~ packageManager: paru$
+~ ^ +- fluxion-e2e-foreign$
+
+@ native-step-has-no-foreign-package
+$ sed -n '/- name: native-packages/,/- name: foreign-packages/p' "$HOME/.config/fluxion/default.yaml" | grep -c fluxion-e2e-foreign
+= 1
+~ ^0$
+
+@ validate
+$ fluxion validate
+~ Config is valid
+
+@ diff-says-in-sync
+$ fluxion diff --exit-code
+~ No changes
+
+@ dry-run-is-clean
+$ fluxion dry-run
+% unchanged packages pacman tree sums state
+~ ^Summary: .* 0 failed$
+
+@ apply-changes-nothing
+$ fluxion apply
+% unchanged packages pacman
+~ ^Summary: 0 changed · [0-9]+ unchanged · 0 skipped · 0 failed$

@@ -31,7 +31,9 @@ A directory under `e2e/scenarios/`, named for what it proves:
 | `scenario.conf` | optional | Settings — see below. Variable assignments only. |
 | anything else | optional | Scripts or files the profile refers to by relative path. |
 
-¹ unless `scenario.conf` sets `PROFILE`.
+| `transcript` | optional | Commands and what each must do — see [Transcripts](#transcripts). |
+
+¹ unless `scenario.conf` sets `PROFILE`, or the scenario is a `transcript` alone.
 
 The scenario runs as user `tester` (uid 1000, passwordless `sudo` unless
 `scenario.conf` says `SUDO=password`) in a container of its own. The repository is mounted read-only at `/repo`, so the
@@ -52,6 +54,7 @@ the run — the later stages still execute, so one run reports everything.
 | `assert` | `assert.sh` with `E2E_STAGE=apply` | `assert:apply` |
 | `reapply` | the same `fluxion apply` again, snapshot before and after | `reapply:exit`, `reapply:output`, `reapply:nothing-executed`, `reapply:{packages,pacman,tree,sums}-unchanged` |
 | `drift` | `fluxion status --format json`, `fluxion diff --format json`, then `assert.sh` with `E2E_STAGE=final` | `status:exit`, `diff:exit`, `drift:status`, `drift:diff`, `assert:final` |
+| `transcript` | every command in the `transcript` file | `transcript:NAME:exit`, `transcript:NAME:output`, `transcript:NAME:PART-unchanged` |
 
 A **snapshot** is what "the host" means to the harness:
 
@@ -66,17 +69,63 @@ A **snapshot** is what "the host" means to the harness:
 - `state` — Fluxion's state directory, `~/.local/share/fluxion`. Compared
   only around the dry run; a real apply is meant to write it.
 
+The `tree` and `sums` parts leave out Fluxion's own state directory and its
+run logs (`~/.local/state/fluxion`): every apply writes a log, which is the
+point of one and not a change to the machine.
+
 `reapply` asks the convergence question two ways. The snapshots ask whether
 running the same command twice leaves the machine alone. `nothing-executed`
 asks whether Fluxion *knows* it is done: the closing `Summary:` line of the
-second apply must report `0 ok` — nothing executed at all, not even a command
-that happened to change nothing. (There used to be a third stage, `skip`,
-running `apply --skip-already-installed`; that is what a plain apply does
-now. A `skip` in `STAGES` is ignored.)
+second apply must report `0 changed` — nothing executed at all, not even a
+command that happened to change nothing. (There used to be a third stage,
+`skip`, running `apply --skip-already-installed`; that is what a plain apply
+does now. A `skip` in `STAGES` is ignored.)
 
 `drift:status` requires `missing`, `unknown`, `stateOnly` and `versionDrift`
 all to be zero in `status --format json`, and `drift:diff` requires `changes`
 to be empty.
+
+## Transcripts
+
+The fixed pipeline tests one thing well: applying a profile. A command that
+is not part of it — `generate`, `import`, `doctor`, `diff --exit-code`, a
+completion script — or a flow of several commands is tested with a
+`transcript`: a list of commands, each followed by what it must do.
+
+```text
+# Blank lines and lines starting with # are ignored.
+
+@ generate
+$ fluxion generate
+~ Generated profile: /home/tester/\.config/fluxion/default\.yaml
+
+@ refuses-to-clobber
+$ fluxion generate
+= 2
+~ already exists
+!~ Generated profile
+
+@ dry-run
+$ fluxion dry-run
+% unchanged packages pacman state
+```
+
+| Line | |
+|---|---|
+| `@ NAME` | Names the next command. Its checks are `transcript:NAME:exit`, `transcript:NAME:output` and `transcript:NAME:PART-unchanged`. Without one the command is `step-N`. |
+| `$ COMMAND` | A bash command line, run from `$HOME/work` (created empty, writable) with stdin closed. `$S` is the scenario directory. Pipes, `&&` and `$(…)` work; the exit code is bash's. |
+| `= N` | The exit code it must return. Default 0. |
+| `~ REGEX` | Some line of its output (stdout and stderr together) must match. Extended regex. |
+| `!~ REGEX` | No line of its output may match. |
+| `% unchanged PARTS` | The snapshot parts — any of `packages pacman tree sums state` — that must be identical before and after it. |
+
+Commands run in order in one container, so a later one sees what an earlier
+one did. Each one's output is kept in `t-NAME.out`.
+
+A scenario with a `transcript` and no `profile.yaml` runs the transcript and
+nothing else. With both, the transcript runs after the pipeline; `STAGES`
+chooses otherwise, e.g. `STAGES="validate apply transcript"`. `KNOWN_BUGS`
+takes transcript check ids like any other.
 
 ## `scenario.conf`
 
@@ -90,7 +139,7 @@ available. Everything is optional:
 | `SUDO` | `nopasswd` | `password` gives `tester` a workstation's sudo: any command, after typing a password. See [Password sudo and terminals](#password-sudo-and-terminals). |
 | `APPLY_TTY` | `0` | `1` runs the `apply` and `reapply` stages on a terminal of their own and types the password when sudo asks for it there. Add `--no-tui` to `APPLY_ARGS`, or the selector will wait for a key. |
 | `PROFILE` | `profile.yaml` | Relative to the scenario, or absolute: `PROFILE="$REPO/examples/workstation-arch.yaml"`. May be a directory, which Fluxion reads as one composed profile. |
-| `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply drift`. |
+| `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply drift transcript`. |
 | `APPLY_ARGS` | empty | Extra arguments for every `apply`, e.g. `--yes` or `--phase base`. |
 | `TIMEOUT` | `900` | Seconds for the whole scenario. |
 | `HEAVY` | `0` | `1` for a scenario that downloads gigabytes. A plain `./dev e2e` leaves it out; it runs when named (`./dev e2e example-arch-apply`) or with `FLUXION_E2E_HEAVY=1`. |
@@ -106,7 +155,8 @@ available. Everything is optional:
 | `SNAPSHOT_EXCLUDE=(…)` | empty | Paths to leave out of `tree` and `sums`. |
 | `KNOWN_BUGS=(…)` | empty | See below. |
 
-Default `STAGES`: all six. If `EXPECT_VALIDATE_EXIT` is not 0, only
+Default `STAGES`: the first six, plus `transcript` when the scenario has
+that file, or `transcript` alone when it has no profile. If `EXPECT_VALIDATE_EXIT` is not 0, only
 `validate`. If `EXPECT_APPLY_EXIT` is not 0, `validate dry-run apply assert` —
 a run that is meant to fail has no converged state to re-apply.
 
@@ -310,6 +360,7 @@ run. Nothing under `.dev/` is tracked.
 | `runner.log` | The whole run, every command and its output, in order. |
 | `checks.tsv` | `pass`/`fail`, check id, message. |
 | `<stage>.out`, `<stage>.exit` | Fluxion's output and exit code for that stage. |
+| `t-<name>.out` | The output of one transcript command. |
 | `assert.sh.<stage>.out`, `setup.sh.setup.out` | The hooks' output. |
 | `snap/<name>/` | Each snapshot; `snap/A..B.<part>.diff` for every one that differed. |
 | `state/` | Fluxion's state directory as the scenario left it. |

@@ -1,0 +1,127 @@
+@ version
+$ fluxion --version && fluxion version
+~ ^fluxion [0-9]+\.[0-9]+\.[0-9]+
+
+@ help-lists-every-command
+$ fluxion --help
+~ fluxion \[global options\] <command> \[options\]
+~ ^ +apply
+~ ^ +completion
+~ ^ +import
+~ FLUXION_CONFIG
+
+@ command-help
+$ fluxion diff --help
+~ ^Usage: fluxion diff
+~ --exit-code
+~ --format=FORMAT
+
+@ validate-json
+$ fluxion validate -c "$S/profile.yaml" --format json | jq -c '[.valid, .failed, .profileName, .phaseCount]'
+% unchanged packages pacman tree sums state
+~ ^\[true,false,"e2e-read-only",2\]$
+
+@ lint
+$ fluxion lint -c "$S/profile.yaml" --format json | jq -e '.score >= 0 and (.findings | type) == "array"'
+~ ^true$
+
+@ list
+$ fluxion list -c "$S/profile.yaml"
+~ ^make-workdir +shell-command
+~ ^privileged-command
+
+@ list-json
+$ fluxion list -c "$S/profile.yaml" --format json | jq -c '[.steps[].name]'
+~ ^\["make-workdir","shell-commands","privileged-command"\]$
+
+@ plan-formats
+$ for format in text table tree; do fluxion plan -c "$S/profile.yaml" --format "$format" > "plan.$format" || exit 1; done; grep -c make-workdir plan.text plan.table plan.tree
+% unchanged packages pacman state
+~ ^plan\.text:[1-9]
+~ ^plan\.table:[1-9]
+~ ^plan\.tree:[1-9]
+
+# One shape for an item everywhere: step, key, type.
+@ json-items-share-their-keys
+$ fluxion plan -c "$S/profile.yaml" --format json > plan.json; fluxion status -c "$S/profile.yaml" --format json > status.json; fluxion diff -c "$S/profile.yaml" --format json > diff.json; jq -s -c '[(.[0].phases[0].steps[0].items[0] | [.key, .type]), (.[1].items[0] | [.key, .type]), .[0].configPath == .[1].configPath, .[1].configPath == .[2].configPath, .[0].profileName, .[1].inSync, .[2].inSync]' plan.json status.json diff.json
+~ ^\[\["mkdir-workdir","shell_command"\],\["mkdir-workdir","shell_command"\],true,true,"e2e-read-only",true,true\]$
+
+@ graph
+$ fluxion graph -c "$S/profile.yaml" && fluxion graph -c "$S/profile.yaml" --format dot && fluxion graph -c "$S/profile.yaml" --format json | jq -c .edges
+~ ^flowchart TD$
+~ p_prepare --> p_run
+~ "prepare" -> "run";
+~ ^\[\{"from":"prepare","to":"run"\}\]$
+
+@ kinds
+$ fluxion kinds
+~ ^pacman-packages +Install packages with pacman\.
+~ fluxion kinds KIND
+
+@ kinds-one
+$ fluxion kinds aur-packages
+~ kind: aur-packages
+~ packageManager: paru +# required: paru \| yay
+~ fluxion explain step
+
+@ explain-kind
+$ fluxion explain pacman-packages
+~ kind: pacman-packages
+~ sync-upgrade
+!~ Using profile
+
+@ explain-topic
+$ fluxion explain when
+~ ^### Conditions
+
+@ explain-typo
+$ fluxion explain pacman-pakages
+= 2
+~ Did you mean 'pacman-packages'\?
+
+@ explain-phase-and-item
+$ fluxion explain -c "$S/profile.yaml" --phase run && fluxion explain -c "$S/profile.yaml" --item write-marker
+~ ^Depends on: +prepare
+~ ^Status: installed
+
+@ status-text
+$ fluxion status -c "$S/profile.yaml"
+% unchanged packages pacman tree sums state
+~ ^Installed: +4$
+~ ^Missing: +0$
+
+@ state
+$ fluxion state path && fluxion state show && fluxion state show --format json | jq -c '.items | length'
+~ /home/tester/\.local/share/fluxion/
+~ mkdir-workdir
+~ ^4$
+
+@ report
+$ fluxion report && fluxion report --format json | jq -r .profileName && fluxion report --format html | head -n 1
+~ ^# Fluxion run report$
+~ \| make-workdir \| mkdir-workdir \|
+~ ^<!doctype html>$
+
+@ snapshot
+$ fluxion snapshot --output snap.json && jq -c '[.host.distribution, (.explicitPackages | length > 0), (.foreignPackages | type), (.packages | length) >= (.explicitPackages | length)]' snap.json
+~ ^\["arch",true,"array",true\]$
+
+@ snapshot-needs-a-destination
+$ fluxion snapshot
+= 2
+~ fluxion snapshot --output snapshot\.json
+
+@ tools-and-registry
+$ fluxion tools list && fluxion registry list && fluxion spinners --list | head -n 3
+~ binstaller
+
+@ group-without-a-verb
+$ fluxion state && fluxion import && fluxion registry
+~ ^ +forget
+~ ^ +all +Import packages and Flatpak apps into one profile
+~ ^ +install
+
+@ unknown-subcommand
+$ fluxion state frobnicate
+= 2
+~ Unknown state subcommand 'frobnicate'\. Try: 

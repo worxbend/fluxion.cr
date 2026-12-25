@@ -14,21 +14,20 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion doctor [-c FILE]"
+      "fluxion doctor [-c FILE] [--format text|json]"
     end
 
-    enum Level
-      Pass
-      Warn
-      Fail
-    end
-
-    record Check, level : Level, name : String, detail : String
+    # Kept as names inside the command so the checks below read as they
+    # always have.
+    alias Check = DoctorCheck
+    alias Level = DoctorCheck::Level
 
     @profile_name : String?
+    @format = Format::Text
 
     def register(parser : OptionParser) : Nil
       parser.on("--profile=NAME", "State name [default: the profile's metadata.name]") { |value| @profile_name = value }
+      format_option(parser, [Format::Text, Format::Json]) { |value| @format = value }
     end
 
     def run(arguments : Array(String)) : ExitCode
@@ -45,13 +44,20 @@ module Fluxion::CLI
       end
 
       checks.concat(host_checks)
+      checks.concat(privilege_checks)
       checks.concat(state_checks)
+      checks.concat(package_manager_checks)
+      checks.concat(environment_checks)
       profile.try { |config| checks.concat(profile_checks(config)) }
+
+      failures = checks.count(&.level.fail?)
+      if @format.json?
+        render_json(checks)
+        return failures.zero? ? ExitCode::Success : ExitCode::ExternalDependencyError
+      end
 
       width = checks.max_of(&.name.size)
       checks.each { |check| puts render(check, width) }
-
-      failures = checks.count(&.level.fail?)
       return ExitCode::Success if failures.zero?
 
       puts
@@ -65,7 +71,18 @@ module Fluxion::CLI
               in Level::Fail then Style.red("fail")
               end
 
-      "[#{label}] #{Style.pad(check.name, width)}  #{Style.dim(check.detail)}"
+      line = "[#{label}] #{Style.pad(check.name, width)}  #{Style.dim(check.detail)}"
+      hint = check.hint
+      hint ? "#{line}\n       #{" " * width}  #{hint}" : line
+    end
+
+    private def render_json(checks : Array(Check)) : Nil
+      puts({
+        "ok"     => checks.none?(&.level.fail?),
+        "checks" => checks.map do |check|
+          {"level" => check.level.label, "name" => check.name, "detail" => check.detail, "hint" => check.hint}
+        end,
+      }.to_json)
     end
 
     private def host_checks : Array(Check)
@@ -90,29 +107,48 @@ module Fluxion::CLI
         checks << Check.new(row.values.empty? ? Level::Warn : Level::Pass, "host #{row.matcher}", detail)
       end
 
-      checks << sudo_check
+      if Host.root?
+        checks << Check.warn("user", "running as root",
+          "apply refuses to run as root: run it as your own user and it asks sudo itself, " \
+          "or pass --allow-root to apply the profile to root's own account.")
+      end
       checks
     end
 
-    # Says now what `apply` would find out at its first privileged step: can
-    # this account get root from here, and will it be asked for a password.
-    # Never prompts — it asks sudo the same non-interactive question `apply`
-    # asks first, and describes what `apply` would do next.
+    # Says now what `apply` would find out before its first step: can this
+    # account get root from here, and will it be asked for a password. Never
+    # prompts — it asks sudo the same non-interactive question `apply` asks
+    # first, and describes what `apply` would do next.
+    private def privilege_checks : Array(Check)
+      [sudo_check]
+    end
+
     private def sudo_check : Check
       sudo = deps.sudo
-      return Check.new(Level::Pass, "sudo", "not needed: running as root") if Host.root?
+      return Check.pass("sudo", "not needed: running as root") if Host.root?
       unless sudo.installed?
-        return Check.new(Level::Warn, "sudo", "not installed; steps that need root will fail")
+        return Check.warn("sudo", "not installed; steps that need root will fail")
       end
-      return Check.new(Level::Pass, "sudo", "ready, no password needed right now") if sudo.ready?
-      if sudo.terminal?
-        return Check.new(Level::Pass, "sudo", "apply will ask for your password once, on this terminal")
-      end
-      return Check.new(Level::Pass, "sudo", "apply will get the password from SUDO_ASKPASS") if sudo.askpass?
+      return Check.pass("sudo", "ready, no password needed right now") if sudo.ready?
+      return Check.pass("sudo", "apply will ask for your password once, on this terminal") if sudo.terminal?
+      return Check.pass("sudo", "apply will get the password from SUDO_ASKPASS") if sudo.askpass?
 
-      Check.new(Level::Warn, "sudo",
+      Check.warn("sudo",
         "needs a password, and there is no terminal and no SUDO_ASKPASS: " \
-        "an apply with steps that need root stops with exit 77 before changing anything")
+        "an apply with steps that need root stops with exit 77 before changing anything",
+        "Run 'fluxion apply' from a terminal, or set SUDO_ASKPASS.")
+    end
+
+    # pacman's own state, on the hosts that have one.
+    private def package_manager_checks : Array(Check)
+      return [] of Check unless deps.host_facts.family.try(&.arch?)
+      PacmanReadiness.new(deps.system_root).checks
+    end
+
+    private def environment_checks : Array(Check)
+      readiness = HostReadiness.new(deps.runner, deps.reachable)
+      mirrorlist = File.join(deps.system_root, HostReadiness::MIRRORLIST)
+      readiness.disk(["/", Host.home]) + [readiness.network(mirrorlist)]
     end
 
     private def state_checks : Array(Check)
@@ -124,14 +160,15 @@ module Fluxion::CLI
         if info.permissions.group_write? || info.permissions.other_write?
           # A writable state directory would let someone else make Fluxion skip
           # work that was never done.
-          return [Check.new(Level::Fail, "state directory", "#{directory} is writable by another account")]
+          return [Check.fail("state directory", "#{directory} is writable by another account",
+            "Fix it with: chmod 700 #{directory}")]
         end
         return [Check.new(Level::Pass, "state directory", directory)]
       end
 
-      parent = File.dirname(directory)
-      return [Check.new(Level::Pass, "state directory", "#{directory} (will be created)")] if Dir.exists?(parent)
-      [Check.new(Level::Warn, "state directory", "#{parent} does not exist yet")]
+      # Missing parents are not worth a warning: the first apply creates the
+      # whole path, and on a fresh account `~/.local/share` is routinely absent.
+      [Check.new(Level::Pass, "state directory", "#{directory} (will be created)")]
     end
 
     # Existence only. What is inside belongs to the tool that reads it, and
@@ -171,15 +208,11 @@ module Fluxion::CLI
       checks = [] of Check
       checks << target_check(profile)
 
-      # A command the profile itself installs is not a problem on the machine
-      # it has not been applied to yet — which is where `doctor` is run.
-      provided = profile.steps.flat_map(&.provided_commands).to_set
-
       seen = Set(String).new
       profile.steps.each do |step|
         step.required_commands.each do |command|
           next unless seen.add?(command)
-          checks << (provided.includes?(command) ? provided_command_check(command) : command_check(command))
+          checks << required_command_check(profile, command)
         end
 
         step.delegated_configs.each { |config| checks << delegated_check(step, config) }
@@ -195,9 +228,19 @@ module Fluxion::CLI
       Check.new(required ? Level::Fail : Level::Warn, "#{command} command", "not found on PATH")
     end
 
-    private def provided_command_check(command : String) : Check
-      return Check.new(Level::Pass, "#{command} command", command) if Host.command_exists?(command)
-      Check.new(Level::Warn, "#{command} command", "not on PATH yet; a step of this profile installs it")
+    # A command a step needs. Missing is a failure — unless a step of the
+    # profile itself brings it, which is the ordinary shape of a bootstrap:
+    # `flatpak` from pacman in one phase and Flatpak apps in the next, an
+    # `aur-helper` step ahead of the AUR packages. Failing on that made
+    # `doctor` reject the very machine it is run on first, the fresh one.
+    private def required_command_check(profile : Profile, command : String) : Check
+      check = command_check(command)
+      return check unless check.level.fail?
+
+      provider = profile.steps.find(&.provided_commands.includes?(command))
+      return check.copy_with(hint: "Install #{command}, or add it to a package step that runs first.") unless provider
+
+      Check.warn("#{command} command", "not installed yet; step '#{provider.name}' installs it")
     end
 
     # Deliberately does not require a regular file: the executor rejects that

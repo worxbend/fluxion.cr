@@ -43,10 +43,41 @@ module Fluxion::CLI
         RenderCommand.new(@globals, @output, @error_output, @deps),
         SchemaCommand.new(@globals, @output, @error_output, @deps),
         SpinnersCommand.new(@globals, @output, @error_output, @deps),
+        CompletionCommand.new(@globals, @output, @error_output, @deps),
       ] of Command
     end
 
+    # Global flags that take a value as a separate argument.
+    VALUE_FLAGS = %w[-c --config]
+
+    # Moves global flags written before the command to after it, where the
+    # command's own parser reads them.
+    #
+    # `fluxion -c x.yaml apply` is how kubectl, git and docker users type it,
+    # and it used to fail with "Unknown command '-c'". `--help` and
+    # `--version` are left alone: before a command they are about `fluxion`.
+    def self.hoist_command(arguments : Array(String)) : Array(String)
+      leading = [] of String
+      index = 0
+      while index < arguments.size
+        argument = arguments[index]
+        break unless argument.starts_with?('-')
+        return arguments if argument.in?("-h", "--help", "-V", "--version")
+
+        leading << argument
+        if VALUE_FLAGS.includes?(argument) && index + 1 < arguments.size
+          leading << arguments[index + 1]
+          index += 1
+        end
+        index += 1
+      end
+
+      return arguments if leading.empty? || index >= arguments.size
+      [arguments[index]] + arguments[(index + 1)..] + leading
+    end
+
     def run(arguments : Array(String)) : ExitCode
+      arguments = App.hoist_command(arguments)
       first = arguments.first?
 
       case first
@@ -64,6 +95,9 @@ module Fluxion::CLI
       command = commands.find { |candidate| candidate.name == first }
       unless command
         @error_output.puts "#{Style.red("Error:")} Unknown command '#{first}'"
+        if suggestion = Levenshtein.find(first, commands.map(&.name))
+          @error_output.puts "       Did you mean '#{suggestion}'?"
+        end
         @error_output.puts
         print_usage(@error_output)
         return ExitCode::InvalidInput
@@ -114,7 +148,7 @@ module Fluxion::CLI
       io.puts Style.bold("fluxion") + " — turn a fresh Linux machine into your machine"
       io.puts
       io.puts Style.bold("Usage:")
-      io.puts "  fluxion <command> [options]"
+      io.puts "  fluxion [global options] <command> [options]"
       io.puts
       io.puts Style.bold("Commands:")
 
@@ -125,8 +159,9 @@ module Fluxion::CLI
 
       io.puts
       io.puts Style.bold("Global options:")
-      io.puts "  -c, --config=PATH  Profile file or directory; repeat to add overlays\n" \
-              "                     [default: ~/.config/fluxion/default.yaml]"
+      io.puts "  -c, --config=PATH  Profile file or directory; repeat to add overlays."
+      io.puts "                     Without it: $FLUXION_CONFIG, then ./fluxion.yaml,"
+      io.puts "                     then ~/.config/fluxion/default.yaml"
       io.puts "      --no-tui       Use plain stdout instead of the terminal UI"
       io.puts "  -v, --verbose      More detailed output"
       io.puts "      --color        Force coloured output"

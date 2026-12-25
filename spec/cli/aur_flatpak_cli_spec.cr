@@ -15,7 +15,9 @@ private def import_flatpaks(runner : Fluxion::Executor::FakeShellRunner) : Strin
   directory = File.tempname("fluxion-import")
   Dir.mkdir_p(directory)
   path = File.join(directory, "flatpaks.yaml")
-  cli(["import", "flatpaks", "--from-host", "--output", path], Fluxion::CLI::Deps.new(runner: runner))
+  # An Arch host whatever machine the suite runs on: import refuses to write
+  # a profile for a distribution it cannot recognise.
+  cli(["import", "flatpaks", "--from-host", "--output", path], CliHelpers.offline_deps(runner))
   File.read(path)
 ensure
   FileUtils.rm_rf(directory) if directory
@@ -24,15 +26,13 @@ end
 describe "import flatpaks" do
   it "writes one step per installation, each with its scope and its own remote" do
     runner = Fluxion::Executor::FakeShellRunner.new.available("flatpak")
-      .on("list --system", 0, "org.mozilla.firefox\n")
-      .on("list --user", 0, "com.github.tchx84.Flatseal\n")
-      .on("remotes --system", 0, "flathub\n")
-      .on("remotes --user", 0, "flathub-beta\n")
+      .on("list --system", 0, "org.mozilla.firefox\tflathub\n")
+      .on("list --user", 0, "com.github.tchx84.Flatseal\tflathub-beta\n")
 
     profile = import_flatpaks(runner)
 
     profile.should contain(<<-STEP)
-              - name: imported-flatpaks-system
+              - name: flatpaks-flathub-system
                 kind: flatpak-packages
                 spec:
                   remote: flathub
@@ -41,7 +41,7 @@ describe "import flatpaks" do
                     - org.mozilla.firefox
       STEP
     profile.should contain(<<-STEP)
-              - name: imported-flatpaks-user
+              - name: flatpaks-flathub-beta-user
                 kind: flatpak-packages
                 spec:
                   remote: flathub-beta
@@ -51,28 +51,26 @@ describe "import flatpaks" do
       STEP
   end
 
-  it "keeps the single step's old name when only one installation has applications" do
+  it "names the step for its remote alone when only one installation has applications" do
     runner = Fluxion::Executor::FakeShellRunner.new.available("flatpak")
-      .on("list --user", 0, "com.github.tchx84.Flatseal\n")
-      .on("remotes --user", 0, "flathub\n")
+      .on("list --user", 0, "com.github.tchx84.Flatseal\tflathub\n")
 
     profile = import_flatpaks(runner)
 
-    profile.should contain("- name: imported-flatpaks\n")
+    profile.should contain("- name: flatpaks-flathub\n")
     profile.should contain("scope: user")
     profile.should_not contain("scope: system")
   end
 
   it "writes a profile that validates" do
     runner = Fluxion::Executor::FakeShellRunner.new.available("flatpak")
-      .on("list --system", 0, "org.mozilla.firefox\n")
-      .on("list --user", 0, "com.github.tchx84.Flatseal\n")
-      .on("remotes", 0, "flathub\n")
+      .on("list --system", 0, "org.mozilla.firefox\tflathub\n")
+      .on("list --user", 0, "com.github.tchx84.Flatseal\tflathub\n")
 
     result = ProfileHelpers.parse(import_flatpaks(runner))
 
     result.errors.should be_empty
-    result.step("imported-flatpaks-user").as(Fluxion::FlatpakStep).scope.should eq(Fluxion::FlatpakScope::User)
+    result.step("flatpaks-flathub-user").as(Fluxion::FlatpakStep).scope.should eq(Fluxion::FlatpakScope::User)
   end
 end
 
@@ -100,7 +98,7 @@ describe "doctor" do
       # yay is not on the machine that runs the specs, and the helper step
       # brings it.
       report.should contain("[warn] yay command")
-      report.should contain("a step of this profile installs it")
+      report.should contain("not installed yet; step 'helper' installs it")
       report.should_not contain("[fail] yay command")
     end
   end

@@ -14,7 +14,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion apply [-c FILE] [--dry-run] [--force] [--phase NAME] [--yes]"
+      "fluxion apply [-c FILE] [--dry-run] [--force] [--phase NAME] [--yes] [--format text|json|ndjson]"
     end
 
     # Runs with mutation disabled regardless of flags.
@@ -31,6 +31,7 @@ module Fluxion::CLI
     @profile_name : String?
     @allow_foreign = false
     @allow_root = false
+    @format = Format::Text
 
     def register(parser : OptionParser) : Nil
       parser.on("--dry-run", "Show what would happen without changing anything") { @dry_run = true }
@@ -49,11 +50,13 @@ module Fluxion::CLI
       parser.on("--profile=NAME", "State name [default: the profile's metadata.name]") { |value| @profile_name = value }
       parser.on("--allow-foreign-steps", "Run steps whose package manager this host does not use") { @allow_foreign = true }
       parser.on("--allow-root", "Apply to root's own account when run as root") { @allow_root = true }
+      format_option(parser, [Format::Text, Format::Json, Format::Ndjson]) { |value| @format = value }
     end
 
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
       profile = load_profile
+      require_known_phases(profile)
 
       if @force && @reprobe
         raise Failure.invalid_input("--force runs everything and --re-probe asks the host first; choose one")
@@ -78,40 +81,66 @@ module Fluxion::CLI
       # tool it is not available regardless of the flag, so a run never blocks
       # on a UI nobody can see. Decided before the handler is installed, because
       # what an interrupt may print depends on who owns the screen.
-      use_tui = @globals.use_tui? && TUI::App.available?
+      # A machine-readable run is by definition not one somebody is watching.
+      use_tui = @format.text? && @globals.use_tui? && TUI::App.available?
 
       cancellation = CancellationSignal.new
       watch_interrupts(cancellation, use_tui)
-      orchestrator = Executor::Orchestrator.new(
-        deps.runner,
-        state: deps.store,
-        host: deps.host_facts,
-      )
+      observation = RunObservation.new(profile, @globals.resolved_config_path, options, arguments)
+      orchestrator = ObservedOrchestrator.new(deps.runner, state: deps.store, host: deps.host_facts)
+      orchestrator.observers = observation.observers
 
       if use_tui
-        return run_with_tui(profile, options, orchestrator, cancellation)
+        return run_with_tui(profile, options, orchestrator, cancellation, observation)
       end
 
-      header(profile, options)
-      session = acquire_privileges(profile, options, orchestrator, cancellation, tui: false)
-      begin
-        # A preview always shows what it was told: the only output a dry run
-        # produces is a delegated tool's own plan, and that plan is the preview.
-        reporter = Reporter.new(@output, @stream_output || options.read_only?)
-        summary = orchestrator.run(profile, options, reporter, cancellation)
-        reporter.print_summary(summary)
+      header(profile, options) if @format.text?
+      session = begin
+        acquire_privileges(profile, options, orchestrator, cancellation, tui: false)
+      rescue error : Failure
+        # Nothing ran, so the log would be a header and nothing else.
+        observation.discard
+        raise error
+      end
+
+      summary = begin
+        case @format
+        when .json?   then orchestrator.run(profile, options, NullExecutionListener.new, cancellation)
+        when .ndjson? then orchestrator.run(profile, options, RunJson::EventStream.new(@output), cancellation)
+        else               run_plain(profile, options, orchestrator, cancellation)
+        end
       ensure
         session.try(&.stop)
       end
-      resume_hint(summary, options)
 
-      exit_code_for(summary, cancellation, options.read_only?)
-    rescue error : Executor::Orchestrator::UnknownPhaseError
-      # A phase name that matches nothing is the caller's mistake, and the
-      # documented exit code for "a selector matching nothing" is 2. Caught
-      # here because the phases are selected more than once: to decide whether
-      # the run needs sudo, by the TUI, and by the run itself.
-      raise Failure.invalid_input(error.message || "Unknown phase")
+      code = exit_code_for(summary, cancellation, options.read_only?)
+      conclude(observation, summary, code)
+      code
+    end
+
+    private def run_plain(profile : Profile, options : Executor::RunOptions,
+                          orchestrator : Executor::Orchestrator,
+                          cancellation : CancellationSignal) : Executor::RunSummary
+      # A preview always shows what it was told: the only output a dry run
+      # produces is a delegated tool's own plan, and that plan is the preview.
+      reporter = Reporter.new(@output, @stream_output || options.read_only?)
+      summary = orchestrator.run(profile, options, reporter, cancellation)
+      reporter.close
+      summary
+    end
+
+    # Writes the end of the run in the format that was asked for, and closes
+    # the log.
+    private def conclude(observation : RunObservation, summary : Executor::RunSummary,
+                         code : ExitCode, after_tui : Bool = false) : Nil
+      outcome = observation.finish(summary, code)
+      case @format
+      when .json?   then puts RunJson.document(outcome, observation.record.items)
+      when .ndjson? then RunJson::EventStream.new(@output).finish(outcome)
+      else
+        observation.report(summary).print(@output, details: after_tui, verbose: @globals.verbose?)
+        resume_hint(summary, outcome.read_only)
+      end
     end
 
     # A profile written for another distribution, applied here by mistake,
@@ -136,8 +165,8 @@ module Fluxion::CLI
     # name — a second apply skips what is done and passes the checkpoint — so
     # the command is the one that was run, spelled out so it can be pasted
     # after a logout, from any directory.
-    private def resume_hint(summary : Executor::RunSummary, options : Executor::RunOptions) : Nil
-      return if options.read_only? || !summary.resumable?
+    private def resume_hint(summary : Executor::RunSummary, read_only : Bool) : Nil
+      return if read_only || !summary.resumable?
 
       puts "#{Style.bold("Resume with:")} #{Process.quote(resume_command)}"
       puts Style.dim("  What is already done is skipped.")
@@ -261,7 +290,8 @@ module Fluxion::CLI
 
     private def run_with_tui(profile : Profile, options : Executor::RunOptions,
                              orchestrator : Executor::Orchestrator,
-                             cancellation : CancellationSignal) : ExitCode
+                             cancellation : CancellationSignal,
+                             observation : RunObservation) : ExitCode
       # What a previous run of this profile already finished, so the selector
       # can offer to skip it. Read here rather than inside the UI because the
       # state store is a dependency of the command, and the TUI should not have
@@ -284,14 +314,30 @@ module Fluxion::CLI
       end
       # Nil means the user backed out of the selector, which is a decision
       # rather than a failure.
-      return ExitCode::Success unless outcome
+      unless outcome
+        observation.discard
+        return ExitCode::Success
+      end
 
-      # The TUI has left the screen by now, taking everything it showed with
-      # it; what the user has to do next is the one thing worth leaving behind.
-      outcome.summary.warnings.each { |warning| @error_output.puts Style.bold_yellow("Warning: #{warning}") }
-      resume_hint(outcome.summary, options)
+      code = exit_code_for(outcome.summary, cancellation, options.read_only?)
+      # The alternate screen has just closed and taken everything with it.
+      # What failed, where the full output is and what to do next go on the
+      # normal screen.
+      conclude(observation, outcome.summary, code, after_tui: true)
+      code
+    end
 
-      exit_code_for(outcome.summary, cancellation, options.read_only?)
+    # `--phase` and `--from-phase` naming a phase the profile does not have is
+    # a mistyped argument, which is exit 2 — the orchestrator's own check
+    # reports it as a failed dependency (5), as though a package manager had
+    # let the run down.
+    private def require_known_phases(profile : Profile) : Nil
+      unknown = (@only_phases + [@from_phase].compact).reject { |name| profile.phase?(name) }
+      return if unknown.empty?
+
+      raise Failure.invalid_input(
+        "Unknown #{Text.singular_or_plural(unknown.size, "phase")}: #{unknown.join(", ")}. " \
+        "This profile has: #{profile.phases.map(&.name).join(", ")}")
     end
 
     private def header(profile : Profile, options : Executor::RunOptions) : Nil
@@ -389,7 +435,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion dry-run [-c FILE]"
+      "fluxion dry-run [-c FILE] [--phase NAME] [--format text|json|ndjson]"
     end
 
     def initialize(globals : GlobalOptions = GlobalOptions.new,

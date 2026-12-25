@@ -19,6 +19,8 @@
 #             not change
 #   drift     fluxion status / diff; nothing missing, nothing drifted,
 #             then assert.sh once more                   (E2E_STAGE=final)
+#   transcript  the commands listed in the scenario's `transcript` file, each
+#             with the exit code and output it must produce
 set -uo pipefail
 
 NAME="${1:?scenario name}"
@@ -81,7 +83,10 @@ if [[ -f "$SCENARIO_DIR/scenario.conf" ]]; then
 fi
 
 if [[ -z "$STAGES" ]]; then
-  if [[ "$EXPECT_VALIDATE_EXIT" != 0 ]]; then
+  if [[ ! -f "$SCENARIO_DIR/$PROFILE" && "$PROFILE" != /* ]]; then
+    # No profile of its own: the scenario is a transcript and nothing else.
+    STAGES="transcript"
+  elif [[ "$EXPECT_VALIDATE_EXIT" != 0 ]]; then
     STAGES="validate"
   elif [[ "$EXPECT_APPLY_EXIT" != 0 ]]; then
     # A run that is meant to fail has no converged state to re-apply or to
@@ -89,6 +94,10 @@ if [[ -z "$STAGES" ]]; then
     STAGES="validate dry-run apply assert"
   else
     STAGES="validate dry-run apply assert reapply drift"
+  fi
+  # A transcript beside a profile runs after the fixed pipeline.
+  if [[ -f "$SCENARIO_DIR/transcript" && " $STAGES " != *" transcript "* ]]; then
+    STAGES="$STAGES transcript"
   fi
 fi
 : "${EXPECT_REAPPLY_EXIT:=$EXPECT_APPLY_EXIT}"
@@ -183,11 +192,12 @@ expect_output() {
   fi
 }
 
-# The reporter's closing line: "Summary: 3 ok · 0 failed · 2 skipped".
+# The reporter's closing line: "Summary: 3 changed · 2 unchanged · 0 failed".
+# LABEL is an extended regex, so a caller can accept an older spelling too.
 summary_count() {
   local stage=$1 label=$2
   grep -E '^Summary: ' "$OUT/$stage.out" | tail -n1 |
-    grep -Eo "[0-9]+ $label" | grep -Eo '^[0-9]+' || echo "?"
+    grep -Eo "[0-9]+ ($label)\b" | grep -Eo '^[0-9]+' || echo "?"
 }
 
 # --- snapshots ---------------------------------------------------------------
@@ -214,7 +224,9 @@ snapshot() {
     [[ -e "$path" ]] && paths+=("$path")
   done
 
-  local prune=(-path "$STATE_DIR" -prune)
+  # Fluxion's run logs are left out with its state: every apply writes one,
+  # which is the point of them, not a change to the machine.
+  local prune=(-path "$STATE_DIR" -prune -o -path "$HOME/.local/state/fluxion" -prune)
   for path in "${SNAPSHOT_EXCLUDE[@]}"; do
     prune+=(-o -path "$path" -prune)
   done
@@ -253,6 +265,94 @@ compare_snapshots() {
         "$(grep -c '^[+-][^+-]' "$diff") changed lines (see snap/$(basename "$diff")): $(grep '^[+-][^+-]' "$diff" | head -n3 | tr '\n' ' ')"
     fi
   done
+}
+
+# --- transcript --------------------------------------------------------------
+#
+# A `transcript` file is a list of commands and what each must do — the
+# declarative way to test a command that is not part of the fixed pipeline:
+#
+#   @ NAME            names the next command; its checks are transcript:NAME:*
+#   $ COMMAND         a bash command line, run in $HOME/work with stdin closed.
+#                     $S is the scenario directory.
+#   = N               the exit code it must return (default 0)
+#   ~ REGEX           some line of its output must match (extended regex)
+#   !~ REGEX          no line of its output may match
+#   % unchanged PARTS the host snapshot parts (packages pacman tree sums state)
+#                     that must be identical before and after it
+#
+# Blank lines and lines starting with `#` are ignored. Output is kept in
+# t-NAME.out. A command with no `@` before it is named step-N.
+
+TRANSCRIPT_DIR="$HOME/work"
+t_index=0
+t_name="" t_command="" t_exit=0 t_unchanged=""
+t_match=() t_reject=()
+
+transcript_reset() {
+  t_name="" t_command="" t_exit=0 t_unchanged=""
+  t_match=() t_reject=()
+}
+
+# Runs the command gathered so far, if there is one, and records its checks.
+transcript_flush() {
+  [[ -z "$t_command" ]] && return 0
+  t_index=$((t_index + 1))
+  local name="${t_name:-step-$t_index}" id file code pattern missing=() present=()
+  id="transcript:$name"
+  file="$OUT/t-$name.out"
+
+  log "\$ $t_command"
+  [[ -n "$t_unchanged" ]] && snapshot "before-t-$name"
+  (cd "$TRANSCRIPT_DIR" && S="$SCENARIO_DIR" exec bash -c "$t_command") >"$file" 2>&1 </dev/null
+  code=$?
+  [[ -n "$t_unchanged" ]] && snapshot "after-t-$name"
+  sed 's/^/    | /' "$file"
+
+  if [[ "$code" == "$t_exit" ]]; then
+    check "$id:exit" pass ""
+  else
+    check "$id:exit" fail "exit $code, expected $t_exit (see t-$name.out)"
+  fi
+
+  for pattern in "${t_match[@]}"; do
+    grep -Eq -- "$pattern" "$file" || missing+=("$pattern")
+  done
+  for pattern in "${t_reject[@]}"; do
+    grep -Eq -- "$pattern" "$file" && present+=("$pattern")
+  done
+  if ((${#t_match[@]} + ${#t_reject[@]} > 0)); then
+    if ((${#missing[@]} + ${#present[@]} == 0)); then
+      check "$id:output" pass ""
+    else
+      check "$id:output" fail "no line matches: ${missing[*]:-(none)}; a line matches: ${present[*]:-(none)} (see t-$name.out)"
+    fi
+  fi
+
+  if [[ -n "$t_unchanged" ]]; then
+    # shellcheck disable=SC2086
+    compare_snapshots "$id" "before-t-$name" "after-t-$name" $t_unchanged
+  fi
+  transcript_reset
+}
+
+run_transcript() {
+  local file=$1 line
+  mkdir -p "$TRANSCRIPT_DIR"
+  transcript_reset
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      '' | '#'*) ;;
+      '@ '*) transcript_flush; t_name="${line#@ }" ;;
+      '$ '*) [[ -n "$t_command" ]] && transcript_flush; t_command="${line#\$ }" ;;
+      '= '*) t_exit="${line#= }" ;;
+      '~ '*) t_match+=("${line#\~ }") ;;
+      '!~ '*) t_reject+=("${line#!\~ }") ;;
+      '% unchanged '*) t_unchanged="${line#% unchanged }" ;;
+      *) check "transcript:syntax" fail "cannot read transcript line: $line" ;;
+    esac
+  done <"$file"
+  transcript_flush
 }
 
 # --- hooks -------------------------------------------------------------------
@@ -340,8 +440,8 @@ if has_stage reapply; then
   expect_output reapply "$EXPECT_REAPPLY_OUTPUT"
   # A converged host leaves a second apply nothing to do. The snapshots below
   # cannot see a command that ran and happened to change nothing, and the
-  # summary can: it has to say `0 ok`.
-  executed="$(summary_count reapply ok)"
+  # summary can: it has to say `0 changed`.
+  executed="$(summary_count reapply changed)"
   if [[ "$executed" == "$EXPECT_REAPPLY_EXECUTED" ]]; then
     check "reapply:nothing-executed" pass ""
   else
@@ -383,6 +483,15 @@ if has_stage drift; then
   fi
 
   run_assertions final
+fi
+
+if has_stage transcript; then
+  log "== transcript"
+  if [[ -f "$SCENARIO_DIR/transcript" ]]; then
+    run_transcript "$SCENARIO_DIR/transcript"
+  else
+    check "transcript:syntax" fail "the scenario has no transcript file"
+  fi
 fi
 
 cp -R "$STATE_DIR" "$OUT/state" 2>/dev/null || true

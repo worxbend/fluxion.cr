@@ -24,17 +24,20 @@ module Fluxion::CLI
     @force = false
 
     def register(parser : OptionParser) : Nil
-      parser.on("--output=PATH", "Where to write the snapshot") { |value| @output_path = value }
+      parser.on("-o PATH", "--output=PATH", "Where to write the snapshot") { |value| @output_path = value }
       parser.on("--force", "Overwrite an existing file") { @force = true }
     end
 
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
       output = @output_path
-      raise Failure.invalid_input("Specify --output") unless output
+      unless output
+        raise Failure.invalid_input("Say where to write the snapshot: fluxion snapshot --output snapshot.json")
+      end
 
       runner = deps.runner
       facts = deps.host_facts
+      inventory = HostInventory.new(runner, facts)
 
       snapshot = {
         "fluxionVersion" => VERSION,
@@ -50,9 +53,14 @@ module Fluxion::CLI
         "packageManagers" => PackageManager.values.select { |manager| Host.command_exists?(manager.command) }
           .map(&.config_name),
         "packages" => packages(runner, facts),
-        "flatpaks" => lines(runner, ["flatpak", "list", "--app", "--columns=application"]),
-        "shell"    => ENV["SHELL"]?,
-        "tools"    => %w[git curl gpg systemctl flatpak cargo npm go pipx uv]
+        # The two lists a profile is written from: what somebody asked for, as
+        # opposed to what came along as a dependency, split by where it can be
+        # installed from. `packages` above is everything, dependencies included.
+        "explicitPackages" => inventory.native_packages,
+        "foreignPackages"  => inventory.foreign_packages,
+        "flatpaks"         => lines(runner, ["flatpak", "list", "--app", "--columns=application"]),
+        "shell"            => ENV["SHELL"]?,
+        "tools"            => %w[git curl gpg systemctl flatpak cargo npm go pipx uv]
           .select { |tool| Host.command_exists?(tool) },
       }
 

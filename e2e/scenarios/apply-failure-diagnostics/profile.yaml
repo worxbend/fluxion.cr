@@ -1,0 +1,33 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-diagnostics
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: work
+      steps:
+        - name: scripts
+          kind: commands
+          spec:
+            commands:
+              - name: quiet-success
+                run: "echo quiet-success-output"
+              - name: noisy-failure
+                run: "for i in $(seq 1 40); do echo \"noise line $i\"; done; echo 'fatal: the disk is on fire' >&2; exit 7"
+        - name: packages
+          kind: pacman-packages
+          spec:
+            packages:
+              - fluxion-e2e-no-such-package
+    - name: after
+      dependsOn: [work]
+      steps:
+        - name: never-runs
+          kind: commands
+          spec:
+            commands:
+              - name: touch-after
+                run: "touch $HOME/after-ran"

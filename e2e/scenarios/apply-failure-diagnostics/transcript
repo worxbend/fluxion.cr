@@ -1,0 +1,62 @@
+# Without any flag, a failure names the command, its exit code and the end of
+# its output; a success stays one quiet line.
+@ plain
+$ fluxion apply -c "$S/profile.yaml"
+= 5
+~ quiet-success .*ok
+!~ quiet-success-output
+~ noisy-failure .*failed \(exit 7\)
+~ ^ +\$ .*seq 1 40
+~ noise line 40$
+~ fatal: the disk is on fire
+!~ noise line 5$
+~ earlier lines are in the run log
+~ fluxion-e2e-no-such-package .*failed \(exit 1\)
+~ ^ +\$ sudo pacman -S .*fluxion-e2e-no-such-package
+~ target not found: fluxion-e2e-no-such-package
+~ ^Summary: 1 changed · 0 unchanged · 0 skipped · 2 failed$
+~ ^Failed items:$
+~ scripts/noisy-failure \(exit 7\)
+~ ^Failed phases: work$
+~ ^Blocked phases: after$
+~ ^Log: /home/tester/\.local/state/fluxion/runs/.*e2e-diagnostics.*\.log$
+
+# The log holds what the screen left out.
+@ log-has-the-whole-run
+$ cat "$HOME"/.local/state/fluxion/runs/*.log
+~ ^# profile: e2e-diagnostics$
+~ quiet-success-output
+~ noise line 5$
+~ item scripts/noisy-failure: FAILED \(exit 7\)
+~ phase after: blocked by work
+~ ^# exit code: 5$
+
+@ log-is-private
+$ stat -c '%a' "$HOME/.local/state/fluxion/runs" "$HOME"/.local/state/fluxion/runs/*.log
+~ ^700$
+~ ^600$
+!~ ^6[0-9][1-9]$
+
+@ show-output-streams-everything
+$ fluxion apply -c "$S/profile.yaml" --show-output
+= 5
+~ quiet-success-output
+~ noise line 5$
+
+@ json-document
+$ fluxion apply -c "$S/profile.yaml" --format json > run.json; echo "exit=$?"; jq -e '.exitCode == 5 and .ok == false and .mode == "apply" and .profileName == "e2e-diagnostics" and .summary.changed == 1 and .summary.failed == 2 and .blockedPhases == ["after"] and (.logFile | test("/runs/")) and ([.items[] | select(.key == "noisy-failure")][0] | .result == "failed" and .exitCode == 7 and .step == "scripts" and .phase == "work" and (.outputTail | length) > 0)' run.json
+~ ^exit=5$
+~ ^true$
+
+@ ndjson-stream
+$ fluxion apply -c "$S/profile.yaml" --format ndjson > run.ndjson; echo "exit=$?"; jq -s -e 'all(.[]; has("event")) and (.[-1].event == "summary") and (.[-1].exitCode == 5) and any(.[]; .event == "item-completed" and .key == "noisy-failure" and .result == "failed") and any(.[]; .event == "item-output" and .line == "noise line 5") and any(.[]; .event == "phase-blocked" and .phase == "after")' run.ndjson
+~ ^exit=5$
+~ ^true$
+
+@ dry-run-json
+$ fluxion dry-run -c "$S/profile.yaml" --format json | jq -e '.mode == "dry-run" and .exitCode == 0 and .summary.wouldRun == 4 and .logFile == null and ([.items[] | .result] | unique == ["would-run"])'
+~ ^true$
+
+@ dry-run-leaves-no-log
+$ rm -rf "$HOME/.local/state/fluxion" && fluxion dry-run -c "$S/profile.yaml" >/dev/null && test ! -e "$HOME/.local/state/fluxion" && echo no-log
+~ ^no-log$

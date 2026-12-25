@@ -15,11 +15,24 @@ keeps Fluxion out of files it has no business touching.
 Start from the machine you are on:
 
 ```bash
-fluxion generate --output ~/.config/fluxion/default.yaml --preset developer
+fluxion generate --preset developer
 ```
 
-That is deliberately plain — a starting point to edit, not a finished profile.
-Open it and change the package list to what you actually want.
+That writes `~/.config/fluxion/default.yaml`, creating the directory, and
+every command below finds it there without a flag. It is deliberately plain —
+a starting point to edit, not a finished profile. Open it and change the
+package list to what you actually want. `fluxion explain pacman-packages`
+prints a kind's fields and an example without leaving the terminal.
+
+A profile kept somewhere else — a dotfiles repository, say — is found as
+`./fluxion.yaml` in the current directory, or through `FLUXION_CONFIG`, or
+named with `-c`.
+
+If you use zsh, bash or fish, load the completions once:
+
+```bash
+source <(fluxion completion zsh)   # in ~/.zshrc, after compinit
+```
 
 ## The loop
 
@@ -66,16 +79,24 @@ the step a `probeCommand` if you want the machine asked instead.
 fluxion status            # everything
 fluxion status --missing  # just what is left
 fluxion diff              # only what differs from this machine
+fluxion diff --exit-code  # for a script: 0 in sync, 10 when something differs
 ```
+
+When a run fails, the failing command and the end of its output are printed
+under the item, and the whole run — every line every command printed — is in
+the log whose path closes the summary (`~/.local/state/fluxion/runs/`).
 
 ## Starting from an existing machine
 
 If your machine is already set up and you want a profile describing it:
 
 ```bash
-fluxion import packages --from-host --output packages.yaml
-fluxion import flatpaks --from-host --output flatpaks.yaml
+fluxion import all                 # writes ~/.config/fluxion/default.yaml
+fluxion import all --output - | less
 ```
 
-Both produce complete, valid profiles. Prune them heavily — an import lists
+That is one complete, valid profile: the packages you installed explicitly —
+on Arch split into a `pacman-packages` step and an `aur-packages` step for
+what no repository provides — and your Flatpak apps. `fluxion diff` on the
+same machine reports nothing to do. Prune it heavily — an import lists
 everything, including things you installed once to try and never used again.

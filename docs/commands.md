@@ -4,7 +4,8 @@ Fluxion is built around a read-first workflow. The safe commands come first
 and the one that changes anything comes last:
 
 ```bash
-fluxion generate --output ~/.config/fluxion/default.yaml
+fluxion generate                 # a starter at ~/.config/fluxion/default.yaml
+fluxion import all               # ... or a profile of what this machine has
 fluxion validate                 # would this run at all?
 fluxion lint                     # is it a good profile?
 fluxion doctor                   # is this host ready?
@@ -17,8 +18,8 @@ fluxion apply                    # do it
 ## Global options
 
 ```text
--c, --config=PATH   Profile file or directory; repeat to add overlays
-                    [default: ~/.config/fluxion/default.yaml]
+-c, --config=PATH   Profile file or directory; repeat to add overlays.
+                    Without it, see "Which profile" below
     --no-tui        Plain stdout instead of the terminal UI
 -v, --verbose       More detail, including backtraces on unexpected errors
     --color         Force colour
@@ -26,6 +27,9 @@ fluxion apply                    # do it
 -h, --help          Help for a command
 -V, --version       Version
 ```
+
+Global options are accepted on either side of the command:
+`fluxion -c work.yaml apply` and `fluxion apply -c work.yaml` are the same.
 
 `-c` takes a file, which may hold several `---` documents, or a directory,
 which stands for every `*.yaml` and `*.yml` file directly inside it in name
@@ -43,10 +47,26 @@ Colour is decided from whether stdout is a terminal, honouring `NO_COLOR` and
 `FORCE_COLOR`. Output piped into a file or a pager is plain automatically, so
 it is safe to parse without passing a flag.
 
+### Which profile
+
+Without `-c`, the profile is the first of these that exists:
+
+1. the file `FLUXION_CONFIG` names — a variable naming a missing file is an
+   error, never a reason to fall through to the next candidate;
+2. `./fluxion.yaml`, then `./fluxion.yml`, in the current directory — so
+   `cd ~/dotfiles && fluxion apply` works with no flag at all;
+3. `$XDG_CONFIG_HOME/fluxion/default.yaml`, which is
+   `~/.config/fluxion/default.yaml` unless you set the variable.
+
+A profile found this way is named on stderr (`Using profile PATH (…)`), so it
+is never a surprise and `--format json` on stdout stays parseable. When none
+exists the error lists everywhere that was looked.
+
 ## Environment
 
 | Variable | Effect |
 |---|---|
+| `FLUXION_CONFIG` | The profile to use when `-c` is not given |
 | `NO_COLOR` | Set to anything and colour goes away |
 | `FORCE_COLOR` | Colour even when the output is a pipe |
 | `FLUXION_SPINNER` | Which animation marks work in flight — see [`spinners`](#spinners) |
@@ -70,6 +90,7 @@ Scripts branch on these, so they are fixed:
 | 3 | The profile could not be loaded or did not validate |
 | 4 | Local filesystem or stream failure |
 | 5 | Something outside Fluxion failed |
+| 10 | `diff --exit-code` or `status --exit-code` found a difference — an answer, not an error |
 | 75 | Stopped at an explicit checkpoint — not a failure |
 | 77 | A step needs root and sudo would not grant it; nothing was changed — see [privileges](privileges.md) |
 | 130 | Stopped at a safe boundary after an interrupt |
@@ -105,14 +126,18 @@ fluxion apply --force --phase dotfiles
 --profile=NAME            State name [default: the profile's metadata.name]
 --allow-foreign-steps     Run steps whose package manager this host does not use
 --allow-root              Apply to root's own account when run as root
+--format=FORMAT           text (default), json, ndjson
 ```
+
+`--phase` or `--from-phase` naming a phase the profile does not have exits 2
+before anything runs.
 
 ### `apply` converges
 
 `apply` is safe to run as often as you like. Before it runs an item it asks
 the host whether the item is already satisfied, and skips it when it is; a
 second `apply` of a machine that already matches the profile executes nothing
-and ends with `Summary: 0 ok · 0 failed · N skipped`.
+and ends with `Summary: 0 changed · N unchanged · 0 skipped · 0 failed`.
 
 | The item | What decides |
 |---|---|
@@ -176,6 +201,88 @@ Resume with: fluxion apply -c /home/me/workstation.yaml
 It is the same `apply`: what is done is skipped, a checkpoint that has already
 stopped a run is passed, and the steps after it — in the same phase and in
 later ones — run. A third `apply` has nothing left to do and exits 0.
+
+### What a run prints
+
+Each item is one line. A success stays one line; a command's own output is
+shown only with `--show-output`. A failure is followed, with no flag needed, by
+the command that failed and the last twenty lines it printed:
+
+```text
+[PHASE] base
+  core-tools
+    ▸ git ... ✔ ok (3.2s)
+    ▸ no-such-package ... ✘ failed (exit 1)
+        $ sudo pacman -S --needed --noconfirm no-such-package
+        error: target not found: no-such-package
+[FAIL] phase base
+[BLOCK] desktop waits for base
+
+Summary: 1 changed · 0 unchanged · 0 skipped · 1 failed
+Failed items:
+  ✘ core-tools/no-such-package (exit 1)
+Failed phases: base
+Blocked phases: desktop
+Log: /home/you/.local/state/fluxion/runs/20261225T122123Z-workstation-55.log
+```
+
+The summary always shows the same four counts:
+
+| Count | Means |
+|---|---|
+| changed | Items this run carried out |
+| unchanged | Items left alone because they are already in place: the host has them, or state records a command with no probe as done. See [`apply` converges](#apply-converges). |
+| skipped | Entries a `when` excluded on this host, whether that was known when the profile was read or found out when the run reached them |
+| failed | Items that failed; the phases they failed and the phases that waited on those are listed below |
+
+A phase with no steps for this host is one line, `[SKIP] name has no steps
+for this host`. A dry run shows `would run` in place of `changed`. A wait for another process
+holding the package manager's lock is always shown, so it cannot be mistaken
+for a hang.
+
+### The run log
+
+Every `apply` that may change the host writes a log to
+`$XDG_STATE_HOME/fluxion/runs/` (`~/.local/state/fluxion/runs/`), mode 0600:
+every phase, step and item, every line a command printed, and every outcome
+with its exit code. Its path is printed when the run failed (always with
+`-v`), after the terminal UI as well as in plain mode — when the UI closes,
+the summary, the failed items with their command and output, and the log path
+are left on the normal screen. The newest fifty logs are kept. A dry run
+writes none.
+
+### Machine-readable runs
+
+`--format json` prints nothing but one document when the run ends; `--format
+ndjson` prints one object per event as it happens and closes with a `summary`
+event. Both imply `--no-tui`, and work for `dry-run` too.
+
+```bash
+fluxion apply --format json | jq '.summary, (.items[] | select(.result == "failed"))'
+```
+
+```json
+{
+  "profileName": "workstation", "configPath": "/home/you/.config/fluxion/default.yaml",
+  "mode": "apply", "exitCode": 5, "ok": false,
+  "summary": {"changed": 1, "unchanged": 0, "skipped": 0, "failed": 1, "wouldRun": 0, "paused": 0, "blockedPhases": 1},
+  "failedPhases": ["base"], "blockedPhases": ["desktop"], "nextPhase": null,
+  "logFile": "/home/you/.local/state/fluxion/runs/20261225T122123Z-workstation-55.log",
+  "items": [
+    {"phase": "base", "step": "core-tools", "key": "git", "result": "changed", "elapsedMs": 3200, "version": null},
+    {"phase": "base", "step": "core-tools", "key": "no-such-package", "result": "failed", "exitCode": 1,
+     "message": "…", "elapsedMs": 400, "outputTail": ["error: target not found: no-such-package"]}
+  ]
+}
+```
+
+An item's `result` is `changed`, `unchanged`, `skipped`, `failed`, `would-run`
+or `paused`; `step` and `key` are the same values `status`, `diff` and `plan`
+print for it.
+
+A run with a failed item exits 5 even when it also reached a checkpoint: 75
+tells a wrapper to carry on after the next login, and it must not do that over
+a failed step.
 
 With a real terminal on both ends, `apply` opens the selector first — see
 [the terminal UI](#the-terminal-ui). Use `--no-tui` for plain output, which
@@ -325,11 +432,15 @@ as `would run`. On a converged host the summary reads `0 would run`.
 
 ```bash
 fluxion dry-run -c workstation.yaml
+fluxion dry-run --phase base --format json
 ```
 
 A step guarded by `when: commands:` on a tool an earlier step would install is
 shown as skipped `(yet; asked again when an apply gets here)`: a preview
 installs nothing, so it cannot know.
+
+It takes `apply`'s options, writes no state and no run log, and never exits
+75.
 
 A separate command rather than a flag alias, because it is the one people
 reach for first and it should not be one character away from a real run.
@@ -370,6 +481,10 @@ appear under their generated names, overlays have been merged in, and what a
 `when`, an `enabled: false` or an unmatched overlay left out is listed under
 "Skipped entries" with the reason. A package declared `state: absent` is
 listed as `remove NAME`.
+
+The JSON document opens with `profileName` and `configPath`, like every other
+report, and each item carries the `key` and `type` that `status`, `diff` and
+`apply --format json` use for it.
 
 ## `render`
 
@@ -434,10 +549,13 @@ fluxion status --summary --format json
 --state-only      Only state entries the profile no longer declares
 --version-drift   Only items whose live version differs from state
 --failed          Missing, unknown, and version-drift together
---exit-code       Exit 1 when anything is missing, unknown or drifted
+--exit-code       Exit 10 when the host does not match the profile
 --format=FORMAT   text (default), json
 --profile=NAME    State name [default: the profile's metadata.name]
 ```
+
+The JSON document is `profileName`, `configPath`, `inSync`, `summary` and
+`items`; `--summary` leaves `items` out.
 
 The filters are not combinable: each answers one question, and intersecting
 them produces a set nobody asked for.
@@ -468,25 +586,45 @@ Only what differs from this host, grouped by what would happen.
 ```bash
 fluxion diff
 fluxion diff --format json
-fluxion diff --exit-code && echo "in sync"
+fluxion diff --exit-code && echo "this machine matches its profile"
 ```
 
-`--exit-code` exits 1 when anything the profile declares is missing, unknown
-or drifted, and 0 when the host matches the profile. State-only entries —
-records of items the profile no longer declares — are listed but do not
-count: they are nothing an `apply` would act on.
+```text
+--exit-code       Exit 10 when the host does not match the profile
+--format=FORMAT   text (default), json
+--profile=NAME    State name [default: the profile's metadata.name]
+```
+
+Without `--exit-code` both `diff` and `status` exit 0 whatever they find:
+printing a difference is not a failure. With it, anything the profile
+declares that is missing, unknown or drifted exits 10 — a code no failure
+uses, so a profile that cannot be loaded (3) is never mistaken for a machine
+in sync (0) or one that has drifted (10). State-only entries — records of
+items the profile no longer declares — are listed but do not count: they are
+nothing an `apply` would act on. The JSON document is `profileName`,
+`configPath`, `inSync`, `summary` and `changes`, and `inSync` is the same
+verdict.
 
 ## `explain`
 
-Why one phase or item would run or skip.
+The fields of a step kind, or why one phase or item of your profile would run
+or skip.
 
 ```bash
+fluxion explain pacman-packages   # fields and an example; needs no profile
+fluxion explain when              # a part of the profile that is not a kind
 fluxion explain --phase development
 fluxion explain --item git
 ```
 
-Exactly one of `--phase` or `--item`. Items match on either their key or their
-display name, so whichever one another command printed will work.
+Exactly one of a kind or topic, `--phase`, or `--item`. A kind prints its
+section of [the schema reference](config-schema.md), which is compiled into
+the binary, so the terminal and the documentation cannot disagree. The topics
+are `profile`, `target`, `policy`, `vars`, `phases`, `step`, `when` and
+`sources`. A misspelt name is answered with the nearest one.
+
+Items match on either their key or their display name, so whichever one
+another command printed will work.
 
 ## `doctor`
 
@@ -494,11 +632,27 @@ Whether this host can run this profile.
 
 ```bash
 fluxion doctor
+fluxion doctor --format json
 ```
 
-Checks the config, host detection, the state directory, `sudo`, every command
-the profile's steps require, configured shells, and that each delegated
-installer config exists. Any failing check exits 5.
+Checks the config, host detection, whether `sudo` can escalate without a
+prompt, the state directory, free disk space, that a package mirror is
+reachable, every command the profile's steps require, configured shells, and
+that each delegated installer config exists. Any failing check exits 5, and a
+check that is not a pass says what to do about it.
+
+On Arch and its derivatives it also reads pacman's own state:
+
+| Check | Fails or warns when |
+|---|---|
+| pacman lock | `/var/lib/pacman/db.lck` exists. A failure if no package manager is running — an interrupted run left it, and the fix is printed — a warning if one is. |
+| pacman keyring | `/etc/pacman.d/gnupg` was never initialised. |
+| keyring packages | A `*-keyring` package was last installed more than 120 days ago, so newer packages may fail signature checks. |
+| package databases | The sync databases are missing or more than 14 days old, so installs can fail with 404. |
+
+A command the profile itself installs — `flatpak` from a package step, used
+by a later Flatpak step — is a warning, not a failure: that is what a fresh
+machine looks like.
 
 The host checks include the facts `when` rules match against — hostname, GPU
 vendor, chassis, virtualization — as [`fluxion facts`](#facts) prints them.
@@ -578,7 +732,11 @@ kind accepts.
 ```bash
 fluxion kinds
 fluxion kinds --format json
+fluxion kinds aur-packages        # that kind's fields and an example
 ```
+
+`fluxion kinds KIND` (or `--describe KIND`) is the same answer as
+`fluxion explain KIND`.
 
 Takes no config file: the answer is a property of the build. It reads the same
 registry `validate` checks against, so the documented list cannot drift from
@@ -763,17 +921,22 @@ Steps a `when` guard excludes on this host are not checked.
 A starter profile for this machine.
 
 ```bash
-fluxion generate --output ~/.config/fluxion/default.yaml
+fluxion generate                          # ~/.config/fluxion/default.yaml
 fluxion generate --os fedora --preset developer --output starter.yaml
+fluxion generate --output - | less        # to stdout
 ```
 
 ```text
---os=NAME         auto (default), fedora, arch, opensuse, debian
---preset=NAME     minimal (default), developer, desktop
---profile=NAME    Profile name [default: starter]
---output=PATH     Where to write it (required)
---force           Overwrite an existing file
+--os=NAME           auto (default), fedora, arch, opensuse, debian
+--preset=NAME       minimal (default), developer, desktop
+--profile=NAME      Profile name [default: starter]
+-o, --output=PATH   Where to write it, or - for stdout
+                    [default: ~/.config/fluxion/default.yaml]
+--force             Overwrite an existing file
 ```
+
+Missing directories on the way to the output are created, private to you. An
+existing file is never overwritten without `--force`.
 
 Deliberately free of personal defaults: it produces something to read and
 edit, not something to run unexamined.
@@ -788,6 +951,9 @@ fluxion snapshot --output snapshot.json
 
 Records `/etc/os-release` fields, detected package managers, installed package
 names, Flatpak apps, the default shell, and which common tools are present.
+`packages` is everything installed, dependencies included; `explicitPackages`
+and `foreignPackages` are the two lists a profile is written from — what was
+asked for, split into what the repositories provide and what they do not.
 
 It does not read shell history, dotfile contents, or credentials: a snapshot is
 something people paste into issues.
@@ -797,15 +963,37 @@ something people paste into issues.
 Turns what is installed into a profile.
 
 ```bash
-fluxion import packages --from-host --output packages.yaml
-fluxion import flatpaks --from-host --output flatpaks.yaml
+fluxion import all                        # ~/.config/fluxion/default.yaml
+fluxion import packages --output packages.yaml
+fluxion import flatpaks --output - | less
 ```
 
-The output is a complete, valid profile — so it can be validated and previewed
-immediately — and the phase inside it lifts straight into an existing profile.
+```text
+-o, --output=PATH   Where to write it, or - for stdout
+                    [default: ~/.config/fluxion/default.yaml]
+--force             Overwrite an existing file
+--from-host         Accepted for older scripts; the host is the only source
+```
 
-Review it before applying. On Arch it lists explicitly installed packages only,
-because a fragment enumerating every transitive dependency is unusable.
+| Subcommand | What it writes |
+|---|---|
+| `all` | Packages and Flatpak apps, as two phases of one profile |
+| `packages` | The package steps alone |
+| `flatpaks` | One `flatpak-packages` step per remote the apps came from |
+
+The output is a complete profile that validates as it stands, and on the
+machine it was read from `diff` reports nothing to do.
+
+On Arch the packages are split by where they can be installed from. The
+explicitly installed packages the repositories provide (`pacman -Qqen`) go in
+a `pacman-packages` step. The explicitly installed foreign ones
+(`pacman -Qqem` — the AUR, a local build) go in an `aur-packages` step naming
+the helper that is installed, paru before yay. With no helper installed that
+step could not run, so it is written commented out, with the reason above it.
+Dependencies are never listed.
+
+Review it before applying: an import lists everything, including what you
+installed once to try.
 
 `import flatpaks` reads the system-wide and the per-user installation
 separately and writes a `flatpak-packages` step for each one that has
@@ -865,3 +1053,21 @@ fluxion remote-ls --all --format json
 --all            Include entries written for other distributions
 --format=FORMAT  text (default), json
 ```
+
+## `completion`
+
+A completion script for your shell, printed by the binary so it always
+matches the binary.
+
+```bash
+fluxion completion zsh > ~/.zfunc/_fluxion     # with fpath+=~/.zfunc before compinit
+source <(fluxion completion zsh)               # or from ~/.zshrc, after compinit
+source <(fluxion completion bash)              # in ~/.bashrc
+fluxion completion fish > ~/.config/fish/completions/fluxion.fish
+```
+
+Without an argument it writes the script for `$SHELL`. The script completes
+commands, subcommands, every flag of each, the values of flags that have a
+fixed set (`--format`, `--preset`), file names where a flag takes a path, and
+kind names for `kinds` and `explain`. It is generated from the option parsers
+the commands run, so a new flag is completed the day it is added.

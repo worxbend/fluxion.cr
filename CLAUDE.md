@@ -51,6 +51,10 @@ mkdir e2e/scenarios/my-thing        # profile.yaml + assert.sh
 less .dev/e2e/latest/my-thing/runner.log
 ```
 
+A command outside that pipeline — `generate`, `import`, `doctor`, a flow of
+several — is tested with a `transcript` file in the scenario: commands, each
+with the exit code and output it must produce.
+
 The test user has passwordless sudo and Fluxion gets no terminal, unless
 `scenario.conf` says `SUDO=password` (sudo asks for `$E2E_SUDO_PASSWORD`) and
 `APPLY_TTY=1` (the applies run on a pty and the password is typed).

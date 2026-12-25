@@ -2,6 +2,7 @@ require "spec"
 require "../src/fluxion"
 require "./support/profile_helpers"
 require "./support/registry_helpers"
+require "./support/cli_helpers"
 
 # Specs describe hosts they are not running on, through a fake runner. Whether
 # systemd is PID 1 is read from the real filesystem, though, so without this

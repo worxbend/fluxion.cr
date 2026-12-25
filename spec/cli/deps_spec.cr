@@ -115,7 +115,7 @@ describe Fluxion::CLI::Deps do
 
           result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
           runner.ran?("true").should be_true
-          result.stdout.should contain("1 ok")
+          result.stdout.should contain("1 changed")
         end
       end
     end

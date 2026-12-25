@@ -104,7 +104,7 @@ describe Fluxion::CLI::ApplyCommand do
       second = invoke(["apply", "--no-tui"], ONE_OFF, store, runner)
 
       second.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
-      second.stdout.should contain("Summary: 0 ok · 0 failed · 1 skipped")
+      second.stdout.should contain("Summary: 0 changed · 1 unchanged · 0 skipped · 0 failed")
       runner.ran?("echo once").should be_false
     end
   end
@@ -116,7 +116,7 @@ describe Fluxion::CLI::ApplyCommand do
       runner = Fluxion::Executor::FakeShellRunner.new
       forced = invoke(["apply", "--no-tui", "--force"], ONE_OFF, store, runner)
 
-      forced.stdout.should contain("Summary: 1 ok")
+      forced.stdout.should contain("Summary: 1 changed")
       runner.ran?("echo once").should be_true
     end
   end
@@ -159,7 +159,7 @@ describe Fluxion::CLI::ApplyCommand do
       result = invoke(["apply", "--no-tui", "--probe-only"], ONE_OFF, store, runner)
 
       # It used to probe nothing and list every item as "would run".
-      result.stdout.should contain("Summary: 0 ok · 0 failed · 1 skipped")
+      result.stdout.should contain("Summary: 0 would run · 1 unchanged · 0 skipped · 0 failed")
       runner.ran?("echo once").should be_false
     end
   end
@@ -302,12 +302,12 @@ describe Fluxion::CLI::StatusCommand do
     end
   end
 
-  it "exits 1 under --exit-code while something differs, and 0 otherwise" do
+  it "exits 10 under --exit-code while something differs, and 0 otherwise" do
     pending! "apply refuses to run as root" if Fluxion::Host.root?
 
     with_state do |store|
-      invoke(["diff", "--exit-code"], ONE_OFF, store).exit_code.should eq(Fluxion::CLI::ExitCode::GeneralFailure)
-      invoke(["status", "--exit-code"], ONE_OFF, store).exit_code.should eq(Fluxion::CLI::ExitCode::GeneralFailure)
+      invoke(["diff", "--exit-code"], ONE_OFF, store).exit_code.should eq(Fluxion::CLI::ExitCode::ChangesPending)
+      invoke(["status", "--exit-code"], ONE_OFF, store).exit_code.should eq(Fluxion::CLI::ExitCode::ChangesPending)
       # Without the flag the listing is all that was asked for.
       invoke(["diff"], ONE_OFF, store).exit_code.should eq(Fluxion::CLI::ExitCode::Success)
 

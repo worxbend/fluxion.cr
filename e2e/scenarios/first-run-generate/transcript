@@ -1,0 +1,63 @@
+# The first minutes of a new user on a fresh CachyOS box: nothing exists yet,
+# not even ~/.config/fluxion, and every documented command has to work as
+# written.
+
+@ no-profile-yet
+$ fluxion validate
+= 3
+~ No profile found
+~ fluxion generate
+
+@ generate
+$ fluxion generate
+~ Generated profile: /home/tester/.config/fluxion/default.yaml
+~ fluxion validate
+
+@ generated-file-is-private-dir
+$ stat -c '%a %U' "$HOME/.config/fluxion" && test -f "$HOME/.config/fluxion/default.yaml"
+~ ^700 tester$
+
+@ generate-refuses-to-clobber
+$ fluxion generate
+= 2
+~ already exists
+~ --force
+
+@ validate
+$ fluxion validate
+~ Config is valid
+
+@ lint
+$ fluxion lint
+~ Quality score
+
+@ doctor
+$ fluxion doctor
+~ \[pass\] config file
+
+@ plan
+$ fluxion plan
+~ Execution plan for: starter
+
+@ dry-run
+$ fluxion dry-run
+% unchanged packages pacman state
+~ ^Summary: 
+
+@ apply
+$ fluxion apply
+~ ^Summary: .* 0 failed
+
+@ diff-after-apply
+$ fluxion diff --exit-code
+~ No changes
+
+@ generate-into-a-new-directory
+$ fluxion generate --preset developer --output "$HOME/profiles/new/dev.yaml" && fluxion validate -c "$HOME/profiles/new/dev.yaml"
+~ Config is valid
+
+
+@ generate-to-stdout-is-yaml
+$ fluxion generate --output - | head -n 3
+~ ^apiVersion: initkit.io/v1alpha1$
+!~ Generated profile

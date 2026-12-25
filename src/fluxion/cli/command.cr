@@ -9,11 +9,31 @@ module Fluxion::CLI
     property? no_tui : Bool = false
     property? verbose : Bool = false
 
+    # Set once the discovered profile path has been printed, so a command that
+    # loads the profile twice says so once.
+    property? profile_announced : Bool = false
+
     # Colour override. Nil leaves the automatic terminal detection alone.
     property color : Bool? = nil
 
+    # Which profile this invocation uses and why; see `ProfileLocator`. Asked
+    # once, so the answer cannot change between two reads in one command.
+    # With several `-c` it is the first: the base the others are laid over.
+    def profile_location : ProfileLocation
+      @profile_location ||= ProfileLocator.locate(@config_paths.first?)
+    end
+
+    @profile_location : ProfileLocation?
+
+    # Every path the profile is composed from: what `-c` named, or the one
+    # profile that was found when it named nothing.
     def resolved_config_paths : Array(String)
-      @config_paths.empty? ? [Config::Loader.default_path] : @config_paths
+      @config_paths.empty? ? [profile_location.path] : @config_paths
+    end
+
+    # The base profile, for output that names a single path.
+    def resolved_config_path : String
+      profile_location.path
     end
 
     def explicit_config? : Bool
@@ -29,8 +49,10 @@ module Fluxion::CLI
 
     def register(parser : OptionParser) : Nil
       parser.on("-c PATH", "--config=PATH",
-        "Profile file or directory; repeat to add overlays [default: ~/.config/fluxion/default.yaml]") do |value|
+        "Profile file or directory; repeat to add overlays " \
+        "[default: $FLUXION_CONFIG, ./fluxion.yaml, ~/.config/fluxion/default.yaml]") do |value|
         @config_paths << value
+        @profile_location = nil
       end
       parser.on("--no-tui", "Use plain stdout instead of the terminal UI") { @no_tui = true }
       parser.on("-v", "--verbose", "More detailed output") { @verbose = true }
@@ -49,6 +71,7 @@ module Fluxion::CLI
     Table
     Tree
     Json
+    Ndjson
     Mermaid
     Dot
     Markdown
@@ -112,6 +135,12 @@ module Fluxion::CLI
       "fluxion #{name} [options]"
     end
 
+    # The words this command's first positional argument may be, for shell
+    # completion. Empty when it takes none, or anything.
+    def positional_choices : Array(String)
+      [] of String
+    end
+
     # Command-specific flags. The base registers nothing.
     def register(parser : OptionParser) : Nil
     end
@@ -119,7 +148,20 @@ module Fluxion::CLI
     # Parses `arguments`, returning the leftover positional ones.
     protected def parse(arguments : Array(String)) : Array(String)
       positional = [] of String
-      parser = OptionParser.new do |options|
+      parser = option_parser
+      parser.unknown_args { |before, after| positional = before + after }
+      parser.parse(arguments.dup)
+      @globals.apply_color!
+      positional
+    end
+
+    # The parser for this command's flags and the global ones.
+    #
+    # Public because `completion` reads the flags back out of it: the shell
+    # completions are generated from the parsers that accept the flags, so the
+    # two cannot drift apart.
+    def option_parser : OptionParser
+      OptionParser.new do |options|
         options.banner = "Usage: #{usage}\n\n#{summary}\n"
         register(options)
         @globals.register(options)
@@ -127,19 +169,17 @@ module Fluxion::CLI
           @output.puts options
           raise HelpRequested.new
         end
-        options.unknown_args { |before, after| positional = before + after }
-        options.invalid_option { |flag| raise Failure.invalid_input("Unknown option: '#{flag}'\n\n#{options}") }
-        options.missing_option { |flag| raise Failure.invalid_input("Missing value for '#{flag}'") }
+        options.invalid_option do |flag|
+          raise Failure.invalid_input(
+            "Unknown option '#{flag}' for 'fluxion #{name}'. Run 'fluxion #{name} --help' to see what it accepts.")
+        end
+        options.missing_option { |flag| raise Failure.invalid_input("Option '#{flag}' needs a value") }
       end
-
-      parser.parse(arguments.dup)
-      @globals.apply_color!
-      positional
     end
 
     # Loads the profile, turning validation failures into a configuration exit.
     protected def load_profile : Profile
-      profile = Config::Loader.load(@globals.resolved_config_paths, deps.host_facts)
+      profile = Config::Loader.load(announced_config_paths, deps.host_facts)
       # Here as well as in the orchestrator, so the probes `status` and `diff`
       # run see the directories the profile's steps export, as `apply` does.
       Executor::RunEnvironment.declare(profile)
@@ -170,7 +210,20 @@ module Fluxion::CLI
 
     # Loads without failing on diagnostics, for the commands that report them.
     protected def load_with_diagnostics : {Profile, Array(Diagnostic)}
-      Config::Loader.load_with_diagnostics(@globals.resolved_config_paths, deps.host_facts)
+      Config::Loader.load_with_diagnostics(announced_config_paths, deps.host_facts)
+    end
+
+    # The profile paths, having said on stderr where the profile came from
+    # when the user did not name it. A profile picked up from the working
+    # directory or the environment must never be a surprise, and stderr keeps
+    # `--format json` on stdout parseable.
+    protected def announced_config_paths : Array(String)
+      location = @globals.profile_location
+      unless location.source.flag? || @globals.profile_announced?
+        @globals.profile_announced = true
+        @error_output.puts Style.dim("Using profile #{location.path} (#{location.source.label})")
+      end
+      @globals.resolved_config_paths
     end
 
     protected def format_option(parser : OptionParser, accepted : Array(Format), &block : Format ->) : Nil

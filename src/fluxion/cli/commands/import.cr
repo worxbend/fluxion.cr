@@ -1,16 +1,200 @@
 module Fluxion::CLI
-  # `fluxion import` — turn what is installed into a profile fragment.
+  # What is installed on this host, in the groups a profile declares it in.
+  #
+  # Read through the runner rather than by shelling out inline, so a spec can
+  # describe a machine it is not running on.
+  class HostInventory
+    QUERY_TIMEOUT = 30.seconds
+
+    # The AUR helpers a profile can name, in order of preference.
+    AUR_HELPERS = [PackageManager::Paru, PackageManager::Yay]
+
+    # Flatpak apps of one installation that came from one remote.
+    record FlatpakGroup, scope : FlatpakScope, remote : String, apps : Array(String)
+
+    def initialize(@runner : Executor::ShellRunner, @facts : HostFacts)
+    end
+
+    # The distribution's own package manager, or nil on a host Fluxion does
+    # not recognise.
+    def manager : PackageManager?
+      @facts.distribution.try(&.package_managers.first)
+    end
+
+    # Explicitly installed packages the configured repositories provide.
+    #
+    # On Arch that is `-Qqen`, not `-Qqe`: the plain explicit list also holds
+    # every foreign package — paru, a `-bin` or `-git` build — and `pacman -S`
+    # on one of those is "target not found", which failed the whole
+    # transaction and sent several hundred packages to be installed one
+    # process at a time.
+    def native_packages : Array(String)
+      distribution = @facts.distribution
+      return [] of String unless distribution
+      return lines(["pacman", "-Qqen"]) if distribution.arch?
+      lines(distribution.installed_query_argv(explicit_only: true))
+    end
+
+    # Explicitly installed packages no configured repository provides, which
+    # on Arch means the AUR or a local build. Empty everywhere else.
+    def foreign_packages : Array(String)
+      return [] of String unless @facts.distribution.try(&.arch?)
+      lines(["pacman", "-Qqem"])
+    end
+
+    # The helper a generated `aur-packages` step should name, or nil when none
+    # is installed.
+    def aur_helper : PackageManager?
+      AUR_HELPERS.find { |helper| @runner.command_exists?(helper.command) }
+    end
+
+    # Installed Flatpak apps, grouped by installation and by the remote each
+    # came from, because a `flatpak-packages` step installs into exactly one
+    # installation from exactly one remote.
+    #
+    # Asked per scope because the two are separate: an unscoped listing merges
+    # them, and the profile written from it installed every application
+    # system-wide, including the ones this machine has for one user only.
+    def flatpaks : Array(FlatpakGroup)
+      FlatpakScope.values.flat_map { |scope| flatpaks(scope) }
+    end
+
+    private def flatpaks(scope : FlatpakScope) : Array(FlatpakGroup)
+      rows = lines(["flatpak", "list", scope.flag, "--app", "--columns=application,origin"])
+      groups = {} of String => Array(String)
+      rows.each do |row|
+        fields = row.split(/\s+/)
+        app = fields[0]?
+        next unless app
+        (groups[fields[1]? || "flathub"] ||= [] of String) << app
+      end
+      groups.map { |remote, apps| FlatpakGroup.new(scope, remote, apps.uniq) }.sort_by!(&.remote)
+    end
+
+    # Sorted and de-duplicated: the order a package database happens to return
+    # is not information, and a sorted list diffs cleanly between two imports.
+    # A query that fails yields nothing — `pacman -Qqem` exits 1 on a machine
+    # with no foreign packages, which is an answer rather than an error.
+    private def lines(argv : Array(String)) : Array(String)
+      return [] of String unless @runner.command_exists?(argv.first)
+      result = @runner.run(Executor::Command.new(argv, timeout: QUERY_TIMEOUT))
+      return [] of String unless result.success?
+      result.stdout.lines.map(&.strip).reject(&.empty?).sort!.uniq!
+    end
+  end
+
+  # Renders a `HostInventory` as a profile that validates and whose dry run is
+  # clean on the machine it was read from.
+  class ImportDocument
+    # Words YAML reads as something other than a string when left bare.
+    YAML_KEYWORDS = %w[true false yes no on off null ~ y n]
+
+    def initialize(@name : String, @distribution : Distribution, @release : String?)
+      @phases = [] of String
+    end
+
+    def empty? : Bool
+      @phases.empty?
+    end
+
+    # The system packages phase: one step for the distribution's manager and,
+    # on Arch, one for the AUR helper.
+    def add_packages(inventory : HostInventory) : Nil
+      manager = inventory.manager
+      native = inventory.native_packages
+      return if manager.nil? || native.empty?
+
+      @phases << String.build do |io|
+        io << "    - name: packages\n"
+        io << "      steps:\n"
+        io << "        - name: native-packages\n"
+        io << "          kind: " << ProfileDocument.packages_kind(manager) << '\n'
+        io << "          spec:\n"
+        io << "            packages:\n"
+        native.each { |name| io << "              - " << ImportDocument.scalar(name) << '\n' }
+        foreign_step(io, inventory.foreign_packages, inventory.aur_helper)
+      end
+    end
+
+    def add_flatpaks(inventory : HostInventory) : Nil
+      groups = inventory.flatpaks
+      return if groups.empty?
+
+      @phases << String.build do |io|
+        io << "    - name: flatpaks\n"
+        io << "      steps:\n"
+        # The scope is part of the name only when both installations have
+        # apps, so the common machine keeps one short name per remote.
+        several = groups.map(&.scope).uniq!.size > 1
+        groups.each do |group|
+          io << "        - name: flatpaks-" << group.remote.gsub(/[^A-Za-z0-9_-]/, "-")
+          io << '-' << group.scope if several
+          io << '\n'
+          io << "          kind: flatpak-packages\n"
+          io << "          spec:\n"
+          io << "            remote: " << ImportDocument.scalar(group.remote) << '\n'
+          io << "            scope: " << group.scope << '\n'
+          io << "            apps:\n"
+          group.apps.each { |app| io << "              - " << ImportDocument.scalar(app) << '\n' }
+        end
+      end
+    end
+
+    def to_s(io : IO) : Nil
+      io << "# Generated by fluxion import from this host. Review before applying:\n"
+      io << "# remove what is machine-specific, transient, or not wanted on the next machine.\n"
+      ProfileDocument.header(io, @name, @distribution, @release)
+      io << '\n'
+      io << "  phases:\n"
+      io << @phases.join('\n')
+    end
+
+    # Foreign packages go in an `aur-packages` step when there is a helper to
+    # install them with. Without one the step could not run at all, so the
+    # same lines are written commented out with the reason above them — the
+    # list is still there to keep, and the profile still applies.
+    private def foreign_step(io : IO, foreign : Array(String), helper : PackageManager?) : Nil
+      return if foreign.empty?
+
+      io << '\n'
+      prefix = helper ? "" : "# "
+      unless helper
+        io << "        # Not in any configured repository — usually the AUR or a local build.\n"
+        io << "        # No AUR helper (paru or yay) is installed, so they are listed here rather\n"
+        io << "        # than in a step that could not run. Install a helper, then uncomment:\n"
+      end
+      io << "        " << prefix << "- name: foreign-packages\n"
+      io << "        " << prefix << "  kind: aur-packages\n"
+      io << "        " << prefix << "  spec:\n"
+      io << "        " << prefix << "    packageManager: " << (helper || PackageManager::Paru).config_name << '\n'
+      io << "        " << prefix << "    packages:\n"
+      foreign.each { |name| io << "        " << prefix << "      - " << ImportDocument.scalar(name) << '\n' }
+    end
+
+    # Quoted only when it has to be, so the common case stays readable. A
+    # package can be called `yes` or `0`, and YAML would hand the parser a
+    # boolean or a number for it.
+    def self.scalar(value : String) : String
+      plain = value.matches?(/\A[A-Za-z0-9_.+:@-]+\z/) &&
+              !YAML_KEYWORDS.includes?(value.downcase) &&
+              !value.matches?(/\A[-+.0-9][0-9._xXeE+-]*\z/)
+      plain ? value : %("#{value.gsub('\\', "\\\\").gsub('"', "\\\"")}")
+    end
+  end
+
+  # `fluxion import` — turn what is installed into a profile.
   class ImportCommand < GroupCommand
     def name : String
       "import"
     end
 
     def summary : String
-      "Generate a review-required profile fragment from this host"
+      "Write a profile describing what this host has installed"
     end
 
     def subcommands : Array(Command)
       [
+        ImportAllCommand.new(@globals, @output, @error_output, @deps),
         ImportPackagesCommand.new(@globals, @output, @error_output, @deps),
         ImportFlatpaksCommand.new(@globals, @output, @error_output, @deps),
       ] of Command
@@ -20,45 +204,84 @@ module Fluxion::CLI
   abstract class ImportSubcommand < Command
     @output_path : String?
     @force = false
-    @from_host = false
 
     def register(parser : OptionParser) : Nil
-      parser.on("--from-host", "Read from the current host") { @from_host = true }
-      parser.on("--output=PATH", "Where to write the fragment") { |value| @output_path = value }
+      # Accepted and ignored. It used to be required "so the command reads as a
+      # deliberate act", but `import` has no other source to read from, so the
+      # flag only ever produced the error asking for it.
+      parser.on("--from-host", "Read from this host (the default; kept for older scripts)") { }
+      parser.on("-o PATH", "--output=PATH",
+        "Where to write the profile, or - for stdout [default: ~/.config/fluxion/default.yaml]") do |value|
+        @output_path = value
+      end
       parser.on("--force", "Overwrite an existing file") { @force = true }
     end
 
-    protected def destination : String
-      # `--from-host` is required rather than implied so the command reads as a
-      # deliberate act: this writes a file describing the machine.
-      raise Failure.invalid_input("Specify --from-host") unless @from_host
-      output = @output_path
-      raise Failure.invalid_input("Specify --output") unless output
-      output
+    def usage : String
+      "fluxion import #{name} [--output PATH|-] [--force]"
     end
 
-    # A complete profile rather than a bare fragment.
-    #
-    # The Java version emitted just the phase, which meant the output could not
-    # be validated or previewed without hand-editing a header onto it first.
-    # Emitting the header costs four lines and loses nothing: the phase below
-    # it still lifts straight into an existing profile.
-    protected def header(io : IO, name : String) : Nil
+    # What this subcommand puts in the document.
+    protected abstract def fill(document : ImportDocument, inventory : HostInventory) : Nil
+
+    # What to say when the host has nothing of the kind.
+    protected abstract def nothing_found : String
+
+    protected abstract def profile_name : String
+
+    def run(arguments : Array(String)) : ExitCode
+      parse(arguments)
+
       facts = deps.host_facts
-      ProfileDocument.header(io, name, facts.distribution, facts.version)
-      io << '\n'
+      distribution = facts.distribution
+      unless distribution
+        # A header naming some other distribution would be a profile for a
+        # machine this is not; it used to say Fedora.
+        raise Failure.external("Could not recognise this distribution" \
+                               "#{facts.distribution_id.try { |id| " (#{id})" }}, so there is nothing to import from")
+      end
+
+      document = ImportDocument.new(profile_name, distribution, facts.version)
+      fill(document, HostInventory.new(deps.runner, facts))
+      raise Failure.external(nothing_found) if document.empty?
+
+      write(document.to_s)
     end
 
-    protected def finish(path : String, description : String, &) : ExitCode
-      written = OutputFile.write(path, yield, @force)
-      puts "#{Style.green(Symbols.success)} Imported #{description}: #{written}"
-      puts Style.dim("Review it and remove anything machine-specific before merging it into a profile.")
+    private def write(content : String) : ExitCode
+      output = @output_path || Paths.default_profile
+      if output == OutputFile::STDOUT_MARKER
+        print content
+        return ExitCode::Success
+      end
+
+      written = OutputFile.write(output, content, @force)
+      puts "#{Style.green(Symbols.success)} Imported profile: #{written}"
+      NextSteps.print(@output, written)
       ExitCode::Success
     end
+  end
 
-    # Quoted only when it has to be, so the common case stays readable.
-    protected def yaml_scalar(value : String) : String
-      value.matches?(/\A[A-Za-z0-9_.+:-]+\z/) ? value : %("#{value.gsub('"', "\\\"")}")
+  class ImportAllCommand < ImportSubcommand
+    def name : String
+      "all"
+    end
+
+    def summary : String
+      "Import packages and Flatpak apps into one profile"
+    end
+
+    protected def profile_name : String
+      "imported-host"
+    end
+
+    protected def nothing_found : String
+      "Found no installed packages or Flatpak apps to import"
+    end
+
+    protected def fill(document : ImportDocument, inventory : HostInventory) : Nil
+      document.add_packages(inventory)
+      document.add_flatpaks(inventory)
     end
   end
 
@@ -68,51 +291,19 @@ module Fluxion::CLI
     end
 
     def summary : String
-      "Import the host's installed packages"
+      "Import the host's explicitly installed packages"
     end
 
-    def usage : String
-      "fluxion import packages --from-host --output PATH"
+    protected def profile_name : String
+      "imported-packages"
     end
 
-    def run(arguments : Array(String)) : ExitCode
-      parse(arguments)
-      path = destination
-
-      facts = deps.host_facts
-      manager = facts.distribution.try(&.package_managers.first)
-      raise Failure.external("No supported host package database found") unless manager
-
-      runner = deps.runner
-      names = installed(runner, facts)
-      raise Failure.external("No installed packages found") if names.empty?
-
-      finish(path, "packages") do
-        String.build do |io|
-          io << "# Review required. Generated from this host's package database.\n"
-          io << "# Remove machine-specific, transient, or unwanted packages before applying.\n"
-          header(io, "imported-packages")
-          io << "  phases:\n"
-          io << "    - name: imported-packages\n"
-          io << "      steps:\n"
-          io << "        - name: imported-packages\n"
-          io << "          kind: " << ProfileDocument.packages_kind(manager) << '\n'
-          io << "          spec:\n"
-          io << "            packages:\n"
-          names.each { |name| io << "              - " << yaml_scalar(name) << '\n' }
-        end
-      end
+    protected def nothing_found : String
+      "Found no installed packages: no supported package database answered"
     end
 
-    private def installed(runner : Executor::ShellRunner, facts : HostFacts) : Array(String)
-      # Explicitly-installed packages only where the manager tracks that: a
-      # fragment listing every transitive dependency is unusable.
-      argv = facts.distribution.try(&.installed_query_argv(explicit_only: true))
-      return [] of String unless argv && Host.command_exists?(argv.first)
-
-      result = runner.run(Executor::Command.new(argv, timeout: 30.seconds))
-      return [] of String unless result.success?
-      result.stdout.lines.map(&.strip).reject(&.empty?).sort!.uniq!
+    protected def fill(document : ImportDocument, inventory : HostInventory) : Nil
+      document.add_packages(inventory)
     end
   end
 
@@ -125,65 +316,16 @@ module Fluxion::CLI
       "Import the host's installed Flatpak apps"
     end
 
-    def usage : String
-      "fluxion import flatpaks --from-host --output PATH"
+    protected def profile_name : String
+      "imported-flatpaks"
     end
 
-    def run(arguments : Array(String)) : ExitCode
-      parse(arguments)
-      path = destination
-
-      runner = deps.runner
-      raise Failure.external("Flatpak command not found") unless runner.command_exists?("flatpak")
-
-      installations = FlatpakScope.values.compact_map { |scope| installation(runner, scope) }
-      raise Failure.external("No installed Flatpak apps found") if installations.empty?
-
-      finish(path, "Flatpaks") do
-        String.build do |io|
-          io << "# Review required. Generated from this host's Flatpak installation.\n"
-          io << "# Remove machine-specific, transient, or unwanted apps before applying.\n"
-          header(io, "imported-flatpaks")
-          io << "  phases:\n"
-          io << "    - name: imported-flatpaks\n"
-          io << "      steps:\n"
-          installations.each { |found| write_step(io, found, installations.size > 1) }
-        end
-      end
+    protected def nothing_found : String
+      "Found no Flatpak apps: flatpak is not installed, or has no apps installed"
     end
 
-    private record Installation, scope : FlatpakScope, remote : String, apps : Array(String)
-
-    # The applications of one installation, or nil when it has none.
-    #
-    # Asked per scope because the two are separate: an unscoped listing merges
-    # them, and the profile written from it installed every application
-    # system-wide, including the ones this machine has for one user only.
-    private def installation(runner : Executor::ShellRunner, scope : FlatpakScope) : Installation?
-      apps = list(runner, ["flatpak", "list", scope.flag, "--app", "--columns=application"])
-      return if apps.empty?
-
-      remotes = list(runner, ["flatpak", "remotes", scope.flag, "--columns=name"])
-      remote = remotes.includes?("flathub") ? "flathub" : (remotes.first? || "flathub")
-      Installation.new(scope, remote, apps)
-    end
-
-    # One step per installation that has applications. With only one, the step
-    # keeps the name it always had.
-    private def write_step(io : IO, found : Installation, several : Bool) : Nil
-      io << "        - name: imported-flatpaks" << (several ? "-#{found.scope}" : "") << '\n'
-      io << "          kind: flatpak-packages\n"
-      io << "          spec:\n"
-      io << "            remote: " << yaml_scalar(found.remote) << '\n'
-      io << "            scope: " << found.scope << '\n'
-      io << "            apps:\n"
-      found.apps.each { |app| io << "              - " << yaml_scalar(app) << '\n' }
-    end
-
-    private def list(runner : Executor::ShellRunner, argv : Array(String)) : Array(String)
-      result = runner.run(Executor::Command.new(argv, timeout: 15.seconds))
-      return [] of String unless result.success?
-      result.stdout.lines.map(&.strip).reject(&.empty?).sort!
+    protected def fill(document : ImportDocument, inventory : HostInventory) : Nil
+      document.add_flatpaks(inventory)
     end
   end
 end

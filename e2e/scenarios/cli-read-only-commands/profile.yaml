@@ -1,0 +1,39 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-read-only
+spec:
+  target:
+    os:
+      distribution: arch
+  vars:
+    workDir: ${HOME}/e2e-work
+  phases:
+    - name: prepare
+      steps:
+        - name: make-workdir
+          kind: commands
+          spec:
+            commands:
+              - name: mkdir-workdir
+                argv: [mkdir, -p, "${workDir}/nested"]
+            probeCommand: "test -d $HOME/e2e-work/nested"
+    - name: run
+      dependsOn: [prepare]
+      steps:
+        - name: shell-commands
+          kind: commands
+          spec:
+            workingDir: ${workDir}
+            commands:
+              - name: write-marker
+                run: "test -f marker.txt || printf 'shell:%s\n' \"$(basename \"$PWD\")\" > marker.txt"
+              - "test -f pipeline.txt || { printf 'b\na\n' | sort > pipeline.txt; }"
+            probeCommand: "test -f $HOME/e2e-work/marker.txt && test -f $HOME/e2e-work/pipeline.txt"
+        - name: privileged-command
+          kind: commands
+          spec:
+            commands:
+              - name: root-owned-dir
+                argv: [sudo, install, -d, -m, "0750", /opt/e2e-root-only]
+            probeCommand: "test -d /opt/e2e-root-only"

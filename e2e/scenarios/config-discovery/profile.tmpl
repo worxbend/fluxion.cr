@@ -1,0 +1,18 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: NAME
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: only
+      steps:
+        - name: marker
+          kind: commands
+          spec:
+            commands:
+              - name: touch-marker
+                run: "test -f $HOME/discovery-marker || touch $HOME/discovery-marker"
+            probeCommand: "test -f $HOME/discovery-marker"

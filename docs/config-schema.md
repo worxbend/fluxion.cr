@@ -1084,6 +1084,22 @@ The system package managers. Each takes `packages`, an optional
     packages: [git, curl]
 ```
 
+On Arch and its derivatives, and on openSUSE:
+
+```yaml
+- name: base
+  kind: pacman-packages
+  spec:
+    packages: [git, base-devel, zsh]
+
+- name: base
+  kind: zypper-packages
+  spec:
+    actions:
+      - action: refresh
+    packages: [git, zsh]
+```
+
 `timeout` is how long one install command may run, in the same forms
 `system-update` accepts (`90m`, `PT3H`). Left out, a command gets 10 minutes
 per package it installs; with pacman it gets at least 2 hours, because one

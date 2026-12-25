@@ -1,0 +1,62 @@
+# `doctor` on a real CachyOS box: the things that make every package step
+# fail the same confusing way, found before the run instead of during it.
+
+@ healthy-host
+$ fluxion doctor -c "$S/ready.yaml"
+~ \[pass\] config file +loaded e2e-doctor-ready
+~ \[pass\] host os +CachyOS
+~ \[pass\] sudo +ready, no password needed right now
+~ \[pass\] state directory
+~ \[pass\] pacman lock +not held
+~ \[pass\] pacman keyring +initialised
+~ \[pass\] package databases +refreshed
+~ \[pass\] disk space /
+~ \[pass\] network .* is reachable
+~ \[pass\] pacman command
+!~ \[fail\]
+
+@ healthy-host-json
+$ fluxion doctor -c "$S/ready.yaml" --format json | jq -c '[.ok, (.checks | map(select(.level != "pass")) | length), (.checks | map(.name) | index("pacman lock") != null)]'
+~ ^\[true,0,true\]$
+
+# An interrupted pacman leaves its lock behind; nothing is running.
+@ stale-lock
+$ sudo touch /var/lib/pacman/db.lck; fluxion doctor -c "$S/ready.yaml"; code=$?; sudo rm /var/lib/pacman/db.lck; exit $code
+= 5
+~ \[fail\] pacman lock +/var/lib/pacman/db\.lck exists but no package manager is running
+~ sudo rm /var/lib/pacman/db\.lck
+~ Doctor found 1 failing check
+
+@ stale-databases
+$ sudo touch -d '40 days ago' /var/lib/pacman/sync/*.db && fluxion doctor -c "$S/ready.yaml"; code=$?; sudo touch /var/lib/pacman/sync/*.db; exit $code
+~ \[warn\] package databases +last refreshed (39|40) days ago
+~ sudo pacman -Syu
+!~ \[fail\]
+
+@ stale-keyring
+$ sudo touch -d '300 days ago' /var/lib/pacman/local/archlinux-keyring-*/desc && fluxion doctor -c "$S/ready.yaml"
+~ \[warn\] keyring packages +not updated for a long time: archlinux-keyring \((299|300) days\)
+!~ \[fail\]
+
+# The profile installs flatpak itself, so its absence today is not a failure;
+# nothing installs paru, so that one is.
+@ fresh-machine-profile
+$ fluxion doctor -c "$S/fresh-machine.yaml"
+= 5
+~ \[warn\] flatpak command +not installed yet; step 'system' installs it
+~ \[fail\] paru command +not found on PATH
+~ Install paru, or add it to a package step that runs first
+
+@ no-profile
+$ fluxion doctor
+= 5
+~ \[fail\] config file +No profile found
+
+# Last, because it cannot be undone from inside: sudo now asks for a password,
+# and a transcript has no terminal for apply to ask on.
+@ sudo-needs-a-password
+$ echo 'tester ALL=(ALL:ALL) ALL' | sudo tee /etc/sudoers.d/10-tester >/dev/null; fluxion doctor -c "$S/ready.yaml"
+~ \[warn\] sudo +needs a password, and there is no terminal and no SUDO_ASKPASS
+~ stops with exit 77 before changing anything
+~ Run 'fluxion apply' from a terminal, or set SUDO_ASKPASS
+!~ \[fail\]

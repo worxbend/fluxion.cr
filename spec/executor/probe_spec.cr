@@ -1032,6 +1032,32 @@ end
 # `sdkman-packages` had no probe, so `status` called every candidate unknown
 # and `--re-probe` ran `sdk install` for each one again.
 describe "sdkman-packages probe" do
+  # Keyed by the name alone, both versions were the first entry: 17 was asked
+  # about and installed twice, 21 never.
+  it "answers for each of several versions of one candidate in a step" do
+    with_sdkman_dir do |directory|
+      sdkman_candidate(directory, "java", ["17.0.12-tem"])
+      step = Fluxion::SdkmanPackagesStep.new("jvm", [
+        Fluxion::SdkmanCandidate.new("java", "17.0.12-tem"),
+        Fluxion::SdkmanCandidate.new("java", "21.0.4-tem"),
+        Fluxion::SdkmanCandidate.new("maven"),
+      ])
+      step.items.map(&.key).should eq(["java@17.0.12-tem", "java@21.0.4-tem", "maven"])
+      probe = Fluxion::Executor::SdkmanProbe.new
+      runner = Fluxion::Executor::FakeShellRunner.new
+      statuses = step.items.map do |ref|
+        probe.probe(Fluxion::StepItem.new("jvm", ref.key, Fluxion::ItemType::SdkmanPackage, ref.display, step: step), runner)
+      end
+
+      statuses[0].should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+      statuses[1].should be_a(Fluxion::InstallationStatus::NotInstalled)
+
+      executor = Fluxion::Executor::SdkmanExecutor.new
+      executor.items(step).map { |item| executor.commands(step, item).first.argv.last(2) }
+        .should eq([["java", "17.0.12-tem"], ["java", "21.0.4-tem"], ["sdk-install", "maven"]])
+    end
+  end
+
   registry = Fluxion::Executor::ProbeRegistry.default
   runner = Fluxion::Executor::FakeShellRunner.new
 

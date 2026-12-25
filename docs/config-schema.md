@@ -1347,6 +1347,11 @@ whether it should become the default; Fluxion answers yes, so of several
 versions of one candidate the last one listed ends up as `current`. A candidate
 that is already installed is left as it is.
 
+One step may list several versions of a candidate — `{candidate: java,
+version: "17.0.12-tem"}` and `{candidate: java, version: "21.0.4-tem"}` — and
+each is an item of its own, shown and recorded as `java@17.0.12-tem` and
+`java@21.0.4-tem`. A candidate listed once is the item `java`, pinned or not.
+
 Candidates have a built-in probe that reads SDKMAN's directory (`SDKMAN_DIR`,
 or `~/.sdkman` when it is unset, as `sdkman-init.sh` does): an unpinned
 candidate is installed when `candidates/<candidate>/current` resolves to a

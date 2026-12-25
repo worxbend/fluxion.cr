@@ -169,6 +169,11 @@ module Fluxion::Config
         return
       end
 
+      # Several versions of one candidate are several items; the same entry
+      # twice is one.
+      report_duplicates(context, packages_node.path, candidates.map(&.to_s), "candidate")
+      candidates = candidates.uniq(&.to_s)
+
       SdkmanPackagesStep.new(
         name, candidates,
         description: description,

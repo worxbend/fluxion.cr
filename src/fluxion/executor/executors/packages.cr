@@ -277,7 +277,7 @@ module Fluxion::Executor
 
     def commands(step : Step, item : StepItem) : Array(Command)
       sdkman = step.as(SdkmanPackagesStep)
-      candidate = sdkman.candidates.find { |value| value.candidate == item.key }
+      candidate = sdkman.candidate_for(item.key)
       return [] of Command unless candidate
 
       # Candidate and version travel as arguments, not as text spliced into

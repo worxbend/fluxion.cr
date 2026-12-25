@@ -24,19 +24,16 @@ spec:
           spec:
             packages:
               - maven
-              # Two versions of one candidate: installing the second makes
-              # SDKMAN ask which is the default, with nobody there to answer.
+              # Two versions of one candidate, each an item of its own:
+              # installing the second makes SDKMAN ask which is the default,
+              # with nobody there to answer.
               - candidate: ant
                 version: "1.10.14"
+              - candidate: ant
+                version: "1.10.13"
     - name: uses-sdkman
       dependsOn: [sdkman]
       steps:
-        - name: second-version
-          kind: sdkman-packages
-          spec:
-            packages:
-              - candidate: ant
-                version: "1.10.13"
         # A candidate's bin directory is on PATH for the rest of the run.
         - name: find-maven
           kind: commands

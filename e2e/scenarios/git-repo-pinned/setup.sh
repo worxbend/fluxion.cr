@@ -1,3 +1,6 @@
+# CachyOS ships git; Arch's base image does not, and this scenario is about
+# what Fluxion does with git, not about installing it.
+sudo pacman -S --needed --noconfirm git >/dev/null
 v300=1ff32085b2b30956fbab58b1520d84d95f18d48d
 tpm=https://github.com/tmux-plugins/tpm.git
 

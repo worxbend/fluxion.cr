@@ -1,4 +1,5 @@
-sudo pacman -S --needed --noconfirm zsh >/dev/null
+# git as well: CachyOS ships it, Arch's base image does not.
+sudo pacman -S --needed --noconfirm zsh git >/dev/null
 path_absent "$HOME/.oh-my-zsh"
 
 # The dotfiles got here first: ~/.zshrc is a symlink to the user's own file.

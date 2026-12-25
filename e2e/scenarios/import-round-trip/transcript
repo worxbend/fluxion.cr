@@ -34,8 +34,10 @@ $ fluxion import flatpaks --output flatpaks.yaml
 
 # --- with a helper: the documented flow, default paths throughout ----------
 
+# The helper comes from the cachyos repository on CachyOS and is built from
+# the AUR on plain Arch; `aur-helper` knows which.
 @ install-a-helper
-$ sudo pacman -S --needed --noconfirm paru >/dev/null 2>&1; command -v paru
+$ fluxion apply -c "$S/helper.yaml" >/dev/null 2>&1; command -v paru
 ~ paru$
 
 @ import

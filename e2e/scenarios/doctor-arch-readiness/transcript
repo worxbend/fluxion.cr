@@ -1,10 +1,11 @@
-# `doctor` on a real CachyOS box: the things that make every package step
-# fail the same confusing way, found before the run instead of during it.
+# `doctor` on a real CachyOS box (or an Arch one, under --os arch): the things
+# that make every package step fail the same confusing way, found before the
+# run instead of during it.
 
 @ healthy-host
 $ fluxion doctor -c "$S/ready.yaml"
 ~ \[pass\] config file +loaded e2e-doctor-ready
-~ \[pass\] host os +CachyOS
+~ \[pass\] host os +(CachyOS|Arch Linux)
 ~ \[pass\] sudo +ready, no password needed right now
 ~ \[pass\] state directory
 ~ \[pass\] pacman lock +not held

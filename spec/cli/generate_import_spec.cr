@@ -70,6 +70,35 @@ describe "fluxion generate" do
   end
 end
 
+describe "fluxion generate --preset desktop" do
+  it "writes a profile that can install its own Flatpak" do
+    # The starter held a flatpak-packages step and neither the flatpak
+    # package nor the remote, so its first apply failed on a fresh Arch
+    # install, where neither exists.
+    result = CliHelpers.run(["generate", "--output", "-", "--os", "arch", "--preset", "desktop"])
+    result.exit_code.success?.should be_true
+
+    parsed = ProfileHelpers.parse(result.stdout, ProfileHelpers.arch_host)
+    parsed.errors.should be_empty
+    profile = parsed.profile.not_nil!
+
+    result.stdout.should match(/kind: pacman-packages\n\s+spec:\n\s+packages:\n(\s+- \S+\n)*\s+- flatpak\n/)
+    # Under spec.sources, so it is added just before the step that needs it.
+    remote = profile.source_setups.map(&.step).compact_map(&.as?(Fluxion::FlatpakRemoteStep)).first
+    apps = profile.steps.compact_map(&.as?(Fluxion::FlatpakStep)).first
+    remote.remote.should eq(apps.remote)
+    remote.scope.should eq(apps.scope)
+  end
+end
+
+describe "the apiVersion a generated profile carries" do
+  it "is the one the documentation calls current" do
+    Fluxion::Config::Manifest::SUPPORTED_API_VERSION.should eq("fluxion.dev/v1alpha1")
+    result = CliHelpers.run(["generate", "--output", "-", "--os", "arch"])
+    YAML.parse(result.stdout)["apiVersion"].should eq("fluxion.dev/v1alpha1")
+  end
+end
+
 describe "fluxion import" do
   it "keeps foreign packages out of the pacman step" do
     # `pacman -S` on an AUR name is "target not found" and fails the batch.

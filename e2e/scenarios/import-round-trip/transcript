@@ -6,7 +6,7 @@
 
 @ import-without-a-helper
 $ fluxion import all --output no-helper.yaml && cat no-helper.yaml
-~ ^apiVersion: initkit.io/v1alpha1$
+~ ^apiVersion: fluxion\.dev/v1alpha1$
 ~ distribution: arch$
 ~ kind: pacman-packages$
 ~ No AUR helper \(paru or yay\) is installed

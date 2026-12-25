@@ -11,8 +11,10 @@ module Fluxion::Config
     # `fluxion.dev` is the group new profiles should use. `initkit.io` is the
     # name the schema was born under and is accepted for as long as there are
     # profiles that say it; the two mean exactly the same.
-    API_VERSIONS          = ["fluxion.dev/v1alpha1", "initkit.io/v1alpha1"]
-    SUPPORTED_API_VERSION = "initkit.io/v1alpha1"
+    API_VERSIONS = ["fluxion.dev/v1alpha1", "initkit.io/v1alpha1"]
+    # The one Fluxion writes: `generate`, `import` and `registry init` used
+    # to stamp the older group on every new profile.
+    SUPPORTED_API_VERSION = API_VERSIONS.first
     SUPPORTED_KIND        = "WorkstationProfile"
     # A document that patches a profile; see `Composer`.
     OVERLAY_KIND = "ProfileOverlay"

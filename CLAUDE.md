@@ -52,6 +52,10 @@ mkdir e2e/scenarios/my-thing        # profile.yaml + assert.sh
 less .dev/e2e/latest/my-thing/runner.log
 ```
 
+A command outside that pipeline — `generate`, `import`, `doctor`, a flow of
+several — is tested with a `transcript` file in the scenario: commands, each
+with the exit code and output it must produce.
+
 A scenario that fails because Fluxion is wrong stays as written and lists the
 failing checks in `KNOWN_BUGS` (verdict XFAIL). Never weaken an assertion to
 get a pass. Fixing the bug means deleting its `KNOWN_BUGS` entry in the same

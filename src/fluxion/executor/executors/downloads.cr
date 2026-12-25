@@ -144,6 +144,9 @@ module Fluxion::Executor
   end
 
   # `file-writes` — write files from inline content or a local source.
+  #
+  # All of the work is `FileWriter`'s, which the probe shares: what `status`
+  # calls drift and what this writes are the same comparison.
   class FileWriteExecutor < StepExecutor
     def supports?(step : Step) : Bool
       step.is_a?(FileWriteStep)
@@ -158,47 +161,35 @@ module Fluxion::Executor
       file.mode.try { |mode| preview.concat(["mode", mode]) }
       file.owner.try { |owner| preview.concat(["owner", owner]) }
       file.group.try { |group| preview.concat(["group", group]) }
-      [Command.new(preview)]
+
+      commands = [Command.new(preview)]
+      # A dry run should not leave the reader guessing whether a directory
+      # that is not there yet is their job or Fluxion's.
+      FileWriter.missing_parent(file.destination).try do |parent|
+        commands.unshift(Command.new(["mkdir", "-p", parent]))
+      end
+      commands
     end
 
-    def execute(step : Step, item : StepItem, runner : ShellRunner, &_sink : String ->) : StepResult
+    def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
       file = find(step, item)
       return StepResult::Success.new(item.key) unless file
       started = Time.instant
 
-      content = if inline = file.content
-                  inline
-                else
-                  read_source(file.source.not_nil!)
-                end
-
-      Installer.new(runner).write(content, file.destination,
-        file.mode || "0644", file.owner, file.group)
+      outcome = FileWriter.new(runner).write(FileWriter.request(file))
+      sink.call(describe(outcome, file.destination))
 
       StepResult::Success.new(item.key, Time.instant - started)
     rescue error : Error
       failure(item, error)
     end
 
-    # `File.exists?` is also true for a directory, a FIFO and a socket. Reading
-    # a directory or a socket raises `IO::Error` — which is not a
-    # `Fluxion::Error`, so it escaped both this executor's rescue and the
-    # orchestrator's and took the whole run down instead of failing one item.
-    # A FIFO does not even raise: `File.read` on one blocks until something
-    # opens the other end, so the run would hang with no explanation. Requiring
-    # a regular file answers both.
-    # `File.info?` follows symlinks, matching what `File.read` itself does, so
-    # a symlink pointing at a regular file is still copied.
-    private def read_source(source : String) : String
-      info = File.info?(source)
-      raise ExecutionError.new("source file not found: #{source}") unless info
-      raise ExecutionError.new("source is not a regular file: #{source}") unless info.file?
-      File.read(source)
-    rescue error : IO::Error
-      # A regular file the user cannot read raises `File::Error`, an `IO::Error`
-      # subclass, which would otherwise escape the same way. The two raises
-      # above are `ExecutionError`s and so pass through this clause untouched.
-      raise ExecutionError.new("could not read source file #{source}: #{error.message}")
+    private def describe(outcome : FileWriter::Outcome, destination : String) : String
+      case outcome
+      in .unchanged? then "#{destination} is already as declared"
+      in .repaired?  then "corrected the mode or ownership of #{destination}"
+      in .written?   then "wrote #{destination}"
+      end
     end
 
     private def find(step : Step, item : StepItem) : FileWriteItem?

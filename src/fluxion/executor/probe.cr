@@ -60,6 +60,7 @@ module Fluxion::Executor
         RepositoryFileProbe.new,
         GpgKeyringProbe.new,
         PathProbe.new,
+        FileWriteProbe.new,
         DefaultShellProbe.new,
         GitRepoProbe.new,
         GitConfigProbe.new,

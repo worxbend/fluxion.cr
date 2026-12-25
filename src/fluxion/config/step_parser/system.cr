@@ -257,11 +257,30 @@ module Fluxion::Config
         name: context.optional_string(entry["name"]) || fallback_name,
         destination: destination,
         content: content,
-        source: source_node.present? ? context.absolute_path(source_node) : nil,
+        # Relative to the profile, like `script`, `workingDir` and every other
+        # local path: a profile kept in a repository beside its files has no
+        # absolute path that is right on two machines.
+        source: source_node.present? ? context.local_path(source_node) : nil,
         owner: context.optional_string(entry["owner"]),
         group: context.optional_string(entry["group"]),
-        mode: context.file_mode(entry["mode"]),
+        mode: quoted_file_mode(context, entry["mode"]),
+        backup: context.bool(entry["backup"], false),
       )
+    end
+
+    # YAML reads an unquoted `0644` as an octal literal, so the value that
+    # arrives is the number 420 — which is itself three octal digits, and was
+    # applied as mode 0420: owner read-only, group write-only. `0640` became
+    # 0416. Nothing can recover what was written once the parser has turned it
+    # into a number (`mode: 420` and `mode: 0644` are the same document), so
+    # any number is refused and the profile has to say it in quotes.
+    private def quoted_file_mode(context : Context, node : Node) : String?
+      if node.raw.try(&.raw).is_a?(Int64 | Float64)
+        context.error(node.path, "must be a quoted octal string",
+          "write mode: \"0644\"; YAML reads an unquoted 0644 as the number 420")
+        return
+      end
+      context.file_mode(node)
     end
 
     private def interrupt(context : Context, node : Node, name : String, description : String?) : Step?

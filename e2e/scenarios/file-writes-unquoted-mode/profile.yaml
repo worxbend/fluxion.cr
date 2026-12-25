@@ -1,0 +1,20 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-file-writes-unquoted-mode
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: files
+      steps:
+        - name: trap
+          kind: file-writes
+          spec:
+            files:
+              - name: octal-trap
+                destination: ${HOME}/.e2e-octal
+                content: x
+                # YAML reads an unquoted 0644 as the number 420.
+                mode: 0644

@@ -24,6 +24,121 @@ private def execute(step : Fluxion::FileWriteStep,
   executor.execute(step, executor.items(step).first, runner) { }
 end
 
+# Notes the mode of the file `sudo install` is given, at the moment it is given.
+private class ModeRecordingRunner < Fluxion::Executor::FakeShellRunner
+  getter source : String?
+  getter source_mode : Int32?
+
+  def run(command : Fluxion::Executor::Command, &sink : String ->) : Fluxion::ProcessResult
+    if command.argv[1]? == "install"
+      @source = path = command.argv[-2]
+      @source_mode = File.info(path).permissions.value.to_i32 & 0o777
+    end
+    super(command) { |line| sink.call(line) }
+  end
+end
+
+private def probe_file(file : Fluxion::FileWriteItem) : Fluxion::InstallationStatus
+  step = write_step(file)
+  item = Fluxion::Executor::FileWriteExecutor.new.items(step).first
+  Fluxion::Executor::ProbeRegistry.default.probe(item, Fluxion::Executor::FakeShellRunner.new)
+end
+
+describe Fluxion::Executor::FileWriteProbe do
+  it "reports a file with the declared content and mode as installed" do
+    with_directory do |directory|
+      destination = File.join(directory, "motd")
+      File.write(destination, "hello\n")
+      File.chmod(destination, 0o640)
+
+      probe_file(Fluxion::FileWriteItem.new(
+        name: "motd", destination: destination, content: "hello\n", mode: "0640"))
+        .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    end
+  end
+
+  it "reports edited content as drift, not as installed" do
+    with_directory do |directory|
+      # The probe used to ask only whether the path existed, so `status` called
+      # a hand-edited file installed and `apply --re-probe` skipped it.
+      destination = File.join(directory, "motd")
+      File.write(destination, "edited\n")
+
+      status = probe_file(Fluxion::FileWriteItem.new(
+        name: "motd", destination: destination, content: "hello\n"))
+
+      status.should be_a(Fluxion::InstallationStatus::NotInstalled)
+      status.to_s.should eq("drifted: content differs")
+    end
+  end
+
+  it "reports a changed mode, naming both" do
+    with_directory do |directory|
+      destination = File.join(directory, "motd")
+      File.write(destination, "hello\n")
+      File.chmod(destination, 0o666)
+
+      probe_file(Fluxion::FileWriteItem.new(
+        name: "motd", destination: destination, content: "hello\n", mode: "0644"))
+        .to_s.should eq("drifted: mode is 0666, want 0644")
+    end
+  end
+
+  it "does not hold a file to a mode or owner the item never named" do
+    with_directory do |directory|
+      destination = File.join(directory, "motd")
+      File.write(destination, "hello\n")
+      File.chmod(destination, 0o600)
+
+      probe_file(Fluxion::FileWriteItem.new(
+        name: "motd", destination: destination, content: "hello\n"))
+        .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    end
+  end
+
+  it "reports a wrong owner" do
+    with_directory do |directory|
+      destination = File.join(directory, "motd")
+      File.write(destination, "hello\n")
+
+      probe_file(Fluxion::FileWriteItem.new(
+        name: "motd", destination: destination, content: "hello\n", owner: "fluxion-nobody"))
+        .to_s.should match(/\Adrifted: owner is .+, want fluxion-nobody\z/)
+    end
+  end
+
+  it "reports a missing file as not installed" do
+    with_directory do |directory|
+      probe_file(Fluxion::FileWriteItem.new(
+        name: "motd", destination: File.join(directory, "motd"), content: "hello\n"))
+        .to_s.should eq("not installed")
+    end
+  end
+
+  it "compares against the bytes of a source file" do
+    with_directory do |directory|
+      source = File.join(directory, "template")
+      destination = File.join(directory, "copied")
+      File.write(source, "v2\n")
+      File.write(destination, "v1\n")
+
+      probe_file(Fluxion::FileWriteItem.new(name: "copied", destination: destination, source: source))
+        .should be_a(Fluxion::InstallationStatus::NotInstalled)
+    end
+  end
+
+  it "says it cannot tell when the source is gone" do
+    with_directory do |directory|
+      destination = File.join(directory, "copied")
+      File.write(destination, "v1\n")
+
+      probe_file(Fluxion::FileWriteItem.new(
+        name: "copied", destination: destination, source: File.join(directory, "absent")))
+        .should be_a(Fluxion::InstallationStatus::Unknown)
+    end
+  end
+end
+
 describe Fluxion::Executor::FileWriteExecutor do
   it "writes inline content at the declared mode" do
     with_directory do |directory|
@@ -38,7 +153,7 @@ describe Fluxion::Executor::FileWriteExecutor do
     end
   end
 
-  it "defaults to 0644 when the item names no mode" do
+  it "gives a new file 0644 when the item names no mode" do
     with_directory do |directory|
       destination = File.join(directory, "motd")
       step = write_step(Fluxion::FileWriteItem.new(
@@ -90,16 +205,124 @@ describe Fluxion::Executor::FileWriteExecutor do
     end
   end
 
-  it "fails rather than creating the parent directory it was pointed into" do
+  it "creates the directories a destination is missing" do
     with_directory do |directory|
-      # Silently creating the parent would let a typo in a destination path
-      # scatter files somewhere nobody meant them to go.
+      # ~/.config/<app>/ does not exist on the machine a bootstrap profile is
+      # for, so refusing here failed the most ordinary dotfile target there is.
+      destination = File.join(directory, "app", "conf.d", "file")
       step = write_step(Fluxion::FileWriteItem.new(
-        name: "nested", destination: File.join(directory, "absent", "file"),
-        content: "hello\n"))
+        name: "nested", destination: destination, content: "hello\n"))
 
-      execute(step).should be_a(Fluxion::StepResult::Failure)
+      execute(step).should be_a(Fluxion::StepResult::Success)
+
+      File.read(destination).should eq("hello\n")
     end
+  end
+
+  it "previews the directory it would create" do
+    with_directory do |directory|
+      destination = File.join(directory, "app", "file")
+      step = write_step(Fluxion::FileWriteItem.new(
+        name: "nested", destination: destination, content: "hello\n"))
+      executor = Fluxion::Executor::FileWriteExecutor.new
+
+      preview = executor.commands(step, executor.items(step).first).map(&.argv)
+
+      preview.first.should eq(["mkdir", "-p", File.join(directory, "app")])
+    end
+  end
+
+  it "leaves a file that is already as declared completely alone" do
+    with_directory do |directory|
+      # Same bytes, same mode: no rename, so the inode and the mtime survive
+      # and nothing watching the file sees a change that did not happen.
+      destination = File.join(directory, "motd")
+      File.write(destination, "hello\n", perm: 0o640)
+      File.chmod(destination, 0o640)
+      File.touch(destination, Time.utc(2020, 1, 1))
+      step = write_step(Fluxion::FileWriteItem.new(
+        name: "motd", destination: destination, content: "hello\n", mode: "0640"))
+
+      execute(step).should be_a(Fluxion::StepResult::Success)
+
+      File.info(destination).modification_time.should eq(Time.utc(2020, 1, 1))
+      Dir.children(directory).should eq(["motd"])
+    end
+  end
+
+  it "corrects a wrong mode without rewriting the content" do
+    with_directory do |directory|
+      destination = File.join(directory, "motd")
+      File.write(destination, "hello\n")
+      File.chmod(destination, 0o666)
+      File.touch(destination, Time.utc(2020, 1, 1))
+      runner = Fluxion::Executor::SystemShellRunner.new
+
+      execute(write_step(Fluxion::FileWriteItem.new(
+        name: "motd", destination: destination, content: "hello\n", mode: "0600")), runner)
+
+      (File.info(destination).permissions.value & 0o777).should eq(0o600)
+      File.info(destination).modification_time.should eq(Time.utc(2020, 1, 1))
+    end
+  end
+
+  it "keeps an existing file's mode when the item names none" do
+    with_directory do |directory|
+      # Forcing 0644 here made every rewrite of a private file world-readable.
+      destination = File.join(directory, "private")
+      File.write(destination, "old\n")
+      File.chmod(destination, 0o600)
+
+      execute(write_step(Fluxion::FileWriteItem.new(
+        name: "private", destination: destination, content: "new\n")))
+
+      File.read(destination).should eq("new\n")
+      (File.info(destination).permissions.value & 0o777).should eq(0o600)
+    end
+  end
+
+  it "keeps the replaced file when asked for a backup" do
+    with_directory do |directory|
+      destination = File.join(directory, "conf")
+      File.write(destination, "old\n")
+
+      execute(write_step(Fluxion::FileWriteItem.new(
+        name: "conf", destination: destination, content: "new\n", backup: true)))
+
+      File.read(destination).should eq("new\n")
+      File.read(destination + ".fluxion-bak").should eq("old\n")
+    end
+  end
+
+  it "replaces a root-owned destination by staging beside it and renaming" do
+    # `install` straight onto the destination truncates and rewrites it, so a
+    # reader could catch /etc/pacman.conf half-written. /etc is root's and
+    # the fake runner writes nothing, so only the argv is under test.
+    next if Fluxion::Host.root?
+    destination = "/etc/fluxion-spec-#{Random::Secure.hex(4)}.conf"
+    runner = Fluxion::Executor::FakeShellRunner.new
+
+    execute(write_step(Fluxion::FileWriteItem.new(
+      name: "conf", destination: destination, content: "x\n", mode: "0600")), runner)
+
+    install, move = runner.argv
+    install[0, 8].should eq(["sudo", "install", "-m", "0600", "-o", "root", "-g", "root"])
+    staged = install.last
+    staged.should start_with("#{destination}.fluxion-")
+    move.should eq(["sudo", "mv", "-f", "-T", "--", staged, destination])
+  end
+
+  it "hands sudo a private copy of the content, and removes it" do
+    next if Fluxion::Host.root?
+    destination = "/etc/fluxion-spec-#{Random::Secure.hex(4)}.key"
+    runner = ModeRecordingRunner.new
+
+    execute(write_step(Fluxion::FileWriteItem.new(
+      name: "key", destination: destination, content: "secret\n", mode: "0600")), runner)
+
+    # 0600 while it sat in the shared temporary directory, whatever the umask.
+    runner.source_mode.should eq(0o600)
+    File.exists?(runner.source.not_nil!).should be_false
   end
 
   it "fails without writing anything when the source is a directory" do

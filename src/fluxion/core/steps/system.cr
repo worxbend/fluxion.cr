@@ -459,6 +459,9 @@ module Fluxion
     getter mode : String?
     getter condition : Condition?
 
+    # Keep the file being replaced as `<destination>.fluxion-bak`.
+    getter? backup : Bool
+
     def initialize(
       @name : String,
       @destination : String,
@@ -468,6 +471,7 @@ module Fluxion
       @group : String? = nil,
       @mode : String? = nil,
       @condition : Condition? = nil,
+      @backup : Bool = false,
     )
     end
 
@@ -503,16 +507,15 @@ module Fluxion
     end
 
     # The item key is the destination — where the file lands, not what it should
-    # contain. Everything that decides the contents is in no key at all, and
-    # unlike the other kinds there is no file-write probe to catch the drift on
-    # a second pass: `ProbeRegistry.default` registers none, so a completed
-    # phase whose inline content was edited would be skipped forever.
+    # contain — so everything that decides the contents is digested here, or a
+    # run that trusts recorded state would skip an item whose inline content
+    # was edited.
     #
     # `source` is hashed as the path it names rather than the bytes at that
-    # path. Reading it here would put IO in a step, which this layer does not
-    # do; the executor compares the real contents before writing anything, so
-    # the cost of missing an edit to a source file is one command that decides
-    # nothing needs doing.
+    # path: reading it here would put IO in a step, which this layer does not
+    # do. The bytes are compared where IO belongs — `FileWriteProbe` and the
+    # executor both read the source and the destination, so an edited source
+    # file is seen by `status` and written by `apply` whatever this digest says.
     def content_digest : String?
       Step.digest_of(@files.flat_map do |file|
         values = ["destination=#{file.destination}"]

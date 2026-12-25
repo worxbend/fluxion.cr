@@ -142,7 +142,10 @@ module Fluxion::CLI
                                      when InstallationStatus::Unknown
                                        {Classification::Unknown, status.reason, nil}
                                      else
-                                       {Classification::Missing, "not installed", nil}
+                                       # `to_s`, not a literal: a probe that found the item
+                                       # present but drifted says how, and that is the
+                                       # line the user acts on.
+                                       {Classification::Missing, status.to_s, nil}
                                      end
 
       # An assert is a check, not something installed, so its detail says

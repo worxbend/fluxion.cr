@@ -147,11 +147,16 @@ module Fluxion
     struct NotInstalled < InstallationStatus
       getter item : String
 
-      def initialize(@item : String)
+      # Set when the item is there but not as declared — a file whose content
+      # or mode was changed, a unit enabled that should be disabled. "Not
+      # installed" would send the reader looking for something missing.
+      getter reason : String?
+
+      def initialize(@item : String, @reason : String? = nil)
       end
 
       def to_s(io : IO) : Nil
-        io << "not installed"
+        io << (@reason || "not installed")
       end
     end
 

@@ -690,19 +690,50 @@ package kinds so Fluxion can still isolate and report individual packages.
         mode: "0644"
       - name: local-copy
         destination: ~/.config/tool/local.conf
-        source: /home/me/dotfiles/tool/local.conf
+        source: files/tool/local.conf   # relative to this profile
 ```
 
 Each item needs an absolute `destination` and exactly one of a string `content`
-or an absolute local `source`. Optional fields are `owner`, `group` and `mode`.
+or a local `source`. A relative `source` is resolved against the profile's
+directory, like every other local path, so a profile can ship beside its files.
 `writes` is accepted as an alias for `files`.
 
+| Field | Default | |
+|---|---|---|
+| `mode` | keep / `0644` | A **quoted** 3 or 4 digit octal string. Unquoted `mode: 0644` is refused: YAML reads it as the number 420. |
+| `owner`, `group` | keep | Name or numeric id. |
+| `backup` | `false` | Keep the file being replaced as `<destination>.fluxion-bak`. |
+
+`mode`, `owner` and `group` describe the part of the file Fluxion manages. Left
+out, an existing file keeps what it has — rewriting a `0600` file does not make
+it `0644` — and a new file is created `0644`, owned by you where you can write
+and by `root:root` under a root-owned directory. The `0644` default does not
+depend on the umask, so the same profile writes the same file from any shell.
+
+Applying is a comparison first. A destination that already has the declared
+content, and the declared mode and ownership where they are named, is not
+opened for writing: same inode, same mtime. When only the mode or ownership is
+off, only that is corrected. `status` and `diff` use the same comparison, so an
+edited file reads `drifted: content differs`, a chmod-ed one
+`drifted: mode is 0666, want 0644`, and the next `apply` puts it back. A file
+only root can read is compared by digest through `sudo`; without a cached sudo
+credential `status` reports it as unknown rather than guessing.
+
+Missing parent directories are created — as you (`mkdir -p`) when the nearest
+existing directory is yours, as `root:root 0755` when it is a root-owned
+system directory.
+
 There is no per-item `sudo`. Fluxion derives the privilege it needs from the
-destination's parent directory: an unprivileged atomic rename when that
-directory is writable, a structured `sudo install` when it is a secure
-root-owned directory, and a refusal otherwise. So an item cannot ask for a
-privileged write into a directory it can already write, nor opt out of `sudo`
-for somewhere like `/etc`.
+destination's directory: an unprivileged write when that directory is writable,
+`sudo install` when it is a secure root-owned directory, and a refusal
+otherwise. So an item cannot ask for a privileged write into a directory it can
+already write, nor opt out of `sudo` for somewhere like `/etc`. Either way the
+new file is staged beside the destination and renamed over it, so nothing ever
+reads a half-written file; content on its way to a privileged destination
+waits in a temporary file only you can read.
+
+`backup: true` keeps one generation: the copy is overwritten the next time the
+content changes, and it keeps the mode and owner of the file it copies.
 
 The list has to hold at least one usable item. An empty list, or one whose every
 item was rejected, is reported as an error rather than dropped from the plan.

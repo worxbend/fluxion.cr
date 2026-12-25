@@ -169,5 +169,10 @@ module Fluxion
     def root? : Bool
       LibCredentials.geteuid == 0
     end
+
+    # As the decimal string `File::Info#owner_id` uses, so the two compare.
+    def effective_uid : String
+      LibCredentials.geteuid.to_s
+    end
   end
 end

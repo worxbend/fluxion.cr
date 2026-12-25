@@ -119,6 +119,29 @@ describe "fluxion import" do
     end
   end
 
+  it "puts the step that installs the helper ahead of the packages that need it" do
+    # The profile is for the next machine, where no helper is installed yet.
+    result = CliHelpers.run(["import", "packages", "-o", "-"], CliHelpers.offline_deps(arch_runner.available("paru")))
+    result.stdout.should contain("- name: aur-helper\n          kind: aur-helper\n          spec:\n            helper: paru\n")
+    result.stdout.index!("kind: aur-helper").should be < result.stdout.index!("kind: aur-packages")
+  end
+
+  it "has the helper step install the helper's own package, not the helper itself" do
+    # On plain Arch the helper is a foreign package too, and `paru -S
+    # paru-bin` cannot be what installs paru.
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").available("paru")
+      .on("pacman -Qqen", 0, "git\n")
+      .on("pacman -Qqem", 0, "paru-bin\nvisual-studio-code-bin\n")
+    CliHelpers.in_directory do |directory|
+      target = File.join(directory, "imported.yaml")
+      CliHelpers.run(["import", "packages", "--output", target], CliHelpers.offline_deps(runner))
+
+      profile = load(target)
+      profile.steps.find!(&.name.== "aur-helper").as(Fluxion::AurHelperStep).package.should eq("paru-bin")
+      profile.steps.find!(&.name.== "foreign-packages").items.map(&.key).should eq(%w[visual-studio-code-bin])
+    end
+  end
+
   it "names yay when that is the helper installed" do
     result = CliHelpers.run(["import", "packages", "-o", "-"],
       CliHelpers.offline_deps(arch_runner.available("yay")))

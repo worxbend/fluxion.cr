@@ -183,7 +183,9 @@ module Fluxion::TUI
         row.detail = result.would_execute.join(' ')
       when StepResult::Paused
         row.state = RunTree::ItemState::Paused
-        row.detail = result.message
+        # One row: the message's lines are printed as lines when the screen
+        # has closed.
+        row.detail = result.message.gsub('\n', ' ')
       end
 
       row.finished_at = Time.instant

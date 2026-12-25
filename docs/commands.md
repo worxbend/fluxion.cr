@@ -265,10 +265,13 @@ Every `apply` that may change the host writes a log to
 `$XDG_STATE_HOME/fluxion/runs/` (`~/.local/state/fluxion/runs/`), mode 0600:
 every phase, step and item, every line a command printed, and every outcome
 with its exit code. Its path is printed when the run failed (always with
-`-v`), after the terminal UI as well as in plain mode — when the UI closes,
-the summary, the failed items with their command and output, and the log path
-are left on the normal screen. The newest fifty logs are kept. A dry run
-writes none.
+`-v`), after the terminal UI as well as in plain mode. When the UI closes it
+takes the run with it, so what there is to act on is left on the normal
+screen: the summary, the failed items with their command and output, what a
+checkpoint or a `prompt-logout` phase asked you to do, where a run you
+stopped will pick up, the log path — also for a run that stopped part-way
+without failing — and the command that resumes. The newest fifty logs are
+kept. A dry run writes none.
 
 ### Machine-readable runs
 

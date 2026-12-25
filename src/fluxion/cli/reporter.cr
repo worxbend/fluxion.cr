@@ -198,7 +198,7 @@ module Fluxion::CLI
         @output.puts "        #{Style.dim("$ #{preview.join(' ')}")}" unless preview.empty?
       when StepResult::Paused
         finish "#{Style.bold_yellow(Symbols.paused)} #{Style.bold_yellow("paused")}"
-        @output.puts "        #{result.message}"
+        result.message.each_line { |line| @output.puts "        #{line}" }
       end
       @tail.clear
       # An outcome reported for something that never started as an item — a
@@ -265,12 +265,14 @@ module Fluxion::CLI
                    @record : RunRecord, @log_path : String?, @read_only : Bool)
     end
 
-    # `details` repeats each failure's command and output. The plain reporter
-    # has already printed those under the item; after the TUI nothing has.
+    # `details` repeats what the plain reporter printed as it went and the
+    # terminal UI only showed: each failure's command and output, and why the
+    # run stopped where it did. After the TUI nothing else has said it.
     def print(io : IO, details : Bool = false, verbose : Bool = false) : Nil
       io.puts
       io.puts "#{Style.bold("Summary:")} #{tally.join(Style.dim(" · "))}"
       print_failures(io, details)
+      print_stops(io) if details
 
       unless @summary.failed_phases.empty?
         io.puts Style.red("Failed phases: #{@summary.failed_phases.join(", ")}")
@@ -281,9 +283,30 @@ module Fluxion::CLI
       @summary.warnings.each { |warning| io.puts Style.bold_yellow("Warning: #{warning}") }
 
       # After a clean run the log is not worth a line; after a failed one it
-      # is the next thing to open.
+      # is the next thing to open. So it is after a run that stopped part-way
+      # in the terminal UI: the screen that showed what ran is gone.
       path = @log_path
-      io.puts "#{Style.dim("Log:")} #{path}" if path && (verbose || @summary.failed > 0 || !@summary.failed_phases.empty?)
+      wanted = verbose || @summary.failed > 0 || !@summary.failed_phases.empty? || (details && @summary.resumable?)
+      io.puts "#{Style.dim("Log:")} #{path}" if path && wanted
+    end
+
+    # Why the run stopped before the end, in the words the profile gave for
+    # it. A checkpoint's message is the instruction — "log out and back in",
+    # "reboot, then run again" — and in the terminal UI it was one row of a
+    # tree that closed with the screen, leaving "1 paused" and nothing to do.
+    private def print_stops(io : IO) : Nil
+      @record.pauses.each do |entry|
+        io.puts Style.bold_yellow("#{Symbols.paused} Paused at #{entry.step}")
+        entry.result.as(StepResult::Paused).message.each_line { |line| io.puts "  #{line}" }
+      end
+      @record.logouts.each do |message|
+        io.puts Style.bold_yellow("#{Symbols.warning} Restart required")
+        message.each_line { |line| io.puts "  #{line}" }
+      end
+      @record.stopped_before.try do |phase|
+        io.puts Style.bold_yellow("#{Symbols.warning} Stopped at your request; state was saved")
+        io.puts "  #{Style.dim("Next phase: #{phase}")}" unless phase.empty?
+      end
     end
 
     # Every category is always shown, zero or not, so the line has the same

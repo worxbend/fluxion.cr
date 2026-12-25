@@ -2605,7 +2605,9 @@ Control kinds describe an interaction rather than an installation, so their
 ```
 
 Stops the run so you can do what only you can — log out, reboot — and prints
-the command that carries on (`Resume with: fluxion apply -c …`).
+`message`, each of the `instructions` on a line of its own, and the command
+that carries on (`Resume with: fluxion apply -c …`). After the terminal UI
+they are printed once the screen has closed.
 
 A checkpoint stops a run **once**. Reaching it is recorded in state
 (`passedCheckpoints`), so the next `apply` skips what is already done, walks

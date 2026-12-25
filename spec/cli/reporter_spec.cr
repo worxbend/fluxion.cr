@@ -236,6 +236,61 @@ describe Fluxion::CLI::RunReport do
     text.should contain("Log: /state/runs/x.log")
   end
 
+  describe "after the terminal UI, for a run that stopped part-way" do
+    report = ->(events : Array(Event), next_phase : String?, details : Bool) do
+      record = Fluxion::CLI::RunRecord.new
+      summary = Fluxion::Executor::RunSummary.new
+      summary.next_phase = next_phase
+      events.each do |event|
+        record.on_event(event)
+        event.result.try { |result| summary.record(result) }
+        summary.logout_required = true if event.kind.restart_required?
+      end
+      counts = Fluxion::CLI::RunCounts.from(summary, record, PROFILE)
+
+      output = IO::Memory.new
+      Fluxion::CLI::Style.with_color(false) do
+        Fluxion::CLI::RunReport.new(summary, counts, record, "/state/runs/x.log", false)
+          .print(output, details: details)
+      end
+      output.to_s
+    end
+
+    checkpoint = [Event.item_completed("relogin", "relogin",
+      Result::Paused.new("relogin", "Groups changed. Log out and back in."))]
+
+    it "repeats what a checkpoint asked for, and names the log" do
+      # The message was one row of a tree that closed with the screen; what
+      # was left said "1 paused" and how to resume, not what to do first.
+      text = report.call(checkpoint, nil, true)
+
+      text.should contain("Summary: 0 changed · 0 unchanged · 0 skipped · 0 failed · 1 paused")
+      text.should contain("Paused at relogin\n  Groups changed. Log out and back in.")
+      text.should contain("Log: /state/runs/x.log")
+    end
+
+    it "repeats a phase's request to log out" do
+      text = report.call([Event.restart_required("groups", "Log out for the docker group.\nThen run again.")], nil, true)
+
+      text.should contain("Restart required\n  Log out for the docker group.\n  Then run again.")
+      text.should contain("Log: /state/runs/x.log")
+    end
+
+    it "says where a cancelled run stopped" do
+      text = report.call([Event.cancelled("desktop", "desktop")], "desktop", true)
+
+      text.should contain("Stopped at your request; state was saved\n  Next phase: desktop")
+      text.should contain("Log: /state/runs/x.log")
+    end
+
+    it "says none of it twice in plain mode, where the reporter already has" do
+      text = report.call(checkpoint, nil, false)
+
+      text.should_not contain("Paused at")
+      text.should_not contain("Log:")
+    end
+  end
+
   it "keeps the log path to itself after a clean run, and counts a preview as would run" do
     record = Fluxion::CLI::RunRecord.new
     summary = Fluxion::Executor::RunSummary.new

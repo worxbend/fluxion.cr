@@ -1,0 +1,57 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tui-journey
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: groundwork
+      steps:
+        - name: root-directory
+          kind: commands
+          spec:
+            commands:
+              - name: opt-dir
+                argv: [sudo, install, -d, -m, "0755", /opt/e2e-tui-journey]
+            probeCommand: "test -d /opt/e2e-tui-journey"
+        - name: needs-a-missing-tool
+          kind: commands
+          when:
+            commandExists: [fluxion-e2e-no-such-tool]
+          spec:
+            commands:
+              - name: never
+                run: "touch $HOME/e2e-tui-never"
+    - name: furnishing
+      dependsOn: [groundwork]
+      steps:
+        - name: notes
+          kind: file-writes
+          spec:
+            files:
+              - name: note
+                destination: ~/e2e-tui-note.conf
+                content: "furnished=yes\n"
+        - name: relogin
+          kind: interrupt
+          spec:
+            message: "Groups changed. Log out and back in."
+            instructions:
+              - "Close every terminal of this session"
+              - "Log in again and run the command below"
+        - name: after-the-break
+          kind: commands
+          spec:
+            commands:
+              - name: mark-furnished
+                run: "echo furnished >> $HOME/e2e-tui-furnished.log"
+    - name: wrapping-up
+      steps:
+        - name: last-words
+          kind: commands
+          spec:
+            commands:
+              - name: mark-wrapped
+                run: "echo wrapped >> $HOME/e2e-tui-wrapped.log"

@@ -479,11 +479,13 @@ module Fluxion::Executor
       end
 
       private def halt(step : InterruptStep, clean : Bool) : Nil
+        # One line each: the instructions are a list of things to do, and
+        # run together after the message they read as one garbled sentence.
         message = String.build do |io|
           io << step.message
-          step.instructions.each { |instruction| io << ' ' << instruction }
+          step.instructions.each { |instruction| io << "\n- " << instruction }
           unless clean
-            io << " (Something failed earlier in this run, so this checkpoint is not counted as passed: " \
+            io << "\n(Something failed earlier in this run, so this checkpoint is not counted as passed: " \
                   "the next run stops here once more.)"
           end
         end

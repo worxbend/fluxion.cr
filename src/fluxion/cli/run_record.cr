@@ -35,6 +35,14 @@ module Fluxion::CLI
 
     getter items = [] of Item
 
+    # What the run told the reader to do that is no item's outcome: the
+    # message of each phase that asks for a logout.
+    getter logouts = [] of String
+
+    # The phase a cancelled run stopped in front of, or "" when it stopped
+    # with none left. Nil when the run was not cancelled.
+    getter stopped_before : String?
+
     def initialize
       @phase = nil.as(String?)
       @tail = Deque(String).new
@@ -44,8 +52,13 @@ module Fluxion::CLI
       case event.kind
       when .phase_started?
         @phase = event.step_name
-      when .phase_completed?, .phase_failed?, .cancelled?
+      when .phase_completed?, .phase_failed?
         @phase = nil
+      when .cancelled?
+        @phase = nil
+        @stopped_before = event.item
+      when .restart_required?
+        @logouts << event.item
       when .item_started?
         @tail.clear
       when .item_output?
@@ -57,6 +70,11 @@ module Fluxion::CLI
 
     def failures : Array(Item)
       @items.select(&.result.failure?)
+    end
+
+    # The checkpoints the run stopped at.
+    def pauses : Array(Item)
+      @items.select(&.result.is_a?(StepResult::Paused))
     end
 
     private def remember(line : String?) : Nil

@@ -21,6 +21,56 @@ module Fluxion::Executor
   # the packages after it would otherwise each wait the full budget again. An
   # episode ends when a package manager command gets past the lock. Ctrl-C
   # ends the wait at once, and the command's last result stands.
+  # Whether pacman's database lock still belongs to anyone.
+  #
+  # `/var/lib/pacman/db.lck` is created by whichever libalpm client starts a
+  # transaction and removed when it ends. Nothing in the file says who made
+  # it, so "is it stale" can only be answered by looking for a process that
+  # could be its owner.
+  module PacmanLock
+    PATH = "/var/lib/pacman/db.lck"
+
+    # The commands Fluxion runs that take this lock.
+    CLIENTS = ["pacman", "paru", "yay"]
+
+    # Process names that take the lock: pacman and the front ends that link
+    # libalpm or drive pacman for the length of a build. Matched as prefixes
+    # of `/proc/<pid>/comm`, which the kernel cuts to fifteen characters.
+    OWNERS = ["pacman", "pamac", "packagekit", "paru", "yay", "makepkg", "octopi"]
+
+    STALE_MESSAGE = "#{PATH} is a stale lock: the file exists but no pacman, pamac, PackageKit or AUR " \
+                    "helper process is running, so nothing will ever release it. An interrupted " \
+                    "pacman leaves it behind. Check that no package manager is open, remove it with " \
+                    "`sudo rm #{PATH}`, and run again."
+
+    # True when the lock file exists and no process that could own it does.
+    #
+    # The file is looked at before and after the processes: a pacman that
+    # finished in between took its lock with it, and one that started in
+    # between made a new file, and neither of those is a stale lock.
+    def self.stale?(path : String = PATH, proc : String = "/proc") : Bool
+      before = File.info?(path)
+      return false unless before
+      return false if owner_running?(proc)
+
+      after = File.info?(path)
+      !after.nil? && after.same_file?(before) && after.modification_time == before.modification_time
+    end
+
+    def self.owner_running?(proc : String = "/proc") : Bool
+      Dir.each_child(proc) do |entry|
+        next unless entry.each_char.all?(&.ascii_number?)
+        name = File.read(File.join(proc, entry, "comm")).strip rescue next
+        return true if OWNERS.any? { |owner| name.starts_with?(owner) }
+      end
+      false
+    rescue File::Error
+      # Without /proc there is no telling, and "nobody holds it" is the
+      # answer that would stop a wait that might have been worth it.
+      true
+    end
+  end
+
   class LockWaitingRunner < ShellRunner
     BUDGET      = 15.minutes
     FIRST_PAUSE = 5.seconds
@@ -45,13 +95,23 @@ module Fluxion::Executor
       "snap"    => ["change in progress"],
     }
 
+    # The lock messages above are matched as English text, so the commands
+    # they are matched against are made to speak it. Without this a host with
+    # a German or Ukrainian locale printed a translated "unable to lock
+    # database", the wait never started, and a lock held for a few seconds
+    # failed the whole batch and then every package after it. `LC_ALL`
+    # outranks `LANG`, `LANGUAGE` and every `LC_*`, and sudo passes it on.
+    PARSED_OUTPUT_ENV = {"LC_ALL" => "C"}
+
     getter waited : Time::Span = Time::Span.zero
 
-    # `pause` replaces the real sleep, for specs; it is told how long to wait.
+    # `pause` replaces the real sleep, and `stale_lock` the look at the host's
+    # pacman lock, for specs.
     def initialize(@inner : ShellRunner,
                    @cancellation : CancellationSignal = CancellationSignal.never,
                    @budget : Time::Span = BUDGET,
-                   @pause : (Time::Span -> Nil)? = nil)
+                   @pause : (Time::Span -> Nil)? = nil,
+                   @stale_lock : Proc(Bool) = -> { PacmanLock.stale? })
     end
 
     # The lock messages of the package manager `argv` runs, or nil when it
@@ -67,12 +127,19 @@ module Fluxion::Executor
     end
 
     def run(command : Command, &sink : String ->) : ProcessResult
-      result = @inner.run(command) { |line| sink.call(line) }
       messages = LockWaitingRunner.lock_messages(command.argv)
-      return result unless messages
+      return @inner.run(command) { |line| sink.call(line) } unless messages
+
+      command = command.with_env(PARSED_OUTPUT_ENV)
+      result = @inner.run(command) { |line| sink.call(line) }
 
       pause = FIRST_PAUSE
       while locked?(command, result, messages)
+        if stale_pacman_lock?(command)
+          sink.call(PacmanLock::STALE_MESSAGE)
+          return ProcessResult.new(result.exit_code, result.stdout, PacmanLock::STALE_MESSAGE, result.elapsed)
+        end
+
         remaining = @budget - @waited
         if remaining <= Time::Span.zero || @cancellation.cancelled?
           sink.call("#{target(command)} is still locked by another process; giving up after waiting #{describe(@waited)}")
@@ -107,6 +174,13 @@ module Fluxion::Executor
       return false if command.success?(result.exit_code)
       output = "#{result.stdout}\n#{result.stderr}".downcase
       messages.any? { |message| output.includes?(message) }
+    end
+
+    # pacman's lock is a file, not a held lock: whoever creates it owns the
+    # database until they delete it, and a pacman that was killed never does.
+    # Waiting for that is waiting for nothing.
+    private def stale_pacman_lock?(command : Command) : Bool
+      PacmanLock::CLIENTS.includes?(target(command)) && @stale_lock.call
     end
 
     private def wait(span : Time::Span) : Nil

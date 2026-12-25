@@ -48,6 +48,17 @@ contention across the whole run, and Ctrl-C stops the wait. Only the commands
 Fluxion builds for a package manager are retried, and only on that manager's
 own lock message; a profile's own shell commands are never run twice.
 
+The lock message is matched as English text, so those commands run with
+`LC_ALL=C` whatever the session's locale is. A profile's own commands keep the
+locale they were started with.
+
+pacman's lock is a file, `/var/lib/pacman/db.lck`, that an interrupted pacman
+leaves behind. When pacman reports the lock and no pacman, pamac, PackageKit,
+paru, yay, makepkg or octopi process is running, nothing will ever release it,
+so Fluxion does not wait: the item fails at once, names the file, and says to
+remove it with `sudo rm /var/lib/pacman/db.lck`. Fluxion does not remove the
+file itself.
+
 ## Probes are subprocesses, so they run concurrently
 
 A probe asks a package manager whether one item is installed. It spends nearly

@@ -111,7 +111,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion generate [--output PATH|-] [--os auto|fedora|arch|opensuse|debian] [--preset minimal|developer|desktop]"
+      "fluxion generate [--output PATH|-] [--name NAME] [--os auto|fedora|arch|opensuse|debian] [--preset minimal|developer|desktop]"
     end
 
     PRESETS = %w[minimal developer desktop]
@@ -125,7 +125,10 @@ module Fluxion::CLI
     def register(parser : OptionParser) : Nil
       parser.on("--os=NAME", "Target OS: auto, fedora, arch, opensuse, debian") { |value| @os = value }
       parser.on("--preset=NAME", "Preset: #{PRESETS.join(", ")}") { |value| @preset = value }
-      parser.on("--profile=NAME", "Profile name [default: starter]") { |value| @profile_name = value }
+      parser.on("--name=NAME", "The new profile's metadata.name [default: starter]") { |value| @profile_name = value }
+      # Everywhere else `--profile` names the state of a profile that exists.
+      # Here it named the one being written; kept so that scripts still work.
+      parser.on("--profile=NAME", "Deprecated: use --name") { |value| @profile_name = value }
       parser.on("-o PATH", "--output=PATH",
         "Where to write the profile, or - for stdout [default: ~/.config/fluxion/default.yaml]") do |value|
         @output_path = value

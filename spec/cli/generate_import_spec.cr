@@ -181,4 +181,29 @@ describe "fluxion snapshot" do
       snapshot["foreignPackages"].as_a.map(&.as_s).should eq(%w[visual-studio-code-bin])
     end
   end
+
+  it "prints the document, and nothing else, when no file is named or the file is -" do
+    # `--output -` is stdout for generate and import; here it wrote a file
+    # called `-` and sent "Snapshot written" down the pipe.
+    CliHelpers.in_directory do |directory|
+      Dir.cd(directory) do
+        [["snapshot"], ["snapshot", "--output", "-"], ["snapshot", "-o", "-"]].each do |arguments|
+          result = CliHelpers.run(arguments, CliHelpers.offline_deps(arch_runner))
+          result.exit_code.success?.should be_true
+          result.json["explicitPackages"].as_a.map(&.as_s).should eq(%w[git zsh])
+        end
+        Dir.children(directory).should be_empty
+      end
+    end
+  end
+end
+
+describe "fluxion generate --name" do
+  it "names the new profile, as --profile still does" do
+    %w[--name --profile].each do |flag|
+      result = CliHelpers.run(["generate", "--output", "-", "--os", "arch", flag, "laptop"])
+      result.exit_code.success?.should be_true
+      result.stdout.should contain("metadata:\n  name: laptop\n")
+    end
+  end
 end

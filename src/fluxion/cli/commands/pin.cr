@@ -15,8 +15,10 @@ module Fluxion::CLI
   # saying they looked.
   class PinCommand < Command
     # Exit code when a pin is out of date and was not rewritten, so a
-    # scheduled check can tell "something moved" from "all current".
-    OUT_OF_DATE = ExitCode::GeneralFailure
+    # scheduled check can tell "something moved" from "all current" — and,
+    # being the code `diff --exit-code` answers with rather than 1, from a
+    # crash.
+    OUT_OF_DATE = ExitCode::ChangesPending
 
     # Replaced by a spec with a `FakeHttpTransport`.
     property transport : Executor::HttpTransport = Executor::SystemHttpTransport.new

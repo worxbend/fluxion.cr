@@ -106,10 +106,11 @@ $ fluxion report -c "$S/profile.yaml" && fluxion report -c "$S/profile.yaml" --f
 $ fluxion snapshot --output snap.json && jq -c '[.host.distribution, (.explicitPackages | length > 0), (.foreignPackages | type), (.packages | length) >= (.explicitPackages | length)]' snap.json
 ~ ^\["arch",true,"array",true\]$
 
-@ snapshot-needs-a-destination
-$ fluxion snapshot
-= 2
-~ fluxion snapshot --output snapshot\.json
+# To stdout, like generate and import: `-o -` used to write a file named `-`.
+@ snapshot-to-stdout
+$ fluxion snapshot --output - | jq -r .host.distribution && fluxion snapshot | jq -r '.packages | length > 0' && test ! -e ./-
+~ ^arch$
+~ ^true$
 
 @ tools-and-registry
 $ fluxion tools list && fluxion registry list && fluxion spinners --list | head -n 3

@@ -1,0 +1,18 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-missing-package
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: packages
+      steps:
+        - name: cli-tools
+          kind: pacman-packages
+          spec:
+            packages:
+              - tree
+              - fluxion-e2e-no-such-package
+              - bc

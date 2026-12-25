@@ -10,8 +10,19 @@ module Fluxion
     OK        = Set{0}
     OK_OR_100 = Set{0, 100}
 
+    # Refresh and upgrade are one verb on Arch. `-Sy` on its own leaves the
+    # next `pacman -S` installing against databases newer than the system —
+    # the partial upgrade pacman does not support — so no table here spells
+    # it without the `u`. The one place that does is `system-update`, which
+    # refreshes the keyrings first and upgrades in the very next command.
     PACMAN_SYU     = ["sudo", "pacman", "-Syu", "--noconfirm"]
     ZYPPER_COMMAND = ["sudo", "zypper", "--non-interactive"]
+
+    # `--needed` makes the install a statement of the end state rather than
+    # an instruction: a package that is already current is left alone instead
+    # of being reinstalled with all its hooks. It is also what makes a group
+    # or a wrongly probed name cost nothing on a second run.
+    PACMAN_INSTALL = ["sudo", "pacman", "-S", "--needed", "--noconfirm"]
 
     # One table per manager, below. Declaration order inside each is the order
     # `fluxion kinds` prints the actions in, so the keys are listed the way
@@ -109,7 +120,7 @@ module Fluxion
       prefix = case self
                in .apt?     then ["sudo", "apt-get", "install", "-y"]
                in .dnf?     then ["sudo", "dnf", "install", "-y"]
-               in .pacman?  then ["sudo", "pacman", "-S", "--noconfirm"]
+               in .pacman?  then PackageActionTable::PACMAN_INSTALL
                in .paru?    then ["paru", "-S", "--noconfirm"]
                in .yay?     then ["yay", "-S", "--noconfirm"]
                in .zypper?  then ["sudo", "zypper", "install", "-y"]
@@ -117,6 +128,17 @@ module Fluxion
                in .flatpak? then ["flatpak", "install", "-y"]
                end
       prefix + packages
+    end
+
+    # Argv that refreshes the sync databases, upgrades the system and
+    # installs `packages`, all in one pacman transaction.
+    #
+    # What an install falls back to when the databases on disk name package
+    # files the mirrors have already replaced. Refreshing alone and then
+    # installing would be a partial upgrade; this is the form Arch supports.
+    def sync_install_argv(packages : Array(String)) : Array(String)
+      raise ExecutionError.new("#{config_name} has no refresh-and-install form") unless pacman?
+      PackageActionTable::PACMAN_SYU + ["--needed"] + packages
     end
 
     # Whether a package list is worth installing in one process.
@@ -179,11 +201,32 @@ module Fluxion
     def query_argv(package : String) : Array(String)
       case self
       in .dnf?, .zypper?         then ["rpm", "-q", package]
-      in .pacman?, .paru?, .yay? then ["pacman", "-Q", package]
+      in .pacman?, .paru?, .yay? then ["pacman", "-Q", PackageManager.pacman_local_name(package)]
       in .apt?                   then ["dpkg-query", "-W", "-f=${Status}|${Version}\\n", package]
       in .flatpak?               then ["flatpak", "list", "--columns=application"]
       in .cargo?                 then ["cargo", "install", "--list"]
       end
+    end
+
+    # The name pacman's local database knows a package entry by.
+    #
+    # A profile may pin an entry to a repository (`extra/git`), which
+    # `pacman -S` understands and `pacman -Q` does not: the local database
+    # records what is installed, not where it came from.
+    def self.pacman_local_name(package : String) : String
+      package.partition('/')[2].presence || package
+    end
+
+    # Argv that lists the members of a pacman package group, one per line.
+    # Exits 1 when the sync databases know no group by that name.
+    def self.pacman_group_argv(group : String) : Array(String)
+      ["pacman", "-Sgq", group]
+    end
+
+    # Argv that prints which of `packages` are not installed, and exits
+    # non-zero when any is not.
+    def self.pacman_satisfied_argv(packages : Array(String)) : Array(String)
+      ["pacman", "-T"] + packages
     end
 
     # The executable `doctor` checks for on PATH.

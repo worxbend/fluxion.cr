@@ -8,7 +8,12 @@ module Fluxion::Executor
   # installs and `some-typo` does not, the user still gets git and one clear
   # error rather than a transaction that rolled everything back.
   class PackagesExecutor < StepExecutor
-    INSTALL_TIMEOUT = 10.minutes
+    # What pacman prints when a mirror no longer has a file the sync database
+    # names: the database on disk is older than the mirror.
+    STALE_SYNC_MESSAGES = ["failed retrieving file", "failed to retrieve some files"]
+
+    STALE_SYNC_NOTICE = "the pacman sync databases are older than the mirrors; " \
+                        "refreshing, upgrading and installing in one transaction (pacman -Syu)"
 
     def supports?(step : Step) : Bool
       step.is_a?(PackagesStep)
@@ -36,10 +41,28 @@ module Fluxion::Executor
         return [] of Command unless action
 
         argv, success = manager.action_argv(action)
-        return [Command.new(argv, timeout: INSTALL_TIMEOUT, success_codes: success)]
+        return [Command.new(argv, timeout: packages.action_timeout, success_codes: success)]
       end
 
-      [Command.new(manager.install_argv(item.key), timeout: INSTALL_TIMEOUT)]
+      [Command.new(manager.install_argv(item.key), timeout: packages.install_timeout)]
+    end
+
+    # One package on its own: the path a list of one takes, and the one every
+    # package takes after a batch failed.
+    def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      started = Time.instant
+      command = commands(step, item).first?
+      return StepResult::Success.new(item.key) unless command
+
+      result = runner.run(command) { |line| sink.call(line) }
+      if !command.success?(result.exit_code) && (recovery = stale_sync_recovery(step, [item], result))
+        sink.call(recovery.reason)
+        command = recovery.command
+        result = runner.run(command) { |line| sink.call(line) }
+      end
+      return StepResult::Success.new(item.key, Time.instant - started) if command.success?(result.exit_code)
+
+      StepResult::Failure.new(item.key, failure_message(command, result), result.exit_code, Time.instant - started)
     end
 
     # Packages batch; pre-install actions never do, since they have to finish
@@ -48,14 +71,39 @@ module Fluxion::Executor
       item.item_type.package? && step.as(PackagesStep).package_manager.batches?
     end
 
-    # The timeout grows with the list: the batch is doing the work the
-    # per-package commands would have done, and each of those had
-    # `INSTALL_TIMEOUT` to itself.
     def batch_command(step : Step, items : Array(StepItem)) : Command?
-      manager = step.as(PackagesStep).package_manager
+      packages = step.as(PackagesStep)
+      manager = packages.package_manager
       return unless manager.batches?
 
-      Command.new(manager.install_argv(items.map(&.key)), timeout: INSTALL_TIMEOUT * items.size)
+      Command.new(manager.install_argv(items.map(&.key)), timeout: packages.batch_timeout(items.size))
+    end
+
+    def batch_recovery(step : Step, items : Array(StepItem), result : ProcessResult) : Recovery?
+      stale_sync_recovery(step, items, result)
+    end
+
+    # The command to run instead when pacman could not fetch what its sync
+    # databases name, or nil for any other failure.
+    #
+    # A workstation's databases go stale within days: the mirrors replace
+    # package files as new versions land, and `pacman -S` then asks for files
+    # that are gone. Installing one package at a time only repeats the 404
+    # once per package. Refreshing the databases and nothing else would let
+    # the install succeed, against a system older than the databases — the
+    # partial upgrade pacman does not support. The one supported answer is to
+    # refresh, upgrade and install together, so that is the retry.
+    #
+    # Only pacman itself: an AUR helper's sync is its own business.
+    private def stale_sync_recovery(step : Step, items : Array(StepItem), result : ProcessResult) : Recovery?
+      packages = step.as(PackagesStep)
+      return unless packages.package_manager.pacman? && items.all?(&.item_type.package?)
+
+      output = result.stdout.downcase
+      return unless STALE_SYNC_MESSAGES.any? { |message| output.includes?(message) }
+
+      argv = packages.package_manager.sync_install_argv(items.map(&.key))
+      Recovery.new(Command.new(argv, timeout: packages.action_timeout), STALE_SYNC_NOTICE)
     end
   end
 
@@ -122,8 +170,56 @@ module Fluxion::Executor
 
   # `system-update` — refresh metadata, or upgrade everything.
   class SystemUpdateExecutor < StepExecutor
+    # The packages that carry the keys an Arch-family distribution signs its
+    # packages with. Whichever of them the host has installed is brought up to
+    # date before anything else is upgraded.
+    PACMAN_KEYRINGS = %w[
+      archlinux-keyring cachyos-keyring chaotic-keyring endeavouros-keyring
+      manjaro-keyring garuda-keyring artix-keyring archlinuxarm-keyring
+    ]
+
+    # Stands in for the host's keyring packages in a preview, which must not
+    # ask the host anything.
+    KEYRING_PLACEHOLDER = "<installed keyring packages>"
+
+    QUERY_TIMEOUT = 30.seconds
+
     def supports?(step : Step) : Bool
       step.is_a?(SystemUpdateStep)
+    end
+
+    # pacman is the one manager whose upgrade depends on the host: which
+    # keyring packages to refresh first is only known by asking it.
+    def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      update = step.as(SystemUpdateStep)
+      manager = update.package_manager
+      return run_commands(step, item, runner) { |line| sink.call(line) } unless manager.pacman? || manager.aur?
+
+      run_sequence(item, pacman_commands(update, installed_keyrings(runner)), runner) { |line| sink.call(line) }
+    end
+
+    # Keyrings first, then everything else.
+    #
+    # On a system that has not been upgraded for a while, the new packages are
+    # signed with keys the installed keyring does not hold yet, and a plain
+    # `pacman -Syu` stops at "signature is unknown trust" before it gets to the
+    # keyring package that would have fixed it. Upgrading the keyring alone
+    # first is the documented way round, and the one case where `-Sy` without
+    # `-u` is right: the upgrade follows in the next command.
+    private def pacman_commands(update : SystemUpdateStep, keyrings : Array(String)) : Array(Command)
+      return [Command.new(PackageActionTable::PACMAN_SYU, timeout: update.timeout)] if keyrings.empty?
+
+      [
+        Command.new(["sudo", "pacman", "-Sy", "--needed", "--noconfirm"] + keyrings, timeout: update.timeout),
+        Command.new(["sudo", "pacman", "-Su", "--noconfirm"], timeout: update.timeout),
+      ]
+    end
+
+    # `pacman -Qq` prints the names it knows and complains about the rest on
+    # the same stream, so only lines that are one of the names asked for count.
+    private def installed_keyrings(runner : ShellRunner) : Array(String)
+      result = runner.run(Command.new(["pacman", "-Qq"] + PACMAN_KEYRINGS, timeout: QUERY_TIMEOUT))
+      result.stdout.lines.map(&.strip).select { |line| PACMAN_KEYRINGS.includes?(line) }
     end
 
     def commands(step : Step, item : StepItem) : Array(Command)
@@ -147,8 +243,7 @@ module Fluxion::Executor
           [Command.new(["sudo", "dnf", "upgrade", "-y", "--refresh"], timeout: timeout)]
         end
       in .pacman?, .paru?, .yay?
-        argv = update.refresh_only? ? ["sudo", "pacman", "-Sy", "--noconfirm"] : ["sudo", "pacman", "-Syu", "--noconfirm"]
-        [Command.new(argv, timeout: timeout)]
+        pacman_commands(update, [KEYRING_PLACEHOLDER])
       in .apt?
         refresh = Command.new(["sudo", "apt-get", "update"], timeout: timeout)
         return [refresh] if update.refresh_only?

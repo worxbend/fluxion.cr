@@ -32,8 +32,16 @@ module Fluxion::Executor
     # own preconditions can still reach it, without depending on where it sits
     # in the hierarchy.
     def run_commands(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      run_sequence(item, commands(step, item), runner) { |line| sink.call(line) }
+    end
+
+    # Runs `sequence` for `item`, stopping at the first command that fails.
+    #
+    # Apart from `run_commands` for the kind whose real commands depend on
+    # something only the host can answer, and so differ from the ones
+    # `commands` previews.
+    def run_sequence(item : StepItem, sequence : Array(Command), runner : ShellRunner, &sink : String ->) : StepResult
       started = Time.instant
-      sequence = commands(step, item)
       return StepResult::Success.new(item.key, Time.instant - started) if sequence.empty?
 
       sequence.each do |command|
@@ -65,6 +73,17 @@ module Fluxion::Executor
     # fails, so a kind that batches keeps the per-item isolation for the case
     # that needs it.
     def batch_command(step : Step, items : Array(StepItem)) : Command?
+      nil
+    end
+
+    # A command to run in place of one that failed, and why.
+    record Recovery, command : Command, reason : String
+
+    # What to run instead when `batch_command` failed with `result`, before
+    # giving up on the batch and installing one item at a time — or nil,
+    # which is every kind's answer unless it knows a failure that a different
+    # command for the same items gets past.
+    def batch_recovery(step : Step, items : Array(StepItem), result : ProcessResult) : Recovery?
       nil
     end
 

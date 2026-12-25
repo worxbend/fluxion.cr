@@ -17,13 +17,26 @@ fluxion apply                    # do it
 ## Global options
 
 ```text
--c, --config=FILE   Profile path [default: ~/.config/fluxion/default.yaml]
+-c, --config=PATH   Profile file or directory; repeat to add overlays
+                    [default: ~/.config/fluxion/default.yaml]
     --no-tui        Plain stdout instead of the terminal UI
 -v, --verbose       More detail, including backtraces on unexpected errors
     --color         Force colour
     --no-color      Disable colour
 -h, --help          Help for a command
 -V, --version       Version
+```
+
+`-c` takes a file, which may hold several `---` documents, or a directory,
+which stands for every `*.yaml` and `*.yml` file directly inside it in name
+order. Given more than once, all of it is read. However many files that is,
+it is one profile: exactly one `WorkstationProfile`, with every
+`ProfileOverlay` merged into it. [Composition](config-schema.md#composition-several-files-one-profile)
+has the rules, and [`render`](#render) shows the result.
+
+```bash
+fluxion plan -c ~/dotfiles/fluxion/                    # a directory
+fluxion plan -c base.yaml -c work-laptop.yaml          # a base and an overlay
 ```
 
 Colour is decided from whether stdout is a terminal, honouring `NO_COLOR` and
@@ -228,6 +241,59 @@ fluxion plan --format json | jq '.phases[].name'
 --format=FORMAT   text (default), table, tree, json
 ```
 
+The plan is of the profile as Fluxion reads it: steps written in shorthand
+appear under their generated names, overlays have been merged in, and what a
+`when`, an `enabled: false` or an unmatched overlay left out is listed under
+"Skipped entries" with the reason. A package declared `state: absent` is
+listed as `remove NAME`.
+
+## `render`
+
+The profile as one document: every file read, overlays merged, shorthand
+expanded.
+
+```bash
+fluxion render -c ~/.config/fluxion/
+fluxion render -c base.yaml -c laptop.yaml > merged.yaml
+```
+
+```text
+--no-origins   Leave out the leading comment
+```
+
+The output is a single long-form `WorkstationProfile` and is itself a valid
+profile — `fluxion plan -c merged.yaml` plans the same steps. It starts with a
+comment naming each document that was read, the overlays this machine skipped
+and why, and the document every step came from:
+
+```text
+# Composed by fluxion render from:
+#   base.yaml  WorkstationProfile workstation
+#   laptop.yaml  ProfileOverlay laptop — skipped: when.chassis is desktop, needs laptop
+# Steps:
+#   packages/cli  (base.yaml)
+```
+
+Variables are not substituted: the output is the profile, not one machine's
+reading of it, and a `${NPM_TOKEN}` stays a reference. The document is printed
+even when it has errors — they follow on stderr and the exit code is 3 —
+because seeing what a broken composition came to is the quickest way to find
+out why.
+
+## `schema`
+
+The JSON Schema for profile files, for editor completion and inline
+validation.
+
+```bash
+fluxion schema > ~/.config/fluxion/fluxion.schema.json
+```
+
+Takes no config file. The schema is generated from the tables the strict
+parser enforces, so it accepts and rejects the same keys `validate` does;
+[Editor support](config-schema.md#editor-support) has the modeline that makes
+an editor use it.
+
 ## `status`
 
 What is installed, missing, unknown, or drifted.
@@ -336,7 +402,9 @@ fluxion validate --format json
 ```
 
 Every diagnostic names the config path that caused it, and all of them are
-reported at once. `--strict` also fails on warnings.
+reported at once. `--strict` also fails on warnings. For a profile composed
+from several documents, each path is prefixed with the file it was written in,
+and overlays this machine skips are validated as well.
 
 ## `list`
 

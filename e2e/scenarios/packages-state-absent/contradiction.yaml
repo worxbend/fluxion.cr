@@ -1,0 +1,12 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-absent-contradiction
+spec:
+  steps:
+    - name: tools
+      pacman-packages: [tree]
+    - name: debloat
+      pacman-packages:
+        state: absent
+        packages: [tree]

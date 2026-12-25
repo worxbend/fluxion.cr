@@ -1,0 +1,17 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-schema-misspelt
+spec:
+  phases:
+    - name: base
+      dependson: [other]
+      steps:
+        - name: tools
+          kind: pacman-packages
+          when:
+            distro: arch
+          spec:
+            pakages: [git]
+        - name: short
+          pacman-package: [zsh]

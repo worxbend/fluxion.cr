@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# One profile, written across several files:
+#
+#   fluxion plan  -c examples/composed/     # every *.yaml here, in name order
+#   fluxion apply -c examples/composed/
+#   fluxion render -c examples/composed/    # the single document all of it comes to
+#
+# This file is the profile. The others are ProfileOverlay documents that are
+# merged into it — each only on the machines its `when` selects.
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: composed
+spec:
+  # No `target`: the profile is for whichever machine it is applied on, and
+  # the overlays say what differs between them.
+
+  # A file per machine, for the things no `when` can describe. It is looked
+  # for in a subdirectory, which `-c examples/composed/` does not read, and it
+  # is optional: most machines need none.
+  include:
+    - path: ./hosts/${host.hostname}.yaml
+      optional: true
+
+  phases:
+    - name: packages
+      steps:
+        # The compact form: the kind is the key, the list is its packages.
+        - name: cli
+          pacman-packages: [tree, bc]
+
+        # Without a name a step is called <phase>-<kind>, here
+        # `packages-flatpak-packages`. It is switched off until an overlay
+        # says otherwise.
+        - flatpak-packages: [org.mozilla.firefox]
+          enabled: false

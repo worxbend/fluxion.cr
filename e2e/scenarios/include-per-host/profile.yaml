@@ -1,0 +1,27 @@
+# Copied into $HOME by setup.sh; see scenario.conf.
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-include-per-host
+spec:
+  include:
+    - ./common.yaml
+    - path: ./hosts/${host.hostname}.yaml
+      optional: true
+    - path: ./distros/${host.os.id}.yaml
+      optional: true
+  vars:
+    owner: nobody
+  steps:
+    - name: base
+      commands:
+        probeCommand: test -f "$HOME/included/base"
+        commands:
+          - mkdir -p "$HOME/included" && { test -f "$HOME/included/base" || touch "$HOME/included/base"; }
+    - name: owner
+      commands:
+        probeCommand: test -f "$HOME/included/owner"
+        commands:
+          - run: test -f "$HOME/included/owner" || printf '%s' "$OWNER" > "$HOME/included/owner"
+            env:
+              OWNER: ${owner}

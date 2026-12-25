@@ -107,7 +107,7 @@ describe Fluxion::Config::Manifest do
         YAML
 
       message = result.error_messages.find!(&.includes?("apiVersion"))
-      message.should contain("must be 'initkit.io/v1alpha1' but was 'bad-version'")
+      message.should contain("must be 'fluxion.dev/v1alpha1' or 'initkit.io/v1alpha1' but was 'bad-version'")
     end
 
     it "rejects an unknown kind" do
@@ -1288,7 +1288,7 @@ describe Fluxion::Config::Loader do
       error = expect_raises(Fluxion::ConfigError) do
         Fluxion::Config::Loader.parse(context_for(path), document, path)
       end
-      error.message.not_nil!.should contain("apiVersion: initkit.io/v1alpha1")
+      error.message.not_nil!.should contain("apiVersion: fluxion.dev/v1alpha1")
       error.message.not_nil!.should contain("kind: WorkstationProfile")
     end
   end
@@ -1524,7 +1524,7 @@ describe Fluxion::Config::Loader do
       end
     end
 
-    it "refuses a dangling symlink and a directory" do
+    it "refuses a dangling symlink and a directory with no profile in it" do
       directory = File.tempname("fluxion-link")
       Dir.mkdir_p(directory)
       begin
@@ -1534,7 +1534,8 @@ describe Fluxion::Config::Loader do
         expect_raises(Fluxion::ConfigError, "symbolic link to a file that does not exist") do
           Fluxion::Config::Loader.load(link)
         end
-        expect_raises(Fluxion::ConfigError, "config must be a regular file") do
+        # The dangling link is not a file, so the directory holds nothing.
+        expect_raises(Fluxion::ConfigError, "the directory holds no *.yaml or *.yml files") do
           Fluxion::Config::Loader.load(directory)
         end
       ensure
@@ -1542,11 +1543,13 @@ describe Fluxion::Config::Loader do
       end
     end
 
-    it "refuses a file holding more than one document" do
+    it "refuses a file holding two profiles" do
+      # A second document used to be dropped without a word. Several are read
+      # now, but only one of them can be the profile.
       two = ProfileHelpers.manifest("- name: a\n  kind: manual\n  spec:\n    message: hi") * 2
       two = two.sub("\napiVersion", "\n---\napiVersion")
 
-      expect_raises(Fluxion::ConfigError, "contains 2 YAML documents; a profile is exactly one") do
+      expect_raises(Fluxion::ConfigError, "2 WorkstationProfile documents: 'test' (two.yaml#1), 'test' (two.yaml#2)") do
         Fluxion::Config::Loader.load_string(two, Dir.current, "two.yaml")
       end
     end

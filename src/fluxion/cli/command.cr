@@ -3,19 +3,21 @@ require "option_parser"
 module Fluxion::CLI
   # Options every command understands.
   class GlobalOptions
-    property config_path : String?
+    # Every `-c` given, in order. Each is a file or a directory; together
+    # they make one profile.
+    property config_paths : Array(String) = [] of String
     property? no_tui : Bool = false
     property? verbose : Bool = false
 
     # Colour override. Nil leaves the automatic terminal detection alone.
     property color : Bool? = nil
 
-    def resolved_config_path : String
-      @config_path || Config::Loader.default_path
+    def resolved_config_paths : Array(String)
+      @config_paths.empty? ? [Config::Loader.default_path] : @config_paths
     end
 
     def explicit_config? : Bool
-      !@config_path.nil?
+      !@config_paths.empty?
     end
 
     # The TUI needs a real terminal. In CI, a pipe, or a build tool this is
@@ -26,8 +28,9 @@ module Fluxion::CLI
     end
 
     def register(parser : OptionParser) : Nil
-      parser.on("-c FILE", "--config=FILE", "YAML profile path [default: ~/.config/fluxion/default.yaml]") do |value|
-        @config_path = value
+      parser.on("-c PATH", "--config=PATH",
+        "Profile file or directory; repeat to add overlays [default: ~/.config/fluxion/default.yaml]") do |value|
+        @config_paths << value
       end
       parser.on("--no-tui", "Use plain stdout instead of the terminal UI") { @no_tui = true }
       parser.on("-v", "--verbose", "More detailed output") { @verbose = true }
@@ -136,15 +139,14 @@ module Fluxion::CLI
 
     # Loads the profile, turning validation failures into a configuration exit.
     protected def load_profile : Profile
-      path = @globals.resolved_config_path
-      Config::Loader.load(path, deps.host_facts)
+      Config::Loader.load(@globals.resolved_config_paths, deps.host_facts)
     rescue error : ValidationError
       raise Failure.configuration(error.message || "Config validation failed")
     end
 
     # Loads without failing on diagnostics, for the commands that report them.
     protected def load_with_diagnostics : {Profile, Array(Diagnostic)}
-      Config::Loader.load_with_diagnostics(@globals.resolved_config_path, deps.host_facts)
+      Config::Loader.load_with_diagnostics(@globals.resolved_config_paths, deps.host_facts)
     end
 
     protected def format_option(parser : OptionParser, accepted : Array(Format), &block : Format ->) : Nil

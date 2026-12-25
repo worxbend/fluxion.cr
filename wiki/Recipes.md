@@ -83,6 +83,84 @@ there is no guessing which word to write. A fact Fluxion could not detect
 matches nothing, and a misspelt matcher is a validation error rather than a
 guard that silently lets everything through.
 
+## A base, and a file per machine
+
+When the differences are more than a few guarded steps, keep them out of the
+base altogether. A directory is one profile:
+
+```text
+~/dotfiles/fluxion/
+  10-base.yaml        kind: WorkstationProfile
+  20-cachyos.yaml     kind: ProfileOverlay, when: {distribution: cachyos}
+  30-laptop.yaml      kind: ProfileOverlay, when: {chassis: laptop}
+  hosts/tower.yaml    kind: ProfileOverlay, included by hostname
+```
+
+```yaml
+# 10-base.yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: workstation
+spec:
+  include:
+    - path: ./hosts/${host.hostname}.yaml
+      optional: true
+  phases:
+    - name: packages
+      steps:
+        - name: cli
+          pacman-packages: [git, zsh, fzf]
+        - name: games
+          pacman-packages: [steam]
+```
+
+```yaml
+# 30-laptop.yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: laptop
+spec:
+  when: {chassis: laptop}
+  phases:
+    - name: packages
+      steps:
+        - name: cli                    # the base's step: packages are appended
+          spec: {packages: [powertop]}
+        - name: games                  # not on the laptop
+          enabled: false
+        - name: power                  # a step only laptops get
+          pacman-packages: [tlp]
+```
+
+```bash
+fluxion render -c ~/dotfiles/fluxion/   # the one profile this machine gets
+fluxion apply  -c ~/dotfiles/fluxion/
+```
+
+To use it without `-c`, make `~/.config/fluxion/default.yaml` a symlink to
+`10-base.yaml` and list the overlays in its `spec.include` instead of relying
+on the directory. `examples/composed/` in the repository is this layout,
+working.
+
+## Removing what a distribution ships
+
+Deleting a package from a profile never uninstalls it. Say that it should be
+gone:
+
+```yaml
+- name: debloat
+  kind: pacman-packages
+  spec:
+    state: absent
+    packages: [cachyos-hello, nano]
+```
+
+`fluxion plan` lists these as `remove cachyos-hello`, `dry-run` shows the
+`pacman -Rns` command, and a package that is not installed is simply left
+alone.
+
 ## A binary that is not packaged
 
 Binaries are installed by [binstaller](https://github.com/worxbend/binstaller),

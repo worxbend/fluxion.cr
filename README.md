@@ -104,6 +104,29 @@ reported as blocked rather than silently skipped.
 Steps carry `when` rules, so one profile can do the right thing on Fedora and on
 Arch — see [docs/config-schema.md](docs/config-schema.md).
 
+The same profile can be written much more briefly, and split across files:
+
+```yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: my-laptop
+spec:
+  steps:
+    - pacman-packages: [git, curl, jq, zsh]
+    - systemd-unit: [docker.service]
+    - name: debloat
+      pacman-packages: {state: absent, packages: [nano]}
+```
+
+`fluxion apply -c ~/dotfiles/fluxion/` reads every YAML file in a directory as
+one profile: a base plus `ProfileOverlay` documents that add packages, switch
+steps off or change variables on the machines their `when` selects —
+`chassis: laptop`, `gpu: nvidia`, `hostname: tower`.
+[`examples/composed/`](examples/composed) is a working example,
+`fluxion render` prints what a composition comes to, and `fluxion schema`
+gives your editor completion for all of it.
+
 ## Commands
 
 | Command | What it does |
@@ -121,6 +144,8 @@ Arch — see [docs/config-schema.md](docs/config-schema.md).
 | `graph` | The phase dependency graph (Mermaid, DOT, JSON) |
 | `kinds` | The kinds a phase step may declare |
 | `facts` | The host facts `when` rules match against |
+| `render` | The profile as one document, after overlays and shorthand |
+| `schema` | The JSON Schema for profile files, for editors |
 | `state` | Inspect and edit what previous runs recorded |
 | `report` | Render a report from that state |
 | `tools` | The external tools Fluxion delegates to |

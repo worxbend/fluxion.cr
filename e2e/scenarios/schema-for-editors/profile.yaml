@@ -1,0 +1,62 @@
+# yaml-language-server: $schema=../../../schema/fluxion.v1alpha1.schema.json
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-schema
+  labels:
+    purpose: every authoring form in one file
+spec:
+  include:
+    - path: ./hosts/${host.hostname}.yaml
+      optional: true
+  vars:
+    editor: vim
+  steps:
+    - pacman-packages: [git, zsh]
+    - name: gone
+      pacman-packages:
+        state: absent
+        packages: [nano]
+    - name: clock
+      when:
+        oneOf:
+          - {distribution: arch}
+          - {hostname: [a, b], chassis: laptop}
+      system-setting:
+        timezone: Europe/Kyiv
+        ntp: true
+    - shell-reload:
+  phases:
+    - name: later
+      dependsOn: default
+      enabled: true
+      steps:
+        - name: files
+          kind: file-writes
+          execution:
+            continueOnError: false
+          spec:
+            files:
+              - destination: /tmp/fluxion-e2e-schema
+                content: hello
+                mode: 0644
+        - name: scripted
+          commands:
+            - echo plain
+            - run: echo "$EDITOR"
+              env:
+                EDITOR: ${editor}
+              timeoutSeconds: 30
+---
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: laptop
+spec:
+  when:
+    chassis: laptop
+  vars:
+    editor: nvim
+  steps:
+    - name: power
+      pacman-packages: [tlp]

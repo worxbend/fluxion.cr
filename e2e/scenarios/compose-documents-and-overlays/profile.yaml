@@ -1,0 +1,77 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-compose-documents
+spec:
+  vars:
+    greeting: from-the-profile
+  phases:
+    - name: base
+      steps:
+        - name: marker
+          kind: commands
+          spec:
+            probeCommand: test -f "$HOME/compose/base"
+            commands:
+              - mkdir -p "$HOME/compose" && { test -f "$HOME/compose/base" || touch "$HOME/compose/base"; }
+        - name: greeting
+          kind: commands
+          spec:
+            probeCommand: test -f "$HOME/compose/greeting"
+            commands:
+              - run: test -f "$HOME/compose/greeting" || printf '%s' "$GREETING" > "$HOME/compose/greeting"
+                env:
+                  GREETING: ${greeting}
+        - name: unwanted
+          kind: commands
+          spec:
+            probeCommand: test -f "$HOME/compose/unwanted"
+            commands:
+              - touch "$HOME/compose/unwanted"
+---
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: additions
+spec:
+  vars:
+    greeting: from-the-overlay
+  phases:
+    - name: base
+      steps:
+        # Patches the profile's step: the list appends, the scalar replaces.
+        - name: marker
+          spec:
+            probeCommand: test -f "$HOME/compose/base" && test -f "$HOME/compose/appended"
+            commands:
+              - test -f "$HOME/compose/appended" || touch "$HOME/compose/appended"
+        - name: unwanted
+          enabled: false
+        # A name the phase does not have is a new step.
+        - name: added-step
+          commands:
+            probeCommand: test -f "$HOME/compose/added-step"
+            commands:
+              - test -f "$HOME/compose/added-step" || touch "$HOME/compose/added-step"
+    - name: later
+      dependsOn: [base]
+      steps:
+        - name: added-phase
+          commands:
+            probeCommand: test -f "$HOME/compose/added-phase"
+            commands:
+              - test -f "$HOME/compose/added-phase" || touch "$HOME/compose/added-phase"
+---
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: elsewhere
+spec:
+  when:
+    hostname: fluxion-e2e-not-this-machine
+  vars:
+    greeting: from-another-machine
+  steps:
+    - name: not-here
+      commands:
+        - touch "$HOME/compose/elsewhere"

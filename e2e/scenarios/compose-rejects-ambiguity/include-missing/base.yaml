@@ -1,0 +1,9 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata: {name: e2e-include-missing}
+spec:
+  include:
+    - ./hosts/nobody.yaml
+  steps:
+    - name: a
+      manual: {message: a}

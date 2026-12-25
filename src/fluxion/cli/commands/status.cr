@@ -153,6 +153,13 @@ module Fluxion::CLI
         detail = "check fails: #{assert.message}" if classification.missing?
       end
 
+      # For a package declared absent, "installed" would say the opposite of
+      # what was found: the declared state holding means it is not there.
+      if item.item_type.package_removal?
+        detail = "absent" if classification.installed?
+        detail = "still installed" if classification.missing?
+      end
+
       # A recorded version that no longer matches the live one is drift: the
       # thing is installed, but not the thing state believes.
       if classification.installed? && recorded && live && recorded.version && recorded.version != live

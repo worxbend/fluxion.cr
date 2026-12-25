@@ -22,6 +22,15 @@ module Fluxion::Config
     # assembles the profile.
     getter skipped_items : Array(SkippedPlanEntry) = [] of SkippedPlanEntry
 
+    # Maps a path in a composed document back to where it was written. Set
+    # by the loader when the profile came from more than one document; the
+    # parser needs it for the one place it quotes a path inside a message.
+    property origins : Origins? = nil
+
+    def written(path : String) : String
+      @origins.try(&.locate(path)) || path
+    end
+
     def initialize(@base_dir : String, @host : HostFacts = HostFacts.new, @diagnostics : DiagnosticCollector = DiagnosticCollector.new)
     end
 

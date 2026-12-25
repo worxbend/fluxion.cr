@@ -79,6 +79,7 @@ module Fluxion::Config
       "name"        => text,
       "description" => text,
       "kind"        => text,
+      "enabled"     => flag,
       "when"        => free,
       "execution"   => object(EXECUTION),
       "spec"        => free,
@@ -87,6 +88,7 @@ module Fluxion::Config
     PHASE = Fields.new("phase", {
       "name"          => text,
       "description"   => text,
+      "enabled"       => flag,
       "when"          => free,
       "dependsOn"     => text_list,
       "restartPolicy" => object(RESTART_POLICY),
@@ -118,6 +120,36 @@ module Fluxion::Config
       "kind"       => text,
       "metadata"   => object(METADATA),
       "spec"       => object(SPEC),
+    })
+
+    # -- what a profile may be written as -----------------------------------
+
+    # Everything above describes the document the parser reads. A file may
+    # also use the forms `Sugar` and `Composer` resolve before that: they are
+    # declared here so the published JSON Schema accepts what Fluxion accepts.
+
+    INCLUDE = Fields.new("include", {"path" => text, "optional" => flag})
+
+    AUTHORED_SPEC = SPEC.with("spec", {
+      "steps"   => items(STEP),
+      "include" => items(INCLUDE),
+    })
+
+    # An overlay's spec is merged into the profile's, so it takes the same
+    # fields, plus the guard that decides whether it is merged at all.
+    OVERLAY_SPEC = Fields.new("overlay spec", SPEC.fields.merge({
+      "steps" => items(STEP),
+      "when"  => free,
+    }))
+
+    # Held to the header only: what the overlay puts under `spec` is checked
+    # as part of the profile it is merged into, where a mistake is reported
+    # once and against the kind of the step it lands in.
+    OVERLAY = Fields.new("overlay", {
+      "apiVersion" => text,
+      "kind"       => text,
+      "metadata"   => object(METADATA),
+      "spec"       => free,
     })
 
     # -- when ---------------------------------------------------------------
@@ -168,11 +200,16 @@ module Fluxion::Config
       "actions"  => items(PACKAGE_ACTION),
     })
 
-    AUR_PACKAGES = PACKAGES.with("aur-packages spec", {"packageManager" => text})
+    # `state: absent` is declared removal. Only the managers Fluxion can ask
+    # "is it installed" and tell to remove take it; see `PackageRemovalStep`.
+    REMOVABLE_PACKAGES = PACKAGES.with("packages spec", {"state" => text})
+
+    AUR_PACKAGES = REMOVABLE_PACKAGES.with("aur-packages spec", {"packageManager" => text})
 
     FLATPAK_PACKAGES = COMMON.with("flatpak-packages spec", {
       "apps"   => text_list,
       "remote" => text,
+      "state"  => text,
     }, aliases: {"appIds" => "apps"})
 
     SDKMAN_PACKAGES = COMMON.with("sdkman-packages spec", {
@@ -382,7 +419,7 @@ module Fluxion::Config
     STEP_SPECS = {
       "apt-packages"       => PACKAGES,
       "dnf-packages"       => PACKAGES,
-      "pacman-packages"    => PACKAGES,
+      "pacman-packages"    => REMOVABLE_PACKAGES,
       "zypper-packages"    => PACKAGES,
       "cargo-packages"     => PACKAGES,
       "aur-packages"       => AUR_PACKAGES,

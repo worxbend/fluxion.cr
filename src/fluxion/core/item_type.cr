@@ -41,6 +41,10 @@ module Fluxion
     SystemUpdate
     GpgKey
     ToolPackage
+    # A package declared `state: absent`. Last, like every later addition:
+    # the names are what state files hold, but the order is not worth
+    # disturbing either.
+    PackageRemoval
 
     # Screaming snake case, as persisted in state files and printed by
     # `state show` and `state forget`.

@@ -1,0 +1,42 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-compact
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: default
+      steps:
+        - name: default-commands
+          kind: commands
+          spec:
+            probeCommand: test -f "$HOME/compact/marker"
+            commands:
+              - mkdir -p "$HOME/compact" && { test -f "$HOME/compact/marker" || touch "$HOME/compact/marker"; }
+        - name: default-assert
+          kind: assert
+          spec:
+            command: test -d "$HOME/compact"
+            message: the first step should have made the directory
+        - name: named
+          kind: commands
+          when:
+            distribution: arch
+          spec:
+            probeCommand: test -f "$HOME/compact/named"
+            commands:
+              - test -f "$HOME/compact/named" || touch "$HOME/compact/named"
+        - name: elsewhere
+          kind: dnf-packages
+          when:
+            distribution: fedora
+          spec:
+            packages: [htop]
+        - name: switched-off
+          kind: commands
+          enabled: false
+          spec:
+            commands:
+              - touch "$HOME/compact/off"

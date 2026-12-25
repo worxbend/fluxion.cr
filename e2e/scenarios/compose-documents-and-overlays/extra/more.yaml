@@ -1,0 +1,14 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: more
+spec:
+  vars:
+    greeting: from-the-second-config
+  phases:
+    - name: base
+      steps:
+        - name: marker
+          spec:
+            commands:
+              - test -f "$HOME/compose/from-second-config" || touch "$HOME/compose/from-second-config"

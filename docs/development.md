@@ -190,9 +190,25 @@ cannot quietly disagree.
 
 ### How a profile is read
 
-`Config::Loader` reads the file and hands the text to `Config::Document`, a
-YAML parser that keeps scalars as written (`0644`, `1.20`) and rejects
-duplicate keys. `Config::Interpolator` substitutes `${...}` over the raw tree.
+Three stages, each in its own file, all before anything is validated:
+
+1. `Config::Sources` reads what `-c` named — files, directories, several
+   `---` documents — through `Config::Document`, a YAML parser that keeps
+   scalars as written (`0644`, `1.20`) and rejects duplicate keys.
+2. `Config::Composer` turns those documents into one. `Config::Sugar` expands
+   the shorthand of each (`spec.steps`, a kind as a key, unnamed steps), and
+   `Config::Overlay` merges every `ProfileOverlay` the host selects into the
+   one `WorkstationProfile`, by name. `Config::Origins` remembers which
+   document each piece came from, so a diagnostic raised against the merged
+   document is reported at the path its author wrote.
+3. `Config::Manifest` parses the result, which is an ordinary long-form
+   profile. `fluxion render` prints exactly this document.
+
+A profile that is one plain file passes through the first two stages
+untouched, and everything from here on never sees shorthand or an overlay —
+which is why neither can drift from the long form.
+
+`Config::Interpolator` substitutes `${...}` over the merged tree.
 `Manifest` then holds the whole document to `Schema::PROFILE` through
 `Context#expect_fields` — unknown keys and wrongly shaped values are reported
 there, once, for every level — and only after that do the parsers read the
@@ -201,8 +217,19 @@ are parsed (`ConditionParser`, `Manifest`), because their fields depend on
 context.
 
 `Schema` is plain data: a `Fields` per mapping, each key with a `Shape` and,
-where it nests, the `Fields` below it. Anything that needs to enumerate the
-profile format — a JSON Schema, field help — can be generated from it.
+where it nests, the `Fields` below it. `Config::JsonSchema` generates the
+editor schema from it (`fluxion schema`), and `spec/config/json_schema_spec.cr`
+fails when the committed copy under `schema/` no longer matches. After
+changing a field table, regenerate it:
+
+```bash
+./dev build && ./dev fluxion schema > schema/fluxion.v1alpha1.schema.json
+```
+
+A field that only exists in a written file — `spec.steps`, `spec.include`, an
+overlay's `spec.when` — is declared in the "what a profile may be written as"
+tables at the end of the envelope section, which the JSON Schema reads and the
+parser never sees.
 
 ## Adding a command
 

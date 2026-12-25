@@ -8,10 +8,19 @@ module Fluxion::Config
   module Manifest
     extend self
 
+    # `fluxion.dev` is the group new profiles should use. `initkit.io` is the
+    # name the schema was born under and is accepted for as long as there are
+    # profiles that say it; the two mean exactly the same.
+    API_VERSIONS          = ["fluxion.dev/v1alpha1", "initkit.io/v1alpha1"]
     SUPPORTED_API_VERSION = "initkit.io/v1alpha1"
     SUPPORTED_KIND        = "WorkstationProfile"
+    # A document that patches a profile; see `Composer`.
+    OVERLAY_KIND = "ProfileOverlay"
 
-    def parse(context : Context, root : Node, path : String) : Profile
+    # `check_target: false` is for validating an overlay this host skips: what
+    # it adds is for another machine, so holding it to this profile's target
+    # would reject exactly the per-distribution overlay it exists to allow.
+    def parse(context : Context, root : Node, path : String, check_target : Bool = true) : Profile
       interpolator = Interpolator.new(context.host, context.diagnostics, context.base_dir)
       document = interpolator.interpolate(root)
       root = Node.root(document)
@@ -27,10 +36,11 @@ module Fluxion::Config
       target = parse_target(context, spec["target"])
       policy = parse_policy(context, spec["policy"])
 
-      parsing = PhaseParsing.new(context, target)
+      parsing = PhaseParsing.new(context, target, check_target)
       phases = parsing.phases(spec["phases"])
       skipped = parsing.skipped
       validate_graph(context, phases)
+      RemovalConflicts.check(context, phases)
 
       sources, skipped_sources = parse_sources(context, spec["sources"], phases.flat_map(&.steps))
 
@@ -46,8 +56,18 @@ module Fluxion::Config
     end
 
     private def validate_header(context : Context, root : Node) : Nil
-      check_header(context, root["apiVersion"], "apiVersion", SUPPORTED_API_VERSION)
+      check_api_version(context, root["apiVersion"])
       check_header(context, root["kind"], "kind", SUPPORTED_KIND)
+    end
+
+    def check_api_version(context : Context, node : Node) : Nil
+      accepted = API_VERSIONS.map { |version| "'#{version}'" }.join(" or ")
+      value = node.string?.try(&.strip)
+      if value.nil? || value.empty?
+        context.error(node.path.empty? ? "apiVersion" : node.path, "is required and must be #{accepted}")
+      elsif !API_VERSIONS.includes?(value)
+        context.error(node.path, "must be #{accepted} but was '#{value}'")
+      end
     end
 
     private def check_header(context : Context, node : Node, field : String, expected : String) : Nil
@@ -79,10 +99,7 @@ module Fluxion::Config
     end
 
     private def parse_target(context : Context, node : Node) : TargetOs
-      unless node.present?
-        context.error("spec.target", "spec.target is required")
-        return TargetOs.new(Distribution::Fedora)
-      end
+      return inferred_target(context) unless node.present?
 
       os = node["os"]
       unless os.present?
@@ -117,6 +134,17 @@ module Fluxion::Config
       TargetOs.new(distribution, release)
     end
 
+    # A profile that does not say what it is for is for the machine it is
+    # applied on. Only a host Fluxion cannot name leaves nothing to infer.
+    private def inferred_target(context : Context) : TargetOs
+      distribution = context.host.distribution
+      return TargetOs.new(distribution) if distribution
+
+      context.error("spec.target", "spec.target is required",
+        "it is inferred from the host when left out, but this host's distribution is not one Fluxion knows")
+      TargetOs.new(Distribution::Fedora)
+    end
+
     private def parse_policy(context : Context, node : Node) : Policy
       return Policy.empty unless node.present?
 
@@ -149,7 +177,7 @@ module Fluxion::Config
 
       getter skipped
 
-      def initialize(@context : Context, @target : TargetOs)
+      def initialize(@context : Context, @target : TargetOs, @check_target : Bool = true)
         @names = Names.new
         @skipped = [] of SkippedPlanEntry
       end
@@ -174,7 +202,7 @@ module Fluxion::Config
         if name.nil?
           @context.error(entry["name"].path, "must not be blank")
         elsif previous = @names.phases[name]?
-          @context.error(entry["name"].path, "duplicates phase '#{name}' first declared at #{previous}")
+          @context.error(entry["name"].path, "duplicates phase '#{name}' first declared at #{@context.written(previous)}")
         else
           @names.phases[name] = entry["name"].path
         end
@@ -184,7 +212,8 @@ module Fluxion::Config
         # them is still recorded as skipped: a step that vanishes from `plan`
         # looks like it was never in the profile.
         condition = ConditionParser.parse(@context, entry["when"])
-        unmet = condition.try { |declared| @context.unmet_reason(declared) }
+        unmet = condition.try { |declared| @context.unmet_reason(declared) }.try { |reason| "when.#{reason}" }
+        unmet = DISABLED if @context.bool?(entry["enabled"]) == false
 
         steps_node = entry["steps"]
         @context.error(steps_node.path, "at least one step is required") if steps_node.items.empty?
@@ -242,7 +271,7 @@ module Fluxion::Config
           # Step names are the handle for `state forget`, `explain --item`, and
           # the TUI selector, so they are unique across the whole profile rather
           # than only within a phase.
-          @context.error(entry["name"].path, "duplicates step '#{name}' first declared at #{previous}")
+          @context.error(entry["name"].path, "duplicates step '#{name}' first declared at #{@context.written(previous)}")
         else
           @names.steps[name] = entry["name"].path
         end
@@ -260,7 +289,7 @@ module Fluxion::Config
         item_skips = @context.skipped_items.size
         step = build_step(entry, kind, label, condition, phase_condition)
 
-        reason = skip_reason(phase, phase_unmet, condition)
+        reason = skip_reason(entry, phase, phase_unmet, condition)
         unless reason
           warn_if_foreign(step, entry) if step
           return step
@@ -273,8 +302,14 @@ module Fluxion::Config
         nil
       end
 
-      private def skip_reason(phase : String, phase_unmet : String?, condition : Condition?) : String?
-        return "phase #{phase} when.#{phase_unmet}" if phase_unmet
+      # What a step or phase switched off with `enabled: false` is skipped
+      # for. It is still built and validated first, like one a `when` leaves
+      # out: turning a step off must not be a way to hide a mistake in it.
+      DISABLED = "disabled (enabled: false)"
+
+      private def skip_reason(entry : Node, phase : String, phase_unmet : String?, condition : Condition?) : String?
+        return "phase #{phase} #{phase_unmet}" if phase_unmet
+        return DISABLED if @context.bool?(entry["enabled"]) == false
         condition.try { |declared| @context.unmet_reason(declared) }.try { |unmet| "when.#{unmet}" }
       end
 
@@ -411,6 +446,7 @@ module Fluxion::Config
         # where that branch is actually selected. The guard may sit on the step
         # or on the phase that holds it.
         return if guards.any?(&.narrows_distribution?)
+        return unless @check_target
 
         expected = @target.distribution.package_managers
         return if expected.includes?(manager)

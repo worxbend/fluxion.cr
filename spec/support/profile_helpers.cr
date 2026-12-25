@@ -26,11 +26,11 @@ module ProfileHelpers
   end
 
   def parse(yaml : String, host : Fluxion::HostFacts = Fluxion::HostFacts.new, filename : String = "profile.yaml") : Parsed
+    # Through the loader the CLI uses, so a spec sees shorthand expanded and
+    # several documents composed exactly as a user would.
     with_profile(yaml, filename) do |path|
-      document = Fluxion::Config::Loader.read(path)
-      context = Fluxion::Config::Context.new(File.dirname(path), host)
-      profile = Fluxion::Config::Loader.parse(context, document, path)
-      Parsed.new(profile, context.diagnostics.diagnostics)
+      loaded = Fluxion::Config::Loader.load_composed([path], host)
+      Parsed.new(loaded.profile, loaded.diagnostics)
     end
   end
 
@@ -43,6 +43,39 @@ module ProfileHelpers
       yield path
     ensure
       FileUtils.rm_rf(directory)
+    end
+  end
+
+  # Writes several files into one temporary directory — a profile, its
+  # overlays, the host files it includes — and yields the directory. Keys are
+  # paths relative to it and may name subdirectories.
+  def with_files(files : Hash(String, String), & : String -> T) : T forall T
+    directory = File.tempname("fluxion-spec")
+    begin
+      files.each do |name, body|
+        path = File.join(directory, name)
+        Dir.mkdir_p(File.dirname(path))
+        File.write(path, body)
+      end
+      yield directory
+    ensure
+      FileUtils.rm_rf(directory)
+    end
+  end
+
+  # Loads the profile composed from `paths` (relative to the directory the
+  # files were written in) the way the CLI does for `-c`.
+  def compose(files : Hash(String, String), paths : Array(String) = ["."],
+              host : Fluxion::HostFacts = arch_host) : Parsed
+    with_files(files) do |directory|
+      resolved = paths.map { |path| path == "." ? directory : File.join(directory, path) }
+      loaded = Fluxion::Config::Loader.load_composed(resolved, host)
+      # The temporary directory is noise in an assertion.
+      diagnostics = loaded.diagnostics.map do |found|
+        Fluxion::Diagnostic.new(found.severity, found.path.gsub(directory + "/", ""),
+          found.message.gsub(directory + "/", ""), found.hint.try(&.gsub(directory + "/", "")))
+      end
+      Parsed.new(loaded.profile, diagnostics)
     end
   end
 

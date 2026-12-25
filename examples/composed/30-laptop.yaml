@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# Laptops only. `fluxion facts` shows what this machine answers to.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: laptop
+spec:
+  when:
+    chassis: laptop
+  phases:
+    # A step the profile does not have is added to the phase.
+    - name: packages
+      steps:
+        - name: power
+          pacman-packages: [powertop, tlp]
+
+    # A phase the profile does not have is added after the others.
+    - name: services
+      dependsOn: [packages]
+      steps:
+        - name: power-management
+          systemd-unit: [tlp.service]

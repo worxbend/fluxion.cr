@@ -1,0 +1,54 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-compose-ambiguity
+spec:
+  phases:
+    - name: base
+      steps:
+        - name: marker
+          commands: ["true"]
+        - manual: {message: first}
+        # A second unnamed step of one kind would need a made-up number.
+        - manual: {message: second}
+---
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: mistakes
+spec:
+  polcy: {continueOnError: true}
+  # `default` is a new phase, so this is a second step called `marker`.
+  steps:
+    - name: marker
+      commands: ["true"]
+  phases:
+    - name: base
+      steps:
+        # No kind, so a patch — of a step that is not there.
+        - name: markr
+          spec:
+            commands: ["true"]
+        # A step keeps its kind.
+        - name: marker
+          pacman-packages: [tree]
+        # Unnamed, so `base-manual` — which the profile already has.
+        - manual: {message: third}
+---
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: needs-a-command
+spec:
+  when:
+    commands: [paru]
+  vars: {a: b}
+---
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: misspelt-guard
+spec:
+  when:
+    chasis: laptop
+  vars: {a: c}

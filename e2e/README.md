@@ -85,7 +85,7 @@ available. Everything is optional:
 | Variable | Default | |
 |---|---|---|
 | `MODE` | `plain` | `systemd` boots the container with systemd as PID 1, for `systemd-unit`, `system-setting`, `timedatectl`, `systemctl --user`. |
-| `PROFILE` | `profile.yaml` | Relative to the scenario, or absolute: `PROFILE="$REPO/examples/workstation-arch.yaml"`. |
+| `PROFILE` | `profile.yaml` | Relative to the scenario, or absolute: `PROFILE="$REPO/examples/workstation-arch.yaml"`. May be a directory, which Fluxion reads as one composed profile. |
 | `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply skip drift`. |
 | `APPLY_ARGS` | empty | Extra arguments for every `apply`, e.g. `--yes` or `--phase base`. |
 | `TIMEOUT` | `900` | Seconds for the whole scenario. |

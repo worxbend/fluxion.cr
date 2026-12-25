@@ -269,14 +269,18 @@ end
 describe "a command that stops at the terminal" do
   # What the kernel does to a command that reads the terminal from outside
   # its foreground group — `sudo` asking for a password inside a script — is
-  # stop it. `kill -STOP` leaves a process in the same state without needing
-  # a terminal to do it on.
+  # stop it, and the rest of its process group with it. `kill -STOP 0` leaves
+  # a group in the same state without needing a terminal to do it on;
+  # `setsid` gives the command the group of its own that the real binary
+  # gives every unprivileged command.
   it "is ended with the reason instead of being waited on until its timeout" do
+    pending! "no setsid here to give the command a group" unless Process.find_executable("setsid")
     marker = "41#{Random.rand(100_000..999_999)}"
     runner = Fluxion::Executor::SystemShellRunner.new(nil, terminal_watch: 20.milliseconds)
     started = Time.instant
 
-    result = runner.run(command("/bin/sh", "-c", "echo asking; sleep #{marker} & kill -STOP $$", timeout: 2.minutes))
+    result = runner.run(command("setsid", "/bin/sh", "-c", "echo asking; sleep #{marker} & kill -STOP 0",
+      timeout: 2.minutes))
 
     (Time.instant - started).should be < 30.seconds
     result.exit_code.should eq(Fluxion::Executor::SystemShellRunner::TERMINAL_EXIT_CODE)
@@ -286,6 +290,20 @@ describe "a command that stops at the terminal" do
     result.stdout.should contain("asking")
     survivors = runner.run(command("/bin/sh", "-c", "ps -o args 2>/dev/null | grep 'sleep #{marker}' | grep -v grep"))
     survivors.stdout.strip.should eq("")
+  end
+
+  it "is not confused with one process somebody stopped on purpose" do
+    # `kill -STOP` on a long build, to be continued later. The rest of its
+    # group runs on, which a stop at the terminal never leaves; ending it two
+    # seconds in "for asking for a password" threw the build away.
+    pending! "no setsid here to give the command a group" unless Process.find_executable("setsid")
+    runner = Fluxion::Executor::SystemShellRunner.new(nil, terminal_watch: 20.milliseconds)
+
+    result = runner.run(command("setsid", "/bin/sh", "-c",
+      "(sleep 0.5; kill -CONT $$) & kill -STOP $$; echo resumed", timeout: 30.seconds))
+
+    result.exit_code.should eq(0)
+    result.stdout.should contain("resumed")
   end
 
   it "is not looked for where there is no terminal to stop at" do

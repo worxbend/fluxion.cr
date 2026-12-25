@@ -68,3 +68,29 @@ output_contains hidden-sudo 'policy\.requireSudo: true'
 cmd_ok "it was ended in seconds, not at its ten-minute timeout (${SECONDS}s)" test "$SECONDS" -lt 30
 path_absent /opt/e2e-workstation-hidden
 cmd_fails "nothing of it is left running" pgrep -f e2e-workstation-hidden
+
+# --- a command stopped on purpose is not one that wants the terminal ----------
+#
+# `kill -STOP` on a build, to give the machine a rest, leaves that process in
+# the state a prompt nobody reads leaves a whole command in. The shell that
+# started it runs on, which is how the two are told apart; it used to be
+# ended two seconds in, "for asking for a password".
+
+(
+  for _ in $(seq 100); do
+    pid="$(pgrep -f '^e2e-paused-build' | head -n 1 || true)"
+    if [[ -n "$pid" ]]; then break; fi
+    sleep 0.1
+  done
+  kill -STOP "$pid"
+  sleep 4
+  # Still stopped after four looks of the watch, and so not ended by it.
+  awk '{print $3}' "/proc/$pid/stat" >"$E2E_OUT/paused.state"
+  kill -CONT "$pid"
+) &
+typed paused paused.yaml
+wait
+equals "the build was really stopped, and for seconds" "$(cat "$E2E_OUT/paused.state")" "T"
+exit_is paused 0
+output_lacks paused 'stopped to read from the terminal'
+file_exists "$HOME/e2e-workstation-resumed"

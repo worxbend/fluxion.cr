@@ -394,7 +394,9 @@ module Fluxion::Executor
     # the prompt is on the screen, nothing reads what is typed at it (so the
     # terminal echoes a password in the clear), and the run sits there until
     # the item's timeout. Seen stopped on two looks running, it is not coming
-    # back by itself, and is ended with the reason instead.
+    # back by itself, and is ended with the reason instead. One process
+    # stopped while the rest of its group runs is somebody's `kill -STOP`,
+    # not the terminal, and is left alone (`ProcessTree#stopped_at_terminal`).
     private def await(process : Process, timeout : Time::Span, grouped : Bool) : Outcome
       result = Channel(Process::Status).new(1)
       spawn { result.send(process.wait) rescue nil }
@@ -414,7 +416,7 @@ module Fluxion::Executor
         end
         next unless watch
 
-        sightings = ProcessTree.of(process.pid, group: grouped).stopped.empty? ? 0 : sightings + 1
+        sightings = ProcessTree.of(process.pid, group: grouped).stopped_at_terminal.empty? ? 0 : sightings + 1
         next if sightings < 2
 
         return Outcome.new(Ending::WantedTerminal, survivors: SystemShellRunner.stop_stalled(process.pid))

@@ -68,6 +68,36 @@ module Fluxion::Executor
       @members.select { |member| current(member).try(&.state) == 'T' }
     end
 
+    # Members the kernel stopped for reaching for the terminal, as far as
+    # that can be told from outside.
+    #
+    # SIGTTIN and SIGTTOU are sent to the whole process group of the process
+    # that read or reconfigured the terminal, so afterwards the group is
+    # stopped together. A member that is stopped while another process of
+    # its group carries on was stopped by somebody, on purpose — `kill
+    # -STOP` on a build to give the machine a rest, a debugger — and will be
+    # continued by them; ending it for "asking for a password" would throw
+    # the build away. A process that ignores or blocks those signals is not
+    # stopped by them, so one of those still running says nothing.
+    #
+    # What this cannot tell apart is a group stopped as a whole on purpose,
+    # or a lone process: those still count as stopped at the terminal.
+    def stopped_at_terminal : Array(Member)
+      halted = stopped
+      return halted if halted.empty?
+
+      stats = ProcessTree.read_all
+      halted.select do |member|
+        group = stats[member.pid]?.try(&.group)
+        next true unless group
+
+        stats.none? do |pid, stat|
+          stat.group == group && pid != member.pid && !stat.state.in?('T', 't', 'Z', 'X') &&
+            !ProcessTree.deaf_to_terminal_stops?(pid)
+        end
+      end
+    end
+
     # Lets stopped members run again. A stopped process acts on no signal but
     # SIGKILL until it does, so an interrupt sent to one waits for this.
     def wake : Nil
@@ -119,6 +149,21 @@ module Fluxion::Executor
     private def current(member : Member) : Stat?
       stat = ProcessTree.read(member.pid)
       stat if stat && stat.start_time == member.start_time
+    end
+
+    # SIGTTIN and SIGTTOU, as bits of the masks in `/proc/<pid>/status`.
+    TERMINAL_STOPS = (1_u64 << (Signal::TTIN.value - 1)) | (1_u64 << (Signal::TTOU.value - 1))
+
+    # Whether the process ignores or blocks a terminal stop signal. Unknown
+    # counts as yes: the caller then keeps to what it did before it could
+    # ask, which is to take a stopped command for one that wants the terminal.
+    protected def self.deaf_to_terminal_stops?(pid : Int64) : Bool
+      masks = File.read(File.join(PROC, pid.to_s, "status")).each_line.compact_map do |line|
+        line.split(':', 2).last.strip.to_u64?(16) if line.starts_with?("SigIgn:") || line.starts_with?("SigBlk:")
+      end.to_a
+      masks.size < 2 || masks.any? { |mask| mask & TERMINAL_STOPS != 0 }
+    rescue IO::Error | File::Error
+      true
     end
 
     protected def self.read_all : Hash(Int64, Stat)

@@ -132,6 +132,11 @@ it started, and fails the item with exit code 149 and the reason:
         ssh, gpg). …
 ```
 
+One process of a command stopped while the rest of it runs on is not taken
+for this: that is a `kill -STOP` from another shell, and it is left to be
+continued. A command stopped as a whole, or one that is a single process,
+cannot be told from one waiting at a prompt and is ended like one.
+
 Do not type a password at such a prompt: the terminal would echo it. Give the
 item `sudo: true`, or set `policy.requireSudo: true`, and the password is
 asked for once, before the run, where it belongs. Without a terminal there is

@@ -172,12 +172,25 @@ module Fluxion::CLI
       puts Style.dim("  What is already done is skipped.")
     end
 
+    # Every flag that decides what runs, or whether the run is allowed at
+    # all. Without `--phase` the pasted command applied the whole profile
+    # where one phase had been chosen; without `--allow-root` or
+    # `--allow-foreign-steps` it was refused.
+    #
+    # `--force` is left out on purpose: it runs everything again, and a
+    # resume is for the part that is not done.
     private def resume_command : Array(String)
       command = ["fluxion", "apply"]
       @globals.resolved_config_paths.each { |path| command << "-c" << File.expand_path(path) }
+      @only_phases.each { |phase| command << "--phase=#{phase}" }
+      @from_phase.try { |phase| command << "--from-phase=#{phase}" }
       command << "--yes" if @approved
       command << "--re-probe" if @reprobe
       @profile_name.try { |name| command << "--profile=#{name}" }
+      command << "--allow-root" if @allow_root
+      command << "--allow-foreign-steps" if @allow_foreign
+      command << "--show-output" if @stream_output
+      command << "--no-tui" if @globals.no_tui?
       command
     end
 

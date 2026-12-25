@@ -11,8 +11,8 @@
 # and reports progress. It does not re-declare your tool list in a second schema.
 #
 # Preview before running anything:
-#   fluxion plan    --no-tui -c config/worxbend-workstation.yaml --show-commands
-#   fluxion dry-run --no-tui -c config/worxbend-workstation.yaml
+#   fluxion plan    -c examples/worxbend-workstation.yaml
+#   fluxion dry-run -c examples/worxbend-workstation.yaml --no-tui
 
 apiVersion: initkit.io/v1alpha1
 kind: WorkstationProfile

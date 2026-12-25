@@ -113,7 +113,7 @@ Arch — see [docs/config-schema.md](docs/config-schema.md).
 | `plan` | The execution plan, as text, table, tree, or JSON |
 | `status` | What is installed, missing, unknown, or drifted |
 | `diff` | Only what differs from this host |
-| `explain` | Why one phase or item would run or skip |
+| `explain` | A kind's fields and an example, or why one phase or item would run or skip |
 | `doctor` | Is this host ready for this profile? |
 | `lint` | Profile quality and safety advice |
 | `validate` | Would this profile run at all? |
@@ -129,6 +129,7 @@ Arch — see [docs/config-schema.md](docs/config-schema.md).
 | `registry` | Install profiles shared through a git repository |
 | `remote-ls` | List what a registry offers |
 | `spinners` | Preview the animations that mark work in flight |
+| `completion` | A completion script for bash, zsh or fish |
 
 Full reference: [docs/commands.md](docs/commands.md).
 

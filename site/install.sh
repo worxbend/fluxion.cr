@@ -112,6 +112,6 @@ case ":${PATH}:" in
 esac
 
 echo
-echo "Next:  fluxion generate --output ~/.config/fluxion/default.yaml"
+echo "Next:  fluxion generate    (writes ~/.config/fluxion/default.yaml)"
 echo "       fluxion validate"
 echo "       fluxion dry-run"

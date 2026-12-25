@@ -1,5 +1,28 @@
 # Troubleshooting
 
+## Start here
+
+```bash
+fluxion doctor
+```
+
+It checks what makes a run fail before the run does — a pacman lock an
+interrupted run left behind, an uninitialised or outdated keyring, stale
+package databases, a full disk, an unreachable mirror, a command a step needs
+— and prints the fix under each finding.
+
+When an item fails, the command that failed and the end of its output are
+printed under it. Everything else that run printed is in its log; the path is
+the last line of the summary, and the logs live in
+`~/.local/state/fluxion/runs/`.
+
+## "No profile found"
+
+Fluxion looked for the file `FLUXION_CONFIG` names, then `./fluxion.yaml` in
+the current directory, then `~/.config/fluxion/default.yaml`, and found none.
+Create one with `fluxion generate` (a starter) or `fluxion import all` (what
+this machine already has), or name yours with `-c`.
+
 ## "Refusing to apply as root"
 
 Run it as yourself. Fluxion escalates per step, and there is no safe way to

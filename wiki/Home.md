@@ -22,7 +22,7 @@ The reference lives in the repository:
 ## The short version
 
 ```bash
-fluxion generate --output ~/.config/fluxion/default.yaml
+fluxion generate            # writes ~/.config/fluxion/default.yaml
 fluxion validate
 fluxion dry-run
 fluxion apply

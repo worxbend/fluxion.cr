@@ -1,0 +1,18 @@
+# The owner's real nerd-fonts-installer config (system-bootstrap/.files/
+# .config/nerd-fonts-installer/config.yaml), trimmed from 42 families to the
+# two smallest. Release, destination and cache refresh are as written there.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tools-nerd-fonts
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: fonts
+      steps:
+        - name: nerd-fonts
+          kind: nerd-fonts
+          spec:
+            config: ./nerd-fonts.yaml

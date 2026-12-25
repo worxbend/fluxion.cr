@@ -1,0 +1,19 @@
+# Where a delegated tool comes from: a copy on PATH, then Fluxion's cache,
+# then a download verified against the digests Fluxion pins. setup.sh puts a
+# stand-in `dotbot` on PATH, so the standard stages prove the first; assert.sh
+# walks the other two, and what happens when GitHub cannot be reached.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tools-resolution-order
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: dotfiles
+      steps:
+        - name: dotfiles
+          kind: dotfiles-apply
+          spec:
+            config: ./install.conf.yaml

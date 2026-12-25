@@ -88,7 +88,13 @@ module Fluxion::Executor
     MAX_KEY_BYTES  = 16_i64 * 1024 * 1024
 
     CONNECT_TIMEOUT = 30.seconds
-    READ_TIMEOUT    = 10.minutes
+
+    # How long one read may wait for the next bytes, not how long a download
+    # may take: a large artifact on a slow line keeps arriving and never hits
+    # it. It was ten minutes, which is how long a connection that had gone
+    # silent — a throttled or black-holed one — held up the run before anyone
+    # was told.
+    READ_TIMEOUT = 1.minute
 
     # Read in chunks rather than whole so the ceiling is enforced continuously.
     CHUNK_BYTES = 64 * 1024

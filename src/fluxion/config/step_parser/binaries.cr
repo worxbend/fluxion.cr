@@ -100,19 +100,45 @@ module Fluxion::Config
     end
 
     private def dotbot(context : Context, node : Node, name : String, description : String?, probe : String?) : Step?
-      config = installer_config_path(context, node, "must be a path string")
-      return unless config
+      configs = dotbot_configs(context, node)
+      return unless configs
 
       version = pinned_installer_version(context, node["installerVersion"],
         DotbotStep::DEFAULT_INSTALLER_VERSION, "installerVersion")
 
       DotbotStep.new(
-        name, config,
+        name, configs,
         installer_version: version,
         description: description,
         continue_on_error: context.bool(node["continueOnError"], false),
         probe_command: probe,
       )
+    end
+
+    # `config` for one file, `configs` for a list applied in order — a shared
+    # config and its overlays. Naming both is refused rather than merged:
+    # which of the two comes first is exactly the thing an overlay depends on.
+    private def dotbot_configs(context : Context, node : Node) : Array(String)?
+      list = node["configs"]
+      return installer_config_path(context, node, "must be a path string").try { |path| [path] } if list.missing?
+
+      if node.has_key?("config") || node.has_key?("configPath")
+        context.error(list.path, "cannot be combined with config", "list every file under configs, in the order to apply them")
+        return
+      end
+      if list.items.empty?
+        context.error(list.path, "must be a non-empty list of paths")
+        return
+      end
+
+      paths = list.items.compact_map do |entry|
+        if entry.mapping? || entry.sequence?
+          context.error(entry.path, "must be a path string")
+          next
+        end
+        context.local_path(entry)
+      end
+      paths if paths.size == list.items.size
     end
 
     private def toolchain(context : Context, node : Node, name : String, description : String?, probe : String?) : Step?

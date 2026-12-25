@@ -221,44 +221,62 @@ which reads its own profile. Fluxion points at it:
 # binstaller.yaml
 apiVersion: binstaller.io/v1alpha1
 kind: BinaryDistributionProfile
+metadata:
+  name: portable-tools
 spec:
   policy:
-    # strict refuses missing checksums, mutable URLs, sudo symlinks and tar.xz.
+    # strict refuses missing checksums and mutable URLs, and requires every
+    # installDir to be inside appsDir.
     mode: strict
     appsDir: "${HOME}/.apps"
+  # One entry per tool; `${version}` below is the value named here.
+  versions:
+    kubectl: v1.30.2
+    ripgrep: "14.1.0"
   plan:
     - name: kubectl
       kind: binary-tool
       spec:
-        installDir: "${HOME}/.local/bin"
+        versionRef: kubectl
+        installDir: ${appsDir}/kubectl/bin
         download:
-          url: https://dl.k8s.io/release/v1.30.2/bin/linux/amd64/kubectl
+          url: https://dl.k8s.io/release/${version}/bin/linux/amd64/kubectl
+          filename: kubectl
           checksum:
             algorithm: sha256
             value: c6e9c45ce3f82c90663e3c30db3b27c167e8b19d83ed4048b61c1013f6a7c66e
         executables:
           - path: kubectl
+            mode: "0755"
 
     # From an archive, name the exact member.
     - name: ripgrep
       kind: binary-tool
       spec:
-        installDir: "${HOME}/.local/bin"
+        versionRef: ripgrep
+        installDir: ${appsDir}/ripgrep
         download:
-          url: https://github.com/BurntSushi/ripgrep/releases/download/14.1.0/ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz
+          url: https://github.com/BurntSushi/ripgrep/releases/download/${version}/ripgrep-${version}-x86_64-unknown-linux-musl.tar.gz
+          filename: ripgrep.tar.gz
           checksum:
             algorithm: sha256
-            value: 4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
+            value: f84757b07f425fe5cf11d87df6644691c644a5cd2348a2c670894272999d3ba7
           archive:
             type: tar.gz
-            stripComponents: 1
             extract:
               files:
-                - from: rg
-                  to: rg
+                - from: ripgrep-${version}-x86_64-unknown-linux-musl/rg
+                  to: bin/rg
         executables:
-          - path: rg
+          - path: bin/rg
+            mode: "0755"
 ```
+
+binstaller installs under `appsDir`, one directory per tool; put
+`~/.apps/*/bin` on `PATH`, or give an entry `symlinks:` into a directory that
+already is. `fluxion dry-run` prints binstaller's plan for the file — every
+download, executable and symlink — and fails if binstaller rejects it, so a
+schema mistake shows up before anything is installed.
 
 Fluxion hashes that file, so editing it re-runs the step. `fluxion lint` warns
 if it is not in strict mode or if an entry declares no checksum.

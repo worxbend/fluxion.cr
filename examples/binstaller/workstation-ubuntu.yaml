@@ -3,30 +3,42 @@ kind: BinaryDistributionProfile
 
 # The binaries this profile installs. binstaller owns download,
 # verification and install; Fluxion points at this file and runs it.
+# Checked against the real tool: `binstaller plan --config <this file>`.
+
+metadata:
+  name: workstation-ubuntu-binaries
 
 spec:
   policy:
-    # strict rejects latest-URLs, missing checksums, sudo symlinks and tar.xz.
+    # strict rejects latest-URLs, missing checksums, sudo symlinks and tar.xz,
+    # and requires every installDir to be inside appsDir.
     mode: strict
     appsDir: "${HOME}/.apps"
     allowSudoSymlinks: false
 
+  # One entry per tool; `${version}` in a URL is the value named here.
+  versions:
+    lazygit: "0.61.0"
+
   plan:
-    - name: local-tool-download
+    - name: lazygit
       kind: binary-tool
       spec:
-        installDir: "${HOME}/.local/bin"
+        versionRef: lazygit
+        installDir: ${appsDir}/lazygit
         download:
-          url: "https://example.invalid/fluxion-demo-tool-x86_64.tar.gz"
+          url: "https://github.com/jesseduffield/lazygit/releases/download/v${version}/lazygit_${version}_linux_x86_64.tar.gz"
+          filename: lazygit.tar.gz
           checksum:
             algorithm: sha256
-            value: "0000000000000000000000000000000000000000000000000000000000000000"
+            value: "4a9702b346283a23a6919c9424617e14788ac00e9cd3c9be266bac48cc6de8eb"
           archive:
             type: tar.gz
-            stripComponents: 1
+            # Name the exact member; nothing else in the archive is unpacked.
             extract:
               files:
-                - from: fluxion-demo-tool
-                  to: fluxion-demo-tool
+                - from: lazygit
+                  to: bin/lazygit
         executables:
-          - path: fluxion-demo-tool
+          - path: bin/lazygit
+            mode: "0755"

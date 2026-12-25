@@ -99,6 +99,15 @@ private class FirstItemSatisfiesProbe < Fluxion::Executor::FakeShellRunner
   end
 end
 
+# A host that can be asked what it has: `rpm -q` finds every package but the
+# ones named. A second run needs one, because a probe that cannot answer —
+# the plain fake has no `rpm` — is no reason to leave an item alone.
+private def host(absent : Array(String) = [] of String) : Fluxion::Executor::FakeShellRunner
+  runner = Fluxion::Executor::FakeShellRunner.new.available("rpm")
+  absent.each { |name| runner.on("rpm -q #{name}", 1) }
+  runner
+end
+
 private def with_store(& : Fluxion::State::Store ->)
   directory = File.tempname("fluxion-state")
   begin
@@ -239,7 +248,7 @@ describe Fluxion::Executor::Orchestrator do
         run(subject, store: store)
         store.load("default").passed_checkpoints.should eq(["relogin"])
 
-        summary, listener, second = run(subject, store: store)
+        summary, listener, second = run(subject, host(["vim", "curl"]), store: store)
 
         summary.paused.should eq(0)
         summary.next_phase.should be_nil
@@ -421,7 +430,7 @@ describe Fluxion::Executor::Orchestrator do
       document.next_phase.should eq("later")
 
       skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
-      summary, listener, second = run(subject, options: skipping, store: store)
+      summary, listener, second = run(subject, host(["curl"]), options: skipping, store: store)
 
       listener.events.any?(&.kind.restart_required?).should be_false
       summary.logout_required?.should be_false
@@ -456,7 +465,7 @@ describe Fluxion::Executor::Orchestrator do
         # The user fixed the failing item by hand and dropped it.
         fixed = profile([phase("session", [packages("groups", "zsh")] of Fluxion::Step, restart: logout)])
         skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
-        summary, listener, second = run(fixed, options: skipping, store: store)
+        summary, listener, second = run(fixed, host, options: skipping, store: store)
 
         second.ran?("install -y zsh").should be_false
         listener.events.any?(&.kind.restart_required?).should be_true
@@ -464,7 +473,7 @@ describe Fluxion::Executor::Orchestrator do
         store.load("default").pending_logout.should be_empty
 
         # Asked once: the run after the logout finds the phase done.
-        summary, listener, _ = run(fixed, options: skipping, store: store)
+        summary, listener, _ = run(fixed, host, options: skipping, store: store)
         listener.events.any?(&.kind.restart_required?).should be_false
         summary.logout_required?.should be_false
       ensure
@@ -554,7 +563,7 @@ describe Fluxion::Executor::Orchestrator do
         first.logout_required?.should be_true
 
         skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
-        summary, listener, second = run(subject, options: skipping, store: store)
+        summary, listener, second = run(subject, host(["curl"]), options: skipping, store: store)
 
         second.ran?("command -v zsh").should be_true
         second.ran?("install -y zsh").should be_false
@@ -1004,9 +1013,9 @@ describe Fluxion::Executor::Orchestrator do
         run(subject, store: store)
 
         skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
-        _, _, second = run(subject, options: skipping, store: store)
+        _, _, second = run(subject, host, options: skipping, store: store)
 
-        second.commands.should be_empty
+        second.ran?("install").should be_false
       ensure
         FileUtils.rm_rf(directory)
       end
@@ -1023,7 +1032,7 @@ describe Fluxion::Executor::Orchestrator do
         # considered done.
         changed = profile([phase("base", [packages("tools", "git", "curl")] of Fluxion::Step)])
         skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
-        _, _, second = run(changed, options: skipping, store: store)
+        _, _, second = run(changed, host(["curl"]), options: skipping, store: store)
 
         second.ran?("install -y curl").should be_true
       ensure
@@ -1131,7 +1140,7 @@ describe Fluxion::Executor::Orchestrator do
           run(subject, store: store)
 
           skipping = Fluxion::Executor::RunOptions.new(mode: Fluxion::Executor::RunMode::Converge)
-          _, _, second = run(subject, options: skipping, store: store)
+          _, _, second = run(subject, host, options: skipping, store: store)
 
           second.ran?("test -e /srv/marker").should be_true
           second.ran?("install -y git").should be_false

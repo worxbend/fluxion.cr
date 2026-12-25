@@ -71,6 +71,9 @@ module Fluxion::Executor
         SystemdUnitProbe.new,
         SystemSettingProbe.new,
         UserGroupProbe.new,
+        DotbotProbe.new,
+        NerdFontsProbe.new,
+        BinstallerProbe.new,
         ConfiguredProbeCommand.new,
       ] of Probe)
     end
@@ -110,8 +113,9 @@ module Fluxion::Executor
     # Whether anything here can ask the host about this item at all.
     #
     # False is not `Unknown`. A probe that could not answer this time may
-    # answer the next; an item nothing can probe never will be answered, and
-    # the record of having run it is the only evidence there is.
+    # answer the next, and until it does the item runs; an item nothing can
+    # probe never will be answered, and the record of having run it is the
+    # only evidence there is.
     def probeable?(item : StepItem) : Bool
       @probes.any?(&.supports?(item))
     end

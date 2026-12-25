@@ -118,6 +118,23 @@ describe "Fluxion::Executor::Orchestrator convergence" do
       end
     end
 
+    it "runs an item whose probe could not answer, whatever state remembers" do
+      # No `rpm` to ask. A record of an earlier success is not evidence about
+      # a host that cannot be looked at, and a package install is safe to
+      # repeat; skipping here is how a tool that went missing stayed missing.
+      with_store do |store|
+        subject = profile(packages("tools", "git"))
+        run(subject, Fluxion::Executor::FakeShellRunner.new, store)
+        store.load("default").items.map(&.item_key).should eq(["git"])
+
+        blind = Fluxion::Executor::FakeShellRunner.new
+        summary, _ = run(subject, blind, store)
+
+        blind.ran?("install -y git").should be_true
+        summary.skipped.should eq(0)
+      end
+    end
+
     it "runs it again once the command behind the same name changes" do
       with_store do |store|
         before = Fluxion::ShellCommandStep.new("setup",

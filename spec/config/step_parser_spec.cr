@@ -466,6 +466,53 @@ describe Fluxion::Config::StepParser do
     end
   end
 
+  describe "dotfiles-apply" do
+    it "takes one config" do
+      result = parse_step("- name: dots\n  kind: dotfiles-apply\n  spec:\n    config: /d/install.conf.yaml\n")
+
+      result.errors.should be_empty
+      result.step("dots").as(Fluxion::DotbotStep).configs.should eq(["/d/install.conf.yaml"])
+    end
+
+    it "takes a list of configs and keeps their order" do
+      result = parse_step(<<-STEP)
+        - name: dots
+          kind: dotfiles-apply
+          spec:
+            configs:
+              - /d/install.conf.yaml
+              - /d/arch/install.conf.yaml
+        STEP
+
+      result.errors.should be_empty
+      result.step("dots").as(Fluxion::DotbotStep).configs
+        .should eq(["/d/install.conf.yaml", "/d/arch/install.conf.yaml"])
+    end
+
+    it "refuses config and configs together" do
+      # Which of the two comes first is the thing an overlay depends on.
+      result = parse_step(<<-STEP)
+        - name: dots
+          kind: dotfiles-apply
+          spec:
+            config: /d/install.conf.yaml
+            configs: [/d/arch/install.conf.yaml]
+        STEP
+
+      result.error_messages.any?(&.includes?("cannot be combined with config")).should be_true
+    end
+
+    it "refuses an empty list rather than a step that does nothing" do
+      result = parse_step("- name: dots\n  kind: dotfiles-apply\n  spec:\n    configs: []\n")
+      result.error_messages.any?(&.includes?("must be a non-empty list of paths")).should be_true
+    end
+
+    it "refuses an inline object in the list" do
+      result = parse_step("- name: dots\n  kind: dotfiles-apply\n  spec:\n    configs:\n      - link: {a: b}\n")
+      result.error_messages.any?(&.includes?("must be a path string")).should be_true
+    end
+  end
+
   describe "system kinds" do
     it "reports a file-writes step whose file list is empty" do
       # An empty list used to drop the whole step from the profile without a

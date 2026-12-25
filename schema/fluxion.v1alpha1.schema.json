@@ -4273,6 +4273,19 @@
         "installerVersion": {
           "$ref": "#/definitions/scalar"
         },
+        "configs": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/scalar"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/scalar"
+              }
+            }
+          ]
+        },
         "configPath": {}
       },
       "additionalProperties": false

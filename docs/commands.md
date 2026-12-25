@@ -118,7 +118,8 @@ and ends with `Summary: 0 ok · 0 failed · N skipped`.
 |---|---|
 | has a probe — packages, files, units, repositories, anything with a `probeCommand` | **The host.** Present means skip, absent means run. What an earlier run recorded does not come into it, so a package removed by hand is installed again. |
 | has no probe — a `commands` or `shell-scripts` step without a `probeCommand` | **State.** It runs once, and is skipped for as long as state records that it succeeded *for the same content*; edit the command and it runs again. |
-| has a probe that could not answer | State, as above; with no record it runs. |
+| has a probe that could not answer — the tool it asks is missing, say | Nothing: it runs. A record of an earlier success is not evidence about a host that cannot be asked, and every kind with a probe is safe to run again. If what the probe needs is what went missing, the item fails and says so. |
+| is delegated to a tool with a config of its own — `dotfiles-apply`, `nerd-fonts`, `binstaller-profile` | **The host, and the config.** The tool's own plan is the probe; an edit to the config since the item was last applied makes it run whatever the probe finds. |
 | is never finished — `system-update` without a `probeCommand`, `assert` | Nothing: it runs on every apply. |
 
 `--force` skips all of that and runs everything. `--re-probe` asks the host
@@ -332,6 +333,12 @@ installs nothing, so it cannot know.
 
 A separate command rather than a flag alias, because it is the one people
 reach for first and it should not be one character away from a real run.
+
+For the kinds that delegate to another tool — `dotfiles-apply`, `nerd-fonts`,
+`binstaller-profile` — the dry run executes that tool's own read-only plan and
+prints it under the item: every link and every file a force-link would
+replace, every font family, every binary and `sudo` symlink. A plan the tool
+rejects fails the item and the command exits non-zero.
 
 ## `plan`
 
@@ -687,10 +694,22 @@ fluxion tools install binstaller
 ```
 
 `list` shows each tool's pinned version and where it would come from: a copy
-already on `PATH`, Fluxion's cache, or a download.
+already on `PATH`, Fluxion's cache (`~/.cache/fluxion/tools`), or a download.
+`--format json` gives the same as `tools[].source`: `path`, `cache` or
+`download`.
+
+`install <tool>` downloads the pinned release, verifies it against the digest
+Fluxion carries, and puts it in the cache. It does nothing when the tool is on
+`PATH` or already cached, so it is safe to run again and works offline once
+the tool is there. `apply` does the same on first use; `install` is for doing
+it ahead of time, on a machine that will be offline later.
 
 A tool already on `PATH` is used as-is and never replaced. Fluxion is a
 bootstrapper, not a package manager for other people's tools.
+
+`dry-run`, `status` and `diff` need the tools too, to show and check their
+plans. They never write the cache: a tool that is neither on `PATH` nor cached
+is downloaded to a scratch directory for the length of the command.
 
 ## `pin`
 

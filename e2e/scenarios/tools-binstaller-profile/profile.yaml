@@ -1,0 +1,21 @@
+# The owner's real binstaller profile (system-bootstrap/.files/.config/
+# binstaller/config.yaml), trimmed to four small tools that between them keep
+# every shape the full list has: a bare binary (kind), a tar.gz with a local
+# symlink (lazygit), a dynamically versioned archive with five sudo symlinks
+# (neovim), and dotbot-go itself.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tools-binstaller-profile
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: binaries
+      steps:
+        - name: developer-binaries
+          kind: binstaller-profile
+          spec:
+            # Relative: resolved against this profile's directory, not the cwd.
+            config: ./binstaller.yaml

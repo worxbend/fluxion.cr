@@ -119,7 +119,29 @@ module Fluxion::Executor
       install(spec)
     end
 
+    # Yields an executable for a command that must leave the host as it found
+    # it: `dry-run`, `status`, `diff`.
+    #
+    # Those commands still need the tool — its own plan is the only preview
+    # worth showing, and the only thing that knows what a config would put
+    # where. A copy on PATH or in the cache is used as it is. Otherwise the
+    # release is fetched and verified exactly as `install` does it, but into a
+    # scratch directory that goes away with the process, so a preview on a
+    # fresh machine writes nothing under the user's home.
+    def borrow(spec : KnownTools::Spec, & : String -> T) : T forall T
+      resolution = locate(spec)
+      return yield resolution.path unless resolution.source.download?
+
+      yield Loans.fetch(spec.name) { |directory| publish(spec, File.join(directory, spec.executable)) }
+    end
+
     def install(spec : KnownTools::Spec) : String
+      publish(spec, cache_path(spec))
+    end
+
+    # Downloads the release, verifies it against the catalog and puts the
+    # executable at `destination`.
+    private def publish(spec : KnownTools::Spec, destination : String) : String
       architecture = Host.architecture || Architecture::Amd64
       asset = spec.asset(architecture)
 
@@ -131,21 +153,9 @@ module Fluxion::Executor
           "#{asset} is not in Fluxion's trusted release-digest catalog")
       end
 
-      destination = cache_path(spec)
-      begin
-        Dir.mkdir_p(File.dirname(destination), 0o700)
-      rescue error : File::Error
-        # Same reasoning as the rename below: a cache root that cannot be
-        # created — because something else already sits at that path, or the
-        # directory above it is not writable — raises outside Fluxion's error
-        # set and would abort the whole run rather than this one step.
-        raise ExecutionError.new("Failed to install #{spec.name}: #{error.message}")
-      end
-
       with_workspace do |workspace|
         archive = File.join(workspace, asset)
-        downloader.download_verified(spec.url(architecture), archive,
-          Checksum.new(ChecksumAlgorithm::Sha256, digest))
+        download(spec, architecture, archive, digest)
 
         member = Archive.members(archive).find { |entry| File.basename(entry.path) == spec.executable }
         unless member
@@ -162,6 +172,12 @@ module Fluxion::Executor
         # one step.
         staged = "#{destination}.fluxion-#{Random::Secure.hex(8)}"
         begin
+          # Only now, with a verified archive in hand: a download that fails
+          # leaves no empty directory behind to look like a half-installed
+          # tool. Inside the `begin` because a cache root that cannot be
+          # created — something else already sits at that path, or the
+          # directory above it is not writable — is a `File::Error` too.
+          Dir.mkdir_p(File.dirname(destination), 0o700)
           Archive.extract(archive, member.path, staged)
           File.chmod(staged, 0o700)
           # Rename last, and within the destination's own directory: the
@@ -183,6 +199,34 @@ module Fluxion::Executor
       destination
     end
 
+    # The fetch, with the way out said next to the failure.
+    #
+    # "Could not fetch https://github.com/…" is accurate and leaves the reader
+    # on a machine with no network, or behind a proxy GitHub is throttling,
+    # with nothing to do next. There is something: the tool does not have to
+    # come from Fluxion at all. A digest mismatch passes through untouched:
+    # suggesting a way around bytes that are not the pinned release would be
+    # the wrong advice.
+    private def download(spec : KnownTools::Spec, architecture : Architecture,
+                         archive : String, digest : String) : Nil
+      downloader.download_verified(spec.url(architecture), archive,
+        Checksum.new(ChecksumAlgorithm::Sha256, digest))
+    rescue error : TrustError
+      # First, because a trust error is an execution error too. The one trust
+      # error that is really about reachability is the status code: a 403 or
+      # 429 from a rate limit, a 5xx from an outage.
+      raise error unless error.message.try(&.includes?("failed with HTTP"))
+      raise ExecutionError.new(unreachable(spec, error.message))
+    rescue error : ExecutionError
+      raise ExecutionError.new(unreachable(spec, error.message))
+    end
+
+    private def unreachable(spec : KnownTools::Spec, cause : String?) : String
+      "#{cause}. #{spec.name} #{spec.version} is downloaded from GitHub the first time it is needed; " \
+      "check the network and run `fluxion tools install #{spec.name}`, " \
+      "or put a #{spec.executable} you installed yourself on PATH"
+    end
+
     private def cache_path(spec : KnownTools::Spec) : String
       File.join(ToolBroker.cache_root, spec.name, spec.version, spec.executable)
     end
@@ -201,37 +245,156 @@ module Fluxion::Executor
     end
   end
 
+  # Tools fetched for a read-only command, kept for the length of the process.
+  #
+  # `status` probes every delegated step and `dry-run` previews each one, so
+  # without this a profile with three of them would download the same release
+  # several times over in one command. Kept apart from the cache on purpose —
+  # see `ToolBroker#borrow`.
+  module Loans
+    extend self
+
+    # `status` runs its probes on several fibers at once; two of them asking
+    # for the same tool must end up sharing one download.
+    @@lock = Mutex.new
+    @@root : String? = nil
+    @@paths = {} of String => String
+
+    def fetch(name : String, & : String -> String) : String
+      @@lock.synchronize do
+        @@paths[name]? || begin
+          directory = File.join(root, name)
+          Dir.mkdir_p(directory, 0o700)
+          @@paths[name] = yield directory
+        end
+      end
+    end
+
+    private def root : String
+      @@root ||= begin
+        directory = File.tempname("fluxion-tools")
+        Dir.mkdir_p(directory, 0o700)
+        at_exit { FileUtils.rm_rf(directory) rescue nil }
+        directory
+      end
+    rescue error : File::Error
+      raise ExecutionError.new("Could not create a scratch directory for delegated tools: #{error.message}")
+    end
+  end
+
   # The kinds that hand their work to another tool.
   #
   # Each runs one delegated executable against that tool's own config file, so
   # the only things that differ between them are which tool, how long it may
-  # take, and how its argument list is spelled.
+  # take, and how its argument list is spelled. An item's key is the config it
+  # stands for, which is what lets one step carry several.
   abstract class DelegatedToolExecutor < StepExecutor
+    # A preview only reads and plans. One that has said nothing for this long
+    # is waiting on a network that is not going to answer.
+    PREVIEW_TIMEOUT = 2.minutes
+
     abstract def spec : KnownTools::Spec
     abstract def timeout : Time::Span
     abstract def config_label : String
-    protected abstract def argv(step : Step, executable : String, preview : Bool) : Array(String)
+
+    # The one place an invocation is built, for the run, the preview and the
+    # probe alike, so none of them can describe a command the others do not
+    # run. `config` is the item's: the step may list several.
+    abstract def argv(step : Step, config : String, executable : String, preview : Bool) : Array(String)
 
     def commands(step : Step, item : StepItem) : Array(Command)
-      [Command.new(argv(step, spec.executable, true), timeout: timeout)]
+      [Command.new(argv(step, item.key, spec.executable, true), timeout: timeout)]
     end
 
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
       started = Time.instant
-      config = step.delegated_config
+      return missing_config(item) unless File.file?(item.key)
 
-      unless config && File.exists?(config)
-        return StepResult::Failure.new(item.key, "#{config_label} config not found: #{config}", 1)
-      end
+      resolution = broker(runner).locate(spec)
+      announce(resolution) { |line| sink.call(line) }
+      executable = resolution.source.download? ? broker(runner).install(spec) : resolution.path
 
-      executable = ToolBroker.new(runner).resolve(spec)
-      result = runner.run(Command.new(argv(step, executable, false), timeout: timeout)) do |line|
+      result = runner.run(Command.new(argv(step, item.key, executable, false), timeout: timeout)) do |line|
         sink.call(line)
       end
 
-      outcome(item, result, started, spec.name)
+      elapsed = Time.instant - started
+      return StepResult::Success.new(item.key, elapsed) if result.success?
+
+      StepResult::Failure.new(item.key,
+        "#{spec.name} exited #{result.exit_code}: #{closing_lines(result)}", result.exit_code, elapsed)
     rescue error : Error
       failure(item, error, "failed to prepare #{spec.name}")
+    end
+
+    # How much of a tool's output a failure message repeats.
+    FAILURE_LINES = 12
+
+    # The end of what the tool printed, which is where all three put the
+    # reason. The whole of it is a download log for every binary or family in
+    # the config, and as a failure message it buried the one line that
+    # mattered; `--show-output` still shows everything.
+    private def closing_lines(result : ProcessResult) : String
+      lines = result.detail.lines.reject(&.blank?)
+      return lines.join('\n') if lines.size <= FAILURE_LINES
+      "…\n" + lines.last(FAILURE_LINES).join('\n')
+    end
+
+    # Runs the tool's own plan and shows it.
+    #
+    # The argv alone — `binstaller plan --config …` — tells the reader which
+    # program would run and nothing about what it would do. What it would do
+    # is the whole question: which links replace existing files, which
+    # symlinks need root, which families get downloaded. Only the tool knows,
+    # and each of the three has a mode that says so without doing it.
+    #
+    # A plan the tool refuses is a failure, not a "would run": the same config
+    # is about to be handed to the same tool for real. Not being able to get
+    # the tool at all is different — that says nothing about the config — so
+    # the preview falls back to the command line and says why.
+    def preview(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      described = preview(step, item)
+      return missing_config(item) unless File.file?(item.key)
+
+      result = begin
+        broker(runner).borrow(spec) do |executable|
+          command = Command.new(argv(step, item.key, executable, true), timeout: PREVIEW_TIMEOUT)
+          runner.run(command) { |line| sink.call(line) }
+        end
+      rescue error : Error
+        sink.call("no preview from #{spec.name}: #{error.message}")
+        return described
+      end
+      return described if result.success?
+
+      # Its last line only: everything it printed is already on screen, right
+      # above this message.
+      verdict = result.detail.lines.reject(&.blank?).last?.try(&.strip)
+      StepResult::Failure.new(item.key,
+        "#{spec.name} rejected its own plan (exit #{result.exit_code})#{verdict ? ": #{verdict}" : ""}", result.exit_code)
+    end
+
+    # The seam, for the same reason `DownloadSupport#http_transport` is one: a
+    # spec substitutes a broker that resolves to a scripted tool, which is the
+    # only way to reach `execute` and `preview` without a network.
+    protected def broker(runner : ShellRunner) : ToolBroker
+      ToolBroker.new(runner)
+    end
+
+    private def missing_config(item : StepItem) : StepResult::Failure
+      StepResult::Failure.new(item.key, "#{config_label} config not found: #{item.key}", 1)
+    end
+
+    # Says which copy is about to run when it is not the pinned one.
+    #
+    # A tool on PATH wins by design, and its version is whatever the user
+    # installed — which may be older than the release these flags were checked
+    # against, or another program of the same name altogether (Python Dotbot
+    # is also `dotbot`). When that copy then rejects a flag, the line above
+    # the error is what explains it.
+    private def announce(resolution : ToolBroker::Resolution, & : String ->) : Nil
+      return unless resolution.source.path?
+      yield "using #{resolution.path} from PATH instead of the pinned #{spec.name} #{spec.version}"
     end
   end
 
@@ -265,9 +428,11 @@ module Fluxion::Executor
     # "unknown flag: --config" and exits 1), so every dotbot step failed, in
     # a preview and a run alike. No `--base-directory` is passed: dotbot-go
     # resolves link sources from the config file's own directory, as Python
-    # dotbot does.
-    protected def argv(step : Step, executable : String, preview : Bool) : Array(String)
-      argv = [executable, "--config-file", step.as(DotbotStep).config]
+    # dotbot does — which is also why a list of configs is one invocation
+    # each rather than one with several `-c`: an overlay in a subdirectory
+    # links relative to that subdirectory.
+    def argv(step : Step, config : String, executable : String, preview : Bool) : Array(String)
+      argv = [executable, "--config-file", config]
       argv << "--dry-run" if preview
       argv
     end
@@ -295,8 +460,8 @@ module Fluxion::Executor
 
     # The installer's own dry run, so the preview is its per-family plan
     # rather than an opaque command string.
-    protected def argv(step : Step, executable : String, preview : Bool) : Array(String)
-      argv = [executable, "--config", step.as(NerdFontsStep).config]
+    def argv(step : Step, config : String, executable : String, preview : Bool) : Array(String)
+      argv = [executable, "--config", config]
       argv << "--dry-run" if preview
       argv
     end
@@ -329,9 +494,9 @@ module Fluxion::Executor
     # invocation is identical to the run, because both come from here — the
     # preview used to assemble its own, omitting the lock flags entirely, so
     # `dry-run` described a different command than `apply` ran.
-    protected def argv(step : Step, executable : String, preview : Bool) : Array(String)
+    def argv(step : Step, config : String, executable : String, preview : Bool) : Array(String)
       profile = step.as(BinstallerProfileStep)
-      argv = [executable, preview ? "plan" : "apply", "--config", profile.config]
+      argv = [executable, preview ? "plan" : "apply", "--config", config]
       profile.only.each { |tool| argv.concat(["--only", tool]) }
       profile.skip.each { |tool| argv.concat(["--skip", tool]) }
 

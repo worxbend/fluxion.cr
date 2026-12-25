@@ -1,0 +1,24 @@
+# Two delegated steps whose configs the tools themselves will not accept: a
+# dotbot link whose source does not exist, and a binstaller selection naming a
+# tool the profile does not have. Fluxion cannot see either by reading the
+# profile — only the tools know — so the dry run has to be where it shows.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tools-dry-run-refused-plan
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: tools
+      steps:
+        - name: dotfiles
+          kind: dotfiles-apply
+          spec:
+            config: ./install.conf.yaml
+        - name: binaries
+          kind: binstaller-profile
+          spec:
+            config: ./binstaller.yaml
+            only: [no-such-tool]

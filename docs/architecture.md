@@ -74,9 +74,13 @@ logouts still owed, and where a stopped run left off. One file per profile,
 named for `metadata.name`, written as each item finishes.
 
 State is the junior partner. `apply` asks a probe first, and a probe's answer
-is final; state decides only for an item nothing can probe, or whose probe
-could not answer — there, "it ran successfully, for this content" is the only
-evidence there is. No phase is skipped whole on the strength of state: a
+is final; state decides only for an item nothing can probe — there, "it ran
+successfully, for this content" is the only evidence there is. An item whose
+probe exists and could not answer runs: a record of an earlier success says
+nothing about a host that cannot be asked. For a step whose work is decided
+by a file of its own (a dotbot config, a binstaller profile) state can also
+overrule a probe: recorded under a different digest of that file, the item
+runs whatever the probe finds. No phase is skipped whole on the strength of state: a
 recorded phase outcome is for `state show`, `report` and the TUI's offer to
 deselect finished phases, not for the orchestrator.
 
@@ -142,6 +146,15 @@ profile, which is the file Fluxion points at. `binstaller`'s
 checksums, mutable URLs, sudo symlinks and `tar.xz`. Fluxion hashes the
 referenced config's bytes so editing it re-runs the step, but never parses it —
 those schemas belong to those tools.
+
+What a delegated step would do, and whether it has been done, is asked of the
+tool instead. `DelegatedToolExecutor#argv` is the one place an invocation is
+built, in two forms: the run, and the tool's read-only plan (`--dry-run`, or
+binstaller's `plan`). `dry-run` executes the plan form and shows its output;
+the probes in `executor/probes/delegated.cr` execute it too and compare what
+it lists with the filesystem. Both get the executable from `ToolBroker#borrow`,
+which never writes the cache: a read-only command that had to download a tool
+keeps it in a scratch directory for the length of the process.
 
 This is a deliberate narrowing. Fluxion used to carry a `binary-downloads` kind
 with its own download, signature and archive handling; one bootstrapper

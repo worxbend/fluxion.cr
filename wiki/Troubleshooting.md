@@ -144,11 +144,14 @@ its signing key, and update `allowedSignerFingerprint` deliberately.
 
 ## An item shows as "unknown"
 
-Fluxion could not answer whether it is installed — usually the probe command is
-missing, or the step has no observable footprint.
+Fluxion could not answer whether it is installed — usually the tool the probe
+asks is missing. The detail says which.
 
-Unknown is not missing. Fluxion will not reinstall on the strength of a failed
-check. Add a `probeCommand` to make it answerable:
+Unknown is not missing: `status` and `diff` do not report it as work to do.
+`apply` does run such an item — it has a probe, so it is safe to repeat, and
+an earlier success says nothing about a host that cannot be asked. A step
+with nothing to look for at all is a different case: it is reported from
+state, and a `probeCommand` makes it answerable:
 
 ```yaml
 - name: cargo-tools
@@ -159,6 +162,28 @@ check. Add a `probeCommand` to make it answerable:
 ```
 
 `fluxion lint` flags steps that need one.
+
+For `dotfiles-apply`, `nerd-fonts` and `binstaller-profile` the reason says
+which it was: the tool could not be downloaded (`could not ask dotbot: Could
+not fetch …`), the tool rejected the config (`could not plan this config: …`
+followed by the tool's own last line), or the tool printed a plan Fluxion does
+not recognise — usually a different version of it on `PATH`.
+
+## "failed to prepare dotbot: Could not fetch …"
+
+The delegated tools (`dotbot`, `nerd-fonts-installer`, `binstaller`) are
+downloaded from GitHub releases the first time a step needs one, and this
+machine could not reach it. Nothing was changed. Either run `fluxion tools
+install <tool>` when the network is back — after that it is cached and no
+later run needs the network for it — or install the tool yourself and put it
+on `PATH`, where Fluxion prefers it.
+
+## A dotfiles step fails with "Command […] failed"
+
+dotbot runs `shell:` directives with `/bin/sh`. A command written for zsh
+(`for i in {1..9}; do; …; done`, with its `do;`) is a syntax error there.
+The links are already made by then; fix the command in the dotbot config and
+apply again.
 
 ## "skipped: enabled, but not started: systemd is not running here"
 

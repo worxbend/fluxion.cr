@@ -182,7 +182,7 @@ module Fluxion::CLI
           checks << (provided.includes?(command) ? provided_command_check(command) : command_check(command))
         end
 
-        step.delegated_config.try { |config| checks << delegated_check(step, config) }
+        step.delegated_configs.each { |config| checks << delegated_check(step, config) }
 
         step.required_executable.try { |path| checks << executable_check(path) }
       end

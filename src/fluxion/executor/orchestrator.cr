@@ -479,7 +479,7 @@ module Fluxion::Executor
         batch = plan_batch(step, item, executor, later)
 
         if @options.read_only?
-          preview = batch ? StepResult::DryRun.new(item.key, batch[0].preview) : executor.preview(step, item)
+          preview = batch ? StepResult::DryRun.new(item.key, batch[0].preview) : preview_item(step, item, executor)
           @batch.cover(batch[1]) if batch
           return completed(step.name, item.key, preview)
         end
@@ -514,6 +514,17 @@ module Fluxion::Executor
         result
       end
 
+      # A kind that delegates its plan runs the delegate's read-only mode here,
+      # so its lines reach the listener the way a real run's would. A plan the
+      # delegate refuses comes back as a failure, like any other failed item.
+      private def preview_item(step : Step, item : StepItem, executor : StepExecutor) : StepResult
+        executor.preview(step, item, @runner) do |line|
+          @listener.on_event(ExecutionEvent.item_output(step.name, item.key, line))
+        end
+      rescue error : Error
+        StepResult::Failure.new(item.key, error.message || error.class.name, 1)
+      end
+
       # Announces an item's outcome and hands it back, so the callers above read
       # as "this is what happened" rather than as three lines of event plumbing
       # repeated once per branch.
@@ -543,18 +554,38 @@ module Fluxion::Executor
       # not come into it — state trusted over the host is how a package
       # removed by hand stayed "installed".
       #
-      # State speaks only when the host cannot: for an item nothing can probe
-      # (a command with no `probeCommand` has no footprint to look for), and
-      # for one whose probe could not answer this time. Having run it once,
-      # for the same content, is then the only evidence there is, and running
-      # a one-off command again on no evidence is worse than trusting it.
+      # State speaks only for an item nothing can probe: a command with no
+      # `probeCommand` has no footprint to look for. Having run it once, for
+      # the same content, is then the only evidence there is, and running a
+      # one-off command again on no evidence is worse than trusting it.
+      #
+      # A probe that exists and could not answer this time is not that case.
+      # The item runs: every kind with a probe is safe to run again, and a
+      # record of last month's success is no reason to believe a host that
+      # cannot be asked — the tool the probe needs may be exactly what went
+      # missing.
+      #
+      # For a probed item state can only overrule a skip, never grant one:
+      # recorded under content that has since changed, it runs before any
+      # probe is asked.
       private def decide_skip(item : StepItem) : String?
         return preparation_skip(item) if item.item_type.package_action?
 
+        # A probe says what is on the host, not whether it is what the profile
+        # now asks for. For a step whose work is decided by a file — a
+        # binstaller profile, a dotbot config — the binaries from the old
+        # version of that file satisfy any probe, so an item recorded under
+        # different content has to run whatever the probe would say.
+        return if @recorder.outdated?(item)
+
         if @probes.probeable?(item)
           status = probe(item)
-          return status.to_s if status.installed?
-          return if status.is_a?(InstallationStatus::NotInstalled)
+          if status.installed?
+            # So that the next edit has a record to be outdated against.
+            @recorder.item_adopted(item)
+            return status.to_s
+          end
+          return
         end
 
         @recorder.recorded(item).try do |record|

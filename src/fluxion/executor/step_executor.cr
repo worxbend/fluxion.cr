@@ -113,6 +113,17 @@ module Fluxion::Executor
       StepResult::DryRun.new(item.key, commands(step, item).flat_map(&.preview))
     end
 
+    # What a dry run would do, for a kind that has to ask the host to know.
+    #
+    # Most kinds can say from the profile alone, and this is that answer. A
+    # kind whose plan lives in another tool's config overrides it, runs that
+    # tool's read-only mode through `runner`, and streams what it prints — or
+    # returns a `Failure` when the tool refuses the plan, which is the dry run
+    # finding out what the apply would have.
+    def preview(step : Step, item : StepItem, runner : ShellRunner, &_sink : String ->) : StepResult
+      preview(step, item)
+    end
+
     # Success, or a Failure describing what the process reported.
     #
     # The kinds that override `execute` to run one specific tool all ended with

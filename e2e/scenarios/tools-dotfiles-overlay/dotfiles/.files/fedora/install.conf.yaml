@@ -1,0 +1,8 @@
+- defaults:
+    link:
+      relink: true
+      create: true
+      force: true
+- link:
+    ~/system-update.sh: ./fedora-system-update.sh
+    ~/.fedora-overlay-applied: ./fedora-system-update.sh

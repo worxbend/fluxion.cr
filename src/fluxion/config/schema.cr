@@ -308,6 +308,9 @@ module Fluxion::Config
       "installerVersion" => text,
     }, aliases: {"configPath" => "config"})
 
+    # Several dotbot configs, applied in order; instead of `config`.
+    DOTFILES = INSTALLER_CONFIG.with("dotfiles-apply spec", {"configs" => text_list})
+
     BINSTALLER = INSTALLER_CONFIG.with("binstaller-profile spec", {
       "locked"   => flag,
       "lockFile" => text,
@@ -473,7 +476,7 @@ module Fluxion::Config
       "commands"           => COMMANDS,
       "file-writes"        => FILE_WRITES,
       "nerd-fonts"         => INSTALLER_CONFIG,
-      "dotfiles-apply"     => INSTALLER_CONFIG,
+      "dotfiles-apply"     => DOTFILES,
       "binstaller-profile" => BINSTALLER,
       "user-groups"        => USER_GROUPS,
       "git-config"         => GIT_CONFIG,

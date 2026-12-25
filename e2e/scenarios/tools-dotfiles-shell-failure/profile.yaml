@@ -1,0 +1,22 @@
+# The owner's arch overlay exactly as it is in system-bootstrap today.
+#
+# Its gsettings loops are written `for i in {1..9}; do; …; done`, which zsh
+# accepts and POSIX sh does not, and dotbot-go runs `shell` directives with
+# /bin/sh. So dotbot links everything, fails those three commands, and exits
+# 1. This scenario pins what Fluxion makes of that: the step fails, and the
+# failure says which commands and why — not "dotbot exited 1".
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tools-dotfiles-shell-failure
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: dotfiles
+      steps:
+        - name: arch-overlay
+          kind: dotfiles-apply
+          spec:
+            config: ~/system-bootstrap/.files/arch/install.conf.yaml

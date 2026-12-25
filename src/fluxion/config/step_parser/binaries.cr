@@ -129,14 +129,30 @@ module Fluxion::Config
         "installer updates are fail-closed on purpose: review the new script and update the digest")
       return unless url && sha256
 
+      home = Host.home
       ToolchainStep.new(
         name, toolchain, url, sha256,
         install_args: node["installArgs"].string_list,
-        post_install_env_source: context.optional_string(node["postInstallEnvSource"]),
         description: description,
         continue_on_error: context.bool(node["continueOnError"], true),
         probe_command: probe,
+        shell: script_shell(context, node["shell"]),
+        environment: environment(context, node["env"]),
+        creates: context.local_path(node["creates"], required: false) || toolchain.marker(home),
+        exports: toolchain_exports(context, node, toolchain, home),
+        timeout: context.duration(node["timeout"], ToolchainStep::DEFAULT_TIMEOUT),
       )
+    end
+
+    # The step's own `exports:`, the file `postInstallEnvSource` names — the
+    # older spelling of `exports.source`, kept because profiles already use it
+    # — and the files the kind itself is known to need sourcing.
+    private def toolchain_exports(context : Context, node : Node,
+                                  toolchain : ToolchainKind, home : String) : StepExports
+      declared = exports(context, node["exports"])
+      legacy = context.optional_string(node["postInstallEnvSource"]).try { |raw| context.expand_home(raw) }
+      files = declared.files + [legacy].compact + toolchain.environment_files(home)
+      StepExports.new(path: declared.path, variables: declared.variables, files: files.uniq)
     end
 
     # The digest for a kind that downloads one fixed artifact, complaining when
@@ -175,15 +191,56 @@ module Fluxion::Config
       sha256 = required_sha256(context, node, "is required to verify the installer at that revision")
       return if revision.empty? || sha256.nil?
 
-      install_dir = context.optional_string(node["installDir"]) || OhMyZshStep::DEFAULT_INSTALL_DIR
+      install_dir = context.expand_home(
+        context.optional_string(node["installDir"]) || OhMyZshStep::DEFAULT_INSTALL_DIR)
+      addons = oh_my_zsh_addons(context, node["plugins"], OhMyZshAddon::Kind::Plugin) +
+               oh_my_zsh_addons(context, node["themes"], OhMyZshAddon::Kind::Theme)
+      report_duplicates(context, node.path,
+        addons.map { |addon| "#{addon.kind.directory}/#{addon.name}" }, "oh-my-zsh plugin or theme")
 
       OhMyZshStep.new(
         name, revision, sha256,
-        install_dir: context.expand_home(install_dir),
+        install_dir: install_dir,
         description: description,
         continue_on_error: context.bool(node["continueOnError"], false),
         probe_command: probe,
+        addons: addons,
+        keep_zshrc: context.bool(node["keepZshrc"], true),
+        custom_dir: context.optional_string(node["customDir"]).try { |raw| context.expand_home(raw) },
       )
+    end
+
+    private def oh_my_zsh_addons(context : Context, node : Node, kind : OhMyZshAddon::Kind) : Array(OhMyZshAddon)
+      addons = [] of OhMyZshAddon
+      node.each_item do |entry|
+        addon = oh_my_zsh_addon(context, entry, kind)
+        addons << addon if addon
+      end
+      addons
+    end
+
+    # `name` defaults to the last segment of the URL, which is what
+    # `git clone` would have called the directory and what the `plugins=(...)`
+    # line in a zshrc already says.
+    private def oh_my_zsh_addon(context : Context, node : Node, kind : OhMyZshAddon::Kind) : OhMyZshAddon?
+      url = context.https_url(node["url", "repo"])
+      ref = context.require_string(node["ref", "revision"], "ref").downcase
+      return if url.nil? || ref.empty?
+
+      unless OhMyZshStep.commit?(ref)
+        context.error(node["ref", "revision"].path, "must be a full 40-character commit",
+          "a plugin is code every shell sources; `fluxion pin` resolves and refreshes the commit")
+        return
+      end
+
+      name = context.optional_string(node["name"]) || File.basename(url.rstrip('/')).rchop(".git")
+      unless name.matches?(OhMyZshAddon::NAME_PATTERN)
+        context.error(node["name"].path, "must be a plain directory name",
+          "letters, digits, dot, dash and underscore")
+        return
+      end
+
+      OhMyZshAddon.new(kind, name, url, ref)
     end
   end
 end

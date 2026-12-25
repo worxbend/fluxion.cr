@@ -209,6 +209,8 @@ module Fluxion
 
   # `type: shell-script` — run local or HTTPS-fetched shell scripts.
   class ShellScriptStep < Step
+    include ExportsEnvironment
+
     # Named `scripts`, not `items`, and matching `ShellCommandStep#commands`:
     # `Step#items` is the `ItemRef` view, and an `items` getter here would be
     # shadowed by that override.
@@ -218,6 +220,8 @@ module Fluxion
     # The interpreter every item in this step uses unless it names its own.
     getter shell : ShellKind?
 
+    getter exports : StepExports
+
     def initialize(
       name : String,
       @scripts : Array(ShellScriptItem),
@@ -226,6 +230,7 @@ module Fluxion
       description : String? = nil,
       continue_on_error : Bool = false,
       probe_command : String? = nil,
+      @exports : StepExports = StepExports.none,
     )
       super(name, description, continue_on_error, probe_command)
     end
@@ -273,11 +278,14 @@ module Fluxion
 
   # `type: shell-command` — run inline shell commands or direct argv vectors.
   class ShellCommandStep < Step
+    include ExportsEnvironment
+
     DEFAULT_SHELL = "/bin/bash"
 
     getter commands : Array(ShellCommandItem)
     getter shell : String
     getter working_dir : String?
+    getter exports : StepExports
 
     def initialize(
       name : String,
@@ -287,6 +295,7 @@ module Fluxion
       description : String? = nil,
       continue_on_error : Bool = false,
       probe_command : String? = nil,
+      @exports : StepExports = StepExports.none,
     )
       super(name, description, continue_on_error, probe_command)
     end

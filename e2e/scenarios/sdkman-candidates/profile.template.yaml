@@ -1,0 +1,49 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-sdkman-candidates
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: sdkman
+      steps:
+        # get.sdkman.io serves a script generated for the current SDKMAN
+        # release, so its digest moves with every release. The zeros are a
+        # placeholder: setup.sh fills them in with `fluxion pin --write`, the
+        # same way a user starts a new step or re-pins after reading a change.
+        - name: sdkman
+          kind: toolchain
+          spec:
+            kind: SDKMAN
+            installScriptUrl: "https://get.sdkman.io?rcupdate=false"
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+        - name: jvm-tools
+          kind: sdkman-packages
+          spec:
+            packages:
+              - maven
+              # Two versions of one candidate: installing the second makes
+              # SDKMAN ask which is the default, with nobody there to answer.
+              - candidate: ant
+                version: "1.10.14"
+    - name: uses-sdkman
+      dependsOn: [sdkman]
+      steps:
+        - name: second-version
+          kind: sdkman-packages
+          spec:
+            packages:
+              - candidate: ant
+                version: "1.10.13"
+        # A candidate's bin directory is on PATH for the rest of the run.
+        - name: find-maven
+          kind: commands
+          spec:
+            commands:
+              - name: which-mvn
+                run: 'test -s $HOME/mvn-path.txt || command -v mvn > $HOME/mvn-path.txt'
+              - name: sdkman-dir
+                argv: [sh, -c, 'test -s "$HOME/sdkman-dir.txt" || printf "%s\n" "$SDKMAN_DIR" > "$HOME/sdkman-dir.txt"']
+            probeCommand: "test -s $HOME/mvn-path.txt && test -s $HOME/sdkman-dir.txt"

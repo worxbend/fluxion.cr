@@ -137,7 +137,11 @@ module Fluxion::CLI
     # Loads the profile, turning validation failures into a configuration exit.
     protected def load_profile : Profile
       path = @globals.resolved_config_path
-      Config::Loader.load(path, deps.host_facts)
+      profile = Config::Loader.load(path, deps.host_facts)
+      # Here as well as in the orchestrator, so the probes `status` and `diff`
+      # run see the directories the profile's steps export, as `apply` does.
+      Executor::RunEnvironment.declare(profile)
+      profile
     rescue error : ValidationError
       raise Failure.configuration(error.message || "Config validation failed")
     end

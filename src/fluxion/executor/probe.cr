@@ -59,6 +59,8 @@ module Fluxion::Executor
         FlatpakRemoteProbe.new,
         RepositoryFileProbe.new,
         GpgKeyringProbe.new,
+        ToolchainProbe.new,
+        OhMyZshProbe.new,
         PathProbe.new,
         DefaultShellProbe.new,
         GitRepoProbe.new,

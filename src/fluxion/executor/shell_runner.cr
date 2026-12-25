@@ -67,9 +67,32 @@ module Fluxion::Executor
     DRAIN_IDLE  = 200.milliseconds
     DRAIN_LIMIT = 5.seconds
 
+    # `group_launcher` is the argv prefix that starts a command in a process
+    # group of its own (see `ProcessGroup`), or nil to start it directly.
+    def initialize(@group_launcher : Array(String)? = ProcessGroup.launcher)
+      RunEnvironment.refresh
+    end
+
+    # Looked up after a refresh, so a tool an earlier step installed into a
+    # per-user directory is found by the step that needs it.
+    def resolve_command(name : String) : String?
+      RunEnvironment.refresh
+      Host.resolve_command(name)
+    end
+
     def run(command : Command, &sink : String ->) : ProcessResult
       argv = Sudo.for_effect(command.argv)
       started = Time.instant
+      RunEnvironment.refresh
+
+      # Privileged commands keep the terminal's own group: their processes are
+      # root's and could not be signalled from here in any group.
+      launcher = Sudo.invocation?(command.argv) ? nil : @group_launcher
+      if launcher && !startable?(argv.first)
+        return ProcessResult.new(127, "", "Failed to start process: #{argv.first}: not found or not executable",
+          Time.instant - started)
+      end
+      spawned = launcher ? launcher + argv : argv
 
       capture = BoundedCapture.new
       sanitizer = Redaction::StreamingSanitizer.new(command.sensitive)
@@ -78,8 +101,8 @@ module Fluxion::Executor
 
       process = begin
         Process.new(
-          argv.first,
-          argv[1..],
+          spawned.first,
+          spawned[1..],
           env: process_env(command),
           # The parent's environment is inherited so package managers find
           # their configuration; the command's own values overlay it.
@@ -105,7 +128,11 @@ module Fluxion::Executor
       # across that boundary.
       progress = Progress.new
       pump = spawn_pump(reader, capture, sanitizer, sink, progress)
-      exit_code = await(process, command.timeout)
+      exit_code = supervise(process, command.timeout, grouped: !launcher.nil?)
+
+      # Whatever the command installed is on PATH for the next one, and for
+      # any `when` guard evaluated in between.
+      RunEnvironment.refresh
 
       # Measured before the drain below, so a command that leaves a daemon
       # holding the pipe is not reported as having taken the drain's time.
@@ -224,8 +251,25 @@ module Fluxion::Executor
       done
     end
 
+    # `await`, with the command's group registered for the length of it so a
+    # hard exit of Fluxion does not leave the group running.
+    private def supervise(process : Process, timeout : Time::Span, grouped : Bool) : Int32?
+      ProcessGroup.track(process.pid) if grouped
+      await(process, timeout, grouped)
+    ensure
+      ProcessGroup.untrack(process.pid) if grouped
+    end
+
+    # With the launcher in front, a missing command would start successfully —
+    # as the launcher — and only then fail, losing the plain "could not start"
+    # answer callers rely on. So the question is asked before spawning.
+    private def startable?(executable : String) : Bool
+      return !Host.resolve_command(executable).nil? unless executable.includes?('/')
+      File.file?(executable) && File::Info.executable?(executable)
+    end
+
     # Waits for exit, returning nil on timeout after stopping the process.
-    private def await(process : Process, timeout : Time::Span) : Int32?
+    private def await(process : Process, timeout : Time::Span, grouped : Bool) : Int32?
       result = Channel(Process::Status).new(1)
       spawn { result.send(process.wait) rescue nil }
 
@@ -233,13 +277,22 @@ module Fluxion::Executor
       when status = result.receive
         status.exit_code
       when timeout(timeout)
-        terminate(process, result)
+        terminate(process, result, grouped)
         nil
       end
     end
 
+    private def signal(process : Process, signal : Signal, grouped : Bool) : Nil
+      return ProcessGroup.signal(process.pid, signal) if grouped
+      process.signal(signal) rescue nil
+    end
+
     # Signals the whole process group: a package manager that spawned children
     # would otherwise leave them running after Fluxion gave up on it.
+    #
+    # The group gets a closing KILL even when its leader went quietly on TERM:
+    # a shell exits at once and leaves a child that ignores the signal, and the
+    # point of the group is that nothing of the command survives its timeout.
     #
     # The grace period is spent waiting on the exit channel rather than in a
     # `sleep`, for two reasons. A process that honours TERM is reaped the
@@ -247,8 +300,8 @@ module Fluxion::Executor
     # reason; and the caller previously sat out the grace period twice — once
     # sleeping here, once waiting for the exit afterwards — so giving up on a
     # command took twice as long as `TERMINATION_GRACE` claims.
-    private def terminate(process : Process, exited : Channel(Process::Status)) : Nil
-      process.signal(Signal::TERM) rescue nil
+    private def terminate(process : Process, exited : Channel(Process::Status), grouped : Bool) : Nil
+      signal(process, Signal::TERM, grouped)
 
       select
       when exited.receive
@@ -256,7 +309,7 @@ module Fluxion::Executor
       when timeout(TERMINATION_GRACE)
       end
 
-      process.signal(Signal::KILL) rescue nil
+      signal(process, Signal::KILL, grouped)
 
       select
       when exited.receive
@@ -264,6 +317,8 @@ module Fluxion::Executor
       end
     rescue
       # The process already exited between the timeout and the signal.
+    ensure
+      ProcessGroup.signal(process.pid, Signal::KILL) if grouped
     end
 
     # Keeps the first and last of a stream, with a marker for what was dropped.

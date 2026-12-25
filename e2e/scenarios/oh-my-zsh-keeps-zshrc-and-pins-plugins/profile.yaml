@@ -1,0 +1,28 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-oh-my-zsh-keeps-zshrc-and-pins-plugins
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: shell
+      steps:
+        - name: oh-my-zsh
+          kind: oh-my-zsh
+          spec:
+            revision: 85eb471f60886ff4344dc7ede65b247640ccb287
+            sha256: 3f9f1b6269deddc51cdcab2a689f54821e6e62c24401f970de4bfafad328b2ef
+            # Where this user's zshrc points ZSH_CUSTOM.
+            customDir: ~/.zsh-custom
+            plugins:
+              - url: https://github.com/zsh-users/zsh-autosuggestions
+                ref: 85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5
+              # Already cloned by hand, at some other commit: see setup.sh.
+              - name: zsh-syntax-highlighting
+                url: https://github.com/zsh-users/zsh-syntax-highlighting.git
+                ref: 0c549153c86faeac6078497c9c34a4abb11da001
+            themes:
+              - url: https://github.com/reobin/typewritten
+                ref: 06f8575e24792b2a9cd9539e39b537801ec1b4c0

@@ -49,6 +49,7 @@ module Fluxion::Config
         description: description,
         continue_on_error: context.bool(node["continueOnError"], false),
         probe_command: probe,
+        exports: exports(context, node["exports"]),
       )
     end
 
@@ -169,7 +170,41 @@ module Fluxion::Config
         description: description,
         continue_on_error: context.bool(node["continueOnError"], true),
         probe_command: probe,
+        exports: exports(context, node["exports"]),
       )
+    end
+
+    # `exports:` — what the step leaves in the environment of the steps after
+    # it. See `Executor::RunEnvironment`.
+    private def exports(context : Context, node : Node) : StepExports
+      return StepExports.none unless node.present?
+      unless node.mapping?
+        context.error(node.path, "exports must be an object", "with any of path, env and source")
+        return StepExports.none
+      end
+
+      variables = environment(context, node["env"]).to_h { |variable| {variable.name, variable.value} }
+      StepExports.new(
+        path: exported_paths(context, node["path"]),
+        variables: variables,
+        files: exported_paths(context, node["source"]),
+      )
+    end
+
+    # Absolute once `~` is expanded: a relative PATH entry means a different
+    # directory to every command that changes directory, which is never what
+    # an installer's bin directory is.
+    private def exported_paths(context : Context, node : Node) : Array(String)
+      paths = [] of String
+      node.each_item do |entry|
+        path = entry.string?.try { |raw| context.expand_home(raw.strip) }
+        if path.nil? || !path.starts_with?('/')
+          context.error(entry.path, "must be an absolute path", "~ and ${HOME} are expanded")
+          next
+        end
+        paths << Path.posix(path).normalize.to_s
+      end
+      paths
     end
 
     private def shell_command_item(context : Context, node : Node, fallback_name : String, shell : String, inherited_dir : String?) : ShellCommandItem?

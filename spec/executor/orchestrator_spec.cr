@@ -592,7 +592,7 @@ describe Fluxion::Executor::Orchestrator do
       step = Fluxion::PackagesStep.new("crates", Fluxion::PackageManager::Cargo, %w[ripgrep fd-find])
       _, _, runner = run(profile([phase("base", [step] of Fluxion::Step)]))
 
-      runner.argv.should eq([["cargo", "install", "ripgrep"], ["cargo", "install", "fd-find"]])
+      runner.argv.should eq([["cargo", "install", "--locked", "ripgrep"], ["cargo", "install", "--locked", "fd-find"]])
     end
   end
 

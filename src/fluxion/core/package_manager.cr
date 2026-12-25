@@ -113,7 +113,7 @@ module Fluxion
                in .paru?    then ["paru", "-S", "--noconfirm"]
                in .yay?     then ["yay", "-S", "--noconfirm"]
                in .zypper?  then ["sudo", "zypper", "install", "-y"]
-               in .cargo?   then ["cargo", "install"]
+               in .cargo?   then ["cargo", "install", "--locked"]
                in .flatpak? then ["flatpak", "install", "-y"]
                end
       prefix + packages

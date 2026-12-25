@@ -92,7 +92,9 @@ module Fluxion::CLI
         finish "#{Style.green(Symbols.success)} #{Style.green("ok")}#{elapsed(result.elapsed)}"
       when StepResult::Failure
         finish "#{Style.red(Symbols.failure)} #{Style.red("failed")} #{Style.dim("(exit #{result.exit_code})")}"
-        @output.puts "        #{Style.red(result.error_message)}"
+        # Every line, not only the first: a failure quotes the end of the
+        # command's output, and lines at column 0 read as Fluxion's own.
+        result.error_message.each_line { |line| @output.puts "        #{Style.red(line)}" }
       when StepResult::Skipped
         finish "#{Style.dim(Symbols.skipped)} #{Style.dim("skipped: #{result.reason}")}"
       when StepResult::DryRun

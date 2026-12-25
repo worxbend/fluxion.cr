@@ -1,0 +1,54 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-installer-exports-reach-later-steps
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: install
+      steps:
+        # Stands in for any per-user installer: it puts an executable in
+        # ~/.local/bin, which is not on PATH when the run starts.
+        - name: install-tool
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: e2e-tool
+                shell: bash
+                content: |
+                  mkdir -p "$HOME/.local/bin"
+                  printf '#!/bin/sh\necho e2e-tool 1.0\n' > "$HOME/.local/bin/e2e-tool"
+                  chmod 0755 "$HOME/.local/bin/e2e-tool"
+                creates: ~/.local/bin/e2e-tool
+            probeCommand: "test -x $HOME/.local/bin/e2e-tool"
+        # A custom location nobody could guess, declared by the step.
+        - name: install-elsewhere
+          kind: shell-scripts
+          spec:
+            exports:
+              path: ["~/.e2e-sdk/bin"]
+              env:
+                E2E_SDK_HOME: "${HOME}/.e2e-sdk"
+            scripts:
+              - name: e2e-sdk
+                shell: sh
+                content: |
+                  mkdir -p "$HOME/.e2e-sdk/bin"
+                  printf '#!/bin/sh\necho e2e-sdk at "$E2E_SDK_HOME"\n' > "$HOME/.e2e-sdk/bin/e2e-sdk"
+                  chmod 0755 "$HOME/.e2e-sdk/bin/e2e-sdk"
+                creates: ~/.e2e-sdk/bin/e2e-sdk
+            probeCommand: "test -x $HOME/.e2e-sdk/bin/e2e-sdk"
+    - name: use
+      dependsOn: [install]
+      steps:
+        - name: call-tools
+          kind: commands
+          spec:
+            commands:
+              - name: by-name
+                run: "test -s $HOME/tool.out || e2e-tool > $HOME/tool.out"
+              - name: by-argv
+                argv: [sh, -c, 'test -s "$HOME/sdk.out" || e2e-sdk > "$HOME/sdk.out"']
+            probeCommand: "command -v e2e-tool && command -v e2e-sdk && test -s $HOME/tool.out && test -s $HOME/sdk.out"

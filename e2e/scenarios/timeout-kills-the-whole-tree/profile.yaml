@@ -1,0 +1,34 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-timeout-kills-the-whole-tree
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: stuck
+      steps:
+        - name: hangs
+          kind: shell-scripts
+          spec:
+            continueOnError: true
+            scripts:
+              # A shell with a background child, a foreground child, and a
+              # grandchild that ignores SIGTERM — the shape of a build tool
+              # that has stopped making progress.
+              - name: stuck-build
+                shell: bash
+                timeoutSeconds: 3
+                content: |
+                  echo "e2e-started the build"
+                  sleep 31415 &
+                  bash -c 'trap "" TERM; sleep 31416' &
+                  sleep 31417
+        - name: hangs-too
+          kind: commands
+          spec:
+            commands:
+              - name: stuck-command
+                run: "sleep 31418 & sleep 31419"
+                timeoutSeconds: 2

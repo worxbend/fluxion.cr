@@ -1,4 +1,25 @@
 module Fluxion::Executor
+  # What a failed command is quoted as saying.
+  #
+  # The end of the output is where a command says why it failed, and a failure
+  # message used to carry all of it: a cargo build or a makepkg run printed up
+  # to half a megabyte in one block, with the error scrolled off the top of
+  # the terminal by its own preamble. The tail is what gets read, so the tail
+  # is what is shown; `--show-output` still streams every line as it arrives.
+  module FailureOutput
+    TAIL_LINES = 20
+
+    def self.of(result : ProcessResult) : String
+      detail = result.detail
+      lines = detail.lines
+      return detail if lines.size <= TAIL_LINES
+
+      omitted = lines.size - TAIL_LINES
+      "last #{TAIL_LINES} lines of output (#{omitted} earlier omitted, --show-output prints all):\n" +
+        lines.last(TAIL_LINES).join('\n')
+    end
+  end
+
   # Turns one step into the work it represents.
   #
   # A step executor exists to produce commands. `apply` runs them, and both
@@ -85,7 +106,7 @@ module Fluxion::Executor
       return StepResult::Success.new(item.key, elapsed) if result.success?
 
       StepResult::Failure.new(item.key,
-        "#{label} exited #{result.exit_code}: #{result.detail}", result.exit_code, elapsed)
+        "#{label} exited #{result.exit_code}: #{FailureOutput.of(result)}", result.exit_code, elapsed)
     end
 
     protected def failure(item : StepItem, error : Exception, prefix : String? = nil) : StepResult::Failure
@@ -94,7 +115,7 @@ module Fluxion::Executor
     end
 
     private def failure_message(command : Command, result : ProcessResult) : String
-      detail = result.detail
+      detail = FailureOutput.of(result)
       summary = "#{command.preview.join(' ')} exited #{result.exit_code}"
       detail.empty? ? summary : "#{summary}: #{detail}"
     end

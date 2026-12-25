@@ -95,6 +95,33 @@ describe Fluxion::Executor::PinSurvey do
       transport.requested.should eq([Fluxion::Executor::OhMyZshExecutor::INSTALLER_URL % new_revision])
     end
 
+    it "moves a git-repo checkout to what its upstream's default branch is at" do
+      repos = Fluxion::GitRepoStep.new("tpm", [
+        Fluxion::GitRepo.new("https://github.com/tmux-plugins/tpm", "~/.tmux/plugins/tpm", plugin_ref),
+      ])
+      runner = Fluxion::Executor::FakeShellRunner.new.on("tmux-plugins/tpm HEAD", 0, "#{new_plugin_ref}\tHEAD\n")
+      survey = Fluxion::Executor::PinSurvey.new(runner, Fluxion::Executor::FakeHttpTransport.new)
+
+      # A checkout is a commit somebody chose; nothing compares it with
+      # upstream until they ask.
+      survey.pins(profile(repos)).should be_empty
+
+      result = survey.check(survey.pins(profile(repos), upgrade: true)).first
+      # From `/`, so a repository around the working directory that git
+      # cannot read is never what the answer depends on.
+      runner.argv.first.first(3).should eq(["git", "-C", "/"])
+      result.pin.subject.should eq("checkout ~/.tmux/plugins/tpm")
+      result.pin.pinned.should eq(plugin_ref)
+      result.current.should eq(new_plugin_ref)
+      result.changed?.should be_true
+
+      # And `--write` puts it where the old one stood.
+      text = "repos:\n  - url: https://github.com/tmux-plugins/tpm\n    ref: #{plugin_ref} # TPM\n"
+      rewritten, unplaced = Fluxion::Executor::PinRewrite.apply(text, [result])
+      rewritten.should eq(text.sub(plugin_ref, new_plugin_ref))
+      unplaced.should be_empty
+    end
+
     it "refuses an answer that is not a commit" do
       runner = Fluxion::Executor::FakeShellRunner.new.default(Fluxion::ProcessResult.new(128, "fatal: repository not found"))
       survey = Fluxion::Executor::PinSurvey.new(runner, Fluxion::Executor::FakeHttpTransport.new)

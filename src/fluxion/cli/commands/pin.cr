@@ -7,8 +7,8 @@ module Fluxion::CLI
   #     fluxion pin -c profile.yaml           # has any installer changed upstream?
   #     fluxion pin -c profile.yaml --write   # I have read the changes; re-pin
   #
-  # `--upgrade` also moves the commits (oh-my-zsh and its plugins) to what
-  # upstream's default branch is at now.
+  # `--upgrade` also moves the commits (oh-my-zsh, its plugins, and `git-repo`
+  # checkouts) to what upstream's default branch is at now.
   #
   # It never runs what it fetches, and it does not decide the new script is
   # fine: it reports what changed, and writing the new digest is the user
@@ -38,7 +38,7 @@ module Fluxion::CLI
 
     def register(parser : OptionParser) : Nil
       parser.on("--write", "Rewrite the pins that changed, in the profile file") { @write = true }
-      parser.on("--upgrade", "Also move oh-my-zsh and plugin commits to upstream HEAD") { @upgrade = true }
+      parser.on("--upgrade", "Also move oh-my-zsh, plugin and git-repo commits to upstream HEAD") { @upgrade = true }
     end
 
     def run(arguments : Array(String)) : ExitCode

@@ -1924,7 +1924,17 @@ Fetching the commit itself, rather than a branch, keeps the pin reachable after
 the upstream default branch has moved past a shallow `depth`. The legacy
 `update` field is accepted only as `none`. Recursive submodule checkout allows
 HTTPS only. Branches and tags are not accepted as `ref`: there is no "track
-the latest" mode.
+the latest" mode, because an apply that pulled whatever a branch held that day
+could not be previewed, repeated or reported as drift.
+
+Following upstream is a step you take, not one `apply` takes for you:
+
+```bash
+fluxion pin -c profile.yaml --upgrade           # which checkouts are behind their default branch?
+fluxion pin -c profile.yaml --upgrade --write   # move the refs; the next apply moves the checkouts
+```
+
+See [`fluxion pin`](commands.md#pin).
 
 ### `systemd-unit`
 

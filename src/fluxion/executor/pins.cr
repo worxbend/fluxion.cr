@@ -50,9 +50,10 @@ module Fluxion::Executor
     # Every pin in the profile, in the order its steps are declared — the
     # order `PinRewrite` relies on to tell two equal values apart.
     #
-    # `upgrade` adds the commits: an oh-my-zsh revision and the plugin refs are
-    # deliberate choices that do not go stale by themselves, so they are only
-    # compared with upstream when the user asks to move them.
+    # `upgrade` adds the commits: an oh-my-zsh revision, the plugin refs and a
+    # `git-repo` checkout are deliberate choices that do not go stale by
+    # themselves, so they are only compared with upstream when the user asks
+    # to move them.
     def pins(profile : Profile, upgrade : Bool = false) : Array(Pin)
       profile.steps.flat_map { |step| pins_of(step, upgrade) }
     end
@@ -65,6 +66,8 @@ module Fluxion::Executor
         step.scripts.compact_map { |script| script_pin(step, script) }
       when OhMyZshStep
         oh_my_zsh_pins(step, upgrade)
+      when GitRepoStep
+        upgrade ? git_repo_pins(step) : [] of Pin
       else
         [] of Pin
       end
@@ -87,6 +90,15 @@ module Fluxion::Executor
 
       pins + step.addons.map do |addon|
         Pin.new(step.name, "#{addon.kind.to_s.downcase} #{addon.name}", Pin::Kind::Commit, addon.url, addon.ref)
+      end
+    end
+
+    # This is the whole of following upstream for a `git-repo` checkout: the
+    # profile always names a commit, and moving it is a reviewed edit rather
+    # than something `apply` does behind the user's back.
+    private def git_repo_pins(step : GitRepoStep) : Array(Pin)
+      step.repos.map do |repo|
+        Pin.new(step.name, "checkout #{repo.destination}", Pin::Kind::Commit, repo.url, repo.ref)
       end
     end
 

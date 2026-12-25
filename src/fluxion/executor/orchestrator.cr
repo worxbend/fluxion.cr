@@ -104,7 +104,16 @@ module Fluxion::Executor
         if recorder.outdated?(item)
           true
         elsif @probes.probeable?(item)
-          !@probes.probe(item, @runner).installed?
+          status = @probes.probe(item, @runner)
+          if status.installed?
+            false
+          elsif State.answers_for?(status)
+            # Only root could look, and this is asked before there is a
+            # credential: the record answers, as it will in the run.
+            recorder.recorded(item).nil?
+          else
+            true
+          end
         else
           recorder.recorded(item).nil?
         end
@@ -636,7 +645,15 @@ module Fluxion::Executor
 
         if @probes.probeable?(item)
           status = probe(item)
-          return status.installed? ? status.to_s : nil
+          return status.to_s if status.installed?
+          return unless State.answers_for?(status)
+
+          # The one probe state may answer for: it works, and only root could
+          # have looked. This run holds no sudo credential — nothing else in
+          # it needed one — so the item, run, could only fail to get one.
+          return @recorder.recorded(item).try do |record|
+            "already applied (recorded #{record.installed_at.to_s("%Y-%m-%d")}; #{status.as(InstallationStatus::Unknown).reason})"
+          end
         end
 
         @recorder.recorded(item).try do |record|

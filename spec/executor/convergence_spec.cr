@@ -380,6 +380,64 @@ describe "Fluxion::Executor::Orchestrator convergence" do
     end
   end
 
+  describe "a probe only root could have answered" do
+    secret = ->(directory : String) do
+      destination = File.join(directory, "secret.conf")
+      profile(Fluxion::FileWriteStep.new("files",
+        [Fluxion::FileWriteItem.new(name: "secret", destination: destination, content: "token=1\n", mode: "0000")]))
+    end
+
+    it "is answered from state when the item was applied for the same content" do
+      # Otherwise a converged profile holding one root-only file needs the
+      # password on every apply, only to look at it.
+      next if Fluxion::Host.root?
+      with_store do |store|
+        directory = File.tempname("fluxion-secret")
+        Dir.mkdir_p(directory)
+        begin
+          subject = secret.call(directory)
+          run(subject, Fluxion::Executor::FakeShellRunner.new, store)
+
+          again = Fluxion::Executor::FakeShellRunner.new
+          summary, listener = run(subject, again, store)
+
+          again.commands.should be_empty
+          summary.skipped.should eq(1)
+          listener.results.first.as(Fluxion::StepResult::Skipped).reason.should contain("only root can read")
+
+          orchestrator = Fluxion::Executor::Orchestrator.new(again, state: store, host: Fluxion::HostFacts.new)
+          item = Fluxion::Executor::FileWriteExecutor.new.items(subject.steps.first).first
+          orchestrator.pending(options).call(item).should be_false
+          # --re-probe trusts no record, so there the file is still to check.
+          orchestrator.pending(options(mode: Fluxion::Executor::RunMode::LiveReprobe)).call(item).should be_true
+        ensure
+          FileUtils.rm_rf(directory)
+        end
+      end
+    end
+
+    it "is not answered from state for an item no run recorded" do
+      next if Fluxion::Host.root?
+      directory = File.tempname("fluxion-secret")
+      Dir.mkdir_p(directory)
+      begin
+        subject = secret.call(directory)
+        destination = File.join(directory, "secret.conf")
+        File.write(destination, "token=1\n")
+        File.chmod(destination, 0o000)
+
+        with_store do |store|
+          orchestrator = Fluxion::Executor::Orchestrator.new(Fluxion::Executor::FakeShellRunner.new,
+            state: store, host: Fluxion::HostFacts.new)
+          item = Fluxion::Executor::FileWriteExecutor.new.items(subject.steps.first).first
+          orchestrator.pending(options).call(item).should be_true
+        end
+      ensure
+        FileUtils.rm_rf(directory)
+      end
+    end
+  end
+
   describe "--force" do
     it "runs everything, asking neither the host nor state" do
       with_store do |store|

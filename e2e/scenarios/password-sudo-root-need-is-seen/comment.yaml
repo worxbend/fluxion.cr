@@ -1,0 +1,20 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-root-need-comment
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: work
+      steps:
+        - name: only-says-the-word
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: commented
+                shell: bash
+                content: |
+                  # No sudo needed: this used to live under /opt.
+                  touch "$HOME/e2e-comment-ran"

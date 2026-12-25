@@ -1,0 +1,29 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-root-need-owner
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: work
+      steps:
+        - name: unprivileged-first
+          kind: commands
+          spec:
+            commands:
+              - name: mark
+                run: "touch $HOME/e2e-ran-first"
+        # Its directory is the user's own, so nothing about where it goes
+        # needs root. Handing it to root does: `sudo chown`.
+        - name: handed-to-root
+          kind: file-writes
+          spec:
+            files:
+              - name: root-owned-in-home
+                destination: /home/tester/e2e-owned-by-root.conf
+                content: |
+                  owner=root
+                owner: root
+                group: root

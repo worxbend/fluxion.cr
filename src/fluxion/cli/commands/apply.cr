@@ -100,6 +100,10 @@ module Fluxion::CLI
       observation = RunObservation.new(profile, @globals.resolved_config_path, options, arguments)
       orchestrator = ObservedOrchestrator.new(deps.runner, state: deps.store, host: deps.host_facts)
       orchestrator.observers = observation.observers
+      # A preview looks as root only where that needs no password, like any
+      # report. A live run looks as root once it holds a credential, which
+      # `acquire_privileges` says.
+      orchestrator.probes.privilege = -> { passwordless_sudo? } if options.read_only?
 
       if use_tui
         return run_with_tui(profile, options, orchestrator, cancellation, observation)
@@ -252,6 +256,9 @@ module Fluxion::CLI
       ensure
         watch_interrupts(cancellation, tui)
       end
+      # With a credential in hand the run may look at what only root can
+      # see; until here nothing has gone near sudo to find out.
+      orchestrator.probes.privileged = true
       session
     end
 

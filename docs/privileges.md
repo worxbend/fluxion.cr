@@ -8,8 +8,8 @@ timeout or Ctrl-C does to a command that is running as root.
 Everything here is pinned by scenarios that run in real CachyOS containers
 with a user whose sudo wants a password: `sudo-password-refusals`,
 `sudo-password-session`, `password-sudo-whole-workstation`,
-`stuck-commands-are-stopped`, `ctrl-c-on-a-terminal` and `apply-as-root`
-under `e2e/scenarios/`.
+`password-sudo-root-need-is-seen`, `stuck-commands-are-stopped`,
+`ctrl-c-on-a-terminal` and `apply-as-root` under `e2e/scenarios/`.
 
 ## One password, once, before anything changes
 
@@ -36,7 +36,11 @@ ordinary screen between the selector and the run view, and the UI does not
 read the keyboard while it is up.
 
 `dry-run`, `plan`, `status`, `diff`, `doctor` and `apply --dry-run` never
-ask and never touch sudo.
+ask for a password and never change anything through sudo. The one thing
+they use it for is looking: `doctor` runs `sudo -n true` to report whether a
+password would be needed, and the others do the same — once, and only when
+the profile holds a file that cannot be read without root — to decide how to
+answer for it; see [Files only root can read](#files-only-root-can-read).
 
 ### What counts as needing root
 
@@ -45,22 +49,61 @@ Read from what a step would actually run, not declared per kind:
 - any command Fluxion itself runs through sudo — package managers, `chsh`,
   `usermod`, `timedatectl`, `systemctl` at system scope, a `commands` item
   whose argv starts with `sudo`, a script with `sudo: true`;
-- `file-writes` to a destination you cannot write;
+- `file-writes` that the writer itself would need root for: a destination in
+  a directory you cannot write, a file to be handed to another `owner`
+  wherever it lands, an existing file that is not yours, or a `backup` of a
+  file you cannot read;
 - repository and key steps, which write under `/etc` and `/usr/share`;
 - `aur-helper` and `aur-packages`: makepkg, paru and yay run as you and call
   `sudo pacman` themselves when the build is done;
 - shell text of your own that calls `sudo`: `run: "sudo systemctl …"`, an
   inline script, or a script *file* the profile names — the file is read. It
-  runs as written, and finds the session alive;
+  runs as written, and finds the session alive. `sudo` counts wherever it is
+  a word of its own: inside quotes (`bash -c "sudo …"`), by path
+  (`/usr/bin/sudo`), assigned to a variable (`SUDO=sudo`). So do the tools
+  that call it for themselves: `yay`, `paru`, `makepkg -s` / `-i`. A line
+  that is only a comment is not read;
 - a delegated tool whose own config asks for root: a `binstaller-profile`
   config with a `sudo: true` symlink, a dotbot config whose `shell:` commands
-  call `sudo`. The config is read for that, not interpreted.
+  call `sudo`. The config is parsed as YAML for that — a commented-out
+  `sudo: true` is no key — and not interpreted beyond it.
+
+This is reading, not running, and it errs towards asking. It cannot see a
+`sudo` in a script fetched from a URL, or one put together when the script
+runs; and `doas` or `pkexec` have credentials of their own that the sudo
+session does not cover. For those, see
+[A prompt nobody saw coming](#a-prompt-nobody-saw-coming).
 
 Only work that is still to do counts. `apply` asks the same questions it will
 ask item by item — the probe where there is one, state where there is not —
 so a machine that already matches its profile is not asked for a password to
 find that out, and neither is a second `apply` whose one root command ran the
 first time. `--force` runs everything again, and asks again.
+
+#### Files only root can read
+
+A `file-writes` destination that only root can read (mode `0600`, owner
+root), or that sits in a directory only root can search (`/etc/sudoers.d` on
+Arch), cannot be compared with what the profile declares without root.
+Becoming root just to look would mean a password on every `apply` of a
+machine that already matches, so Fluxion does not:
+
+- where sudo would ask for a password, the record of having written the file
+  — for the same content, mode and owner — answers instead. `apply` skips
+  the item as `already applied (recorded …; only root can read …)`, and
+  `status`, `diff`, `plan` and `dry-run` report it as applied `from state`;
+- what can be seen without reading the file still is: a changed mode, owner
+  or size is drift, reported as such and repaired (which asks for the
+  password, once);
+- where sudo runs commands without asking — a `NOPASSWD` rule, a credential
+  still cached from a `sudo` you typed, or an `apply` that holds a session
+  because another step needs root — the file is compared as root
+  (`sudo -n stat`, `sudo -n sha256sum`), by the reports as well;
+- `apply --re-probe` trusts no record: it asks for the password and compares.
+  That is the way to have such a file checked for an edit that left its size
+  alone.
+
+A file like that which no apply has recorded is still to do, and asks.
 
 `spec.policy.requireSudo` overrides the answer in both directions. `true`
 asks up front even when no step visibly needs root — for a command that

@@ -145,7 +145,7 @@ module Fluxion::CLI
                               document : State::Document, probeable : Bool) : Entry
       recorded = document.find(item.step_name, item.key, item.item_type.json_name)
 
-      classification, detail, live = probeable ? probed(status) : unprobed(item, document)
+      classification, detail, live = probeable ? probed(status, item, document) : unprobed(item, document)
 
       # An assert is a check, not something installed, so its detail says
       # which way the check went — and, when it fails, what the profile says
@@ -176,11 +176,21 @@ module Fluxion::CLI
     # The three outcomes a probe can report: where the host can be asked, the
     # host is the whole answer and what state remembers is only compared
     # against it, never used to assert that something is installed.
-    private def self.probed(status : InstallationStatus) : {Classification, String, String?}
+    #
+    # One exception, the same one `apply` makes: a probe that only root could
+    # have answered. A report never goes near sudo, so there the record of
+    # having applied the item for the same input answers, and says that it is
+    # the record speaking.
+    private def self.probed(status : InstallationStatus, item : StepItem,
+                            document : State::Document) : {Classification, String, String?}
       case status
       when InstallationStatus::InstalledByProbe
         {Classification::Installed, status.to_s, status.detected_version}
       when InstallationStatus::Unknown
+        if State.answers_for?(status) && (record = document.applied(item))
+          return {Classification::Installed,
+                  "applied #{record.completed_at.to_s("%Y-%m-%d")} (from state: #{status.reason})", nil}
+        end
         {Classification::Unknown, status.reason, nil}
       else
         # `to_s`, not a literal: a probe that found the item present but
@@ -287,7 +297,7 @@ module Fluxion::CLI
     protected def build_report : StatusReport
       profile = load_profile
       StatusReport.build(profile, deps.runner,
-        Executor::ProbeRegistry.for_reports, deps.store, state_name(@profile_name, profile),
+        report_probes, deps.store, state_name(@profile_name, profile),
         deps.host_facts)
     end
 

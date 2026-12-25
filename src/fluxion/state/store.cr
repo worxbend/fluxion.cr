@@ -2,6 +2,14 @@ require "json"
 require "file_utils"
 
 module Fluxion::State
+  # Whether the record of having applied an item may stand in for this probe
+  # answer: only for a probe that works and that root alone could have
+  # answered (`InstallationStatus::Unknown#needs_root?`). Asked by `apply`,
+  # its sudo preflight and the reports, so the three agree.
+  def self.answers_for?(status : InstallationStatus) : Bool
+    status.is_a?(InstallationStatus::Unknown) && status.needs_root?
+  end
+
   # What a prior run recorded about one item.
   struct ItemRecord
     include JSON::Serializable

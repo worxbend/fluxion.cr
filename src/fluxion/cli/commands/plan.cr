@@ -62,7 +62,7 @@ module Fluxion::CLI
     # The same report `status` and `diff` are views of, so the three cannot
     # disagree about what is already there.
     private def host_statuses(profile : Profile) : Hash({String, String}, String)
-      report = StatusReport.build(profile, deps.runner, Executor::ProbeRegistry.for_reports,
+      report = StatusReport.build(profile, deps.runner, report_probes,
         deps.store, state_name(@profile_name, profile), deps.host_facts)
 
       report.entries.each_with_object({} of {String, String} => String) do |entry, statuses|

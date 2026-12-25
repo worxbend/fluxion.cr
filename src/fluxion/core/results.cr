@@ -191,7 +191,19 @@ module Fluxion
       getter item : String
       getter reason : String
 
-      def initialize(@item : String, @reason : String)
+      # Set when the probe works and only root could have answered it: a file
+      # only root may read, asked about with no sudo credential to hand.
+      #
+      # Not the same as a probe whose tool is missing. That one may answer
+      # differently the next time and until then the item runs; this one
+      # would fail the same way on every run that has no other reason to
+      # become root. So here the record of having applied the item, for the
+      # same input, is allowed to answer instead — or a converged profile
+      # holding one such file would need the password on every apply, just
+      # to look.
+      getter? needs_root : Bool
+
+      def initialize(@item : String, @reason : String, @needs_root : Bool = false)
       end
 
       def to_s(io : IO) : Nil

@@ -264,16 +264,26 @@ module Fluxion::Config
       "command"      => text,
     })
 
+    # What a step leaves in the environment of the steps after it; see
+    # `Executor::RunEnvironment`.
+    EXPORTS = Fields.new("exports", {
+      "path"   => text_list,
+      "env"    => entries(ENV_VALUE),
+      "source" => text_list,
+    })
+
     # A step with one script may declare it on the spec itself, so the spec
     # takes every item field as well as its own.
     SHELL_SCRIPTS = SCRIPT_ITEM.with("shell-scripts spec", COMMON.fields.merge({
       "scripts" => items(SCRIPT_ITEM),
+      "exports" => object(EXPORTS),
     }))
 
     COMMANDS = COMMON.with("commands spec", {
       "shell"      => text,
       "workingDir" => text,
       "commands"   => items(COMMAND_ITEM),
+      "exports"    => object(EXPORTS),
     })
 
     FILE_WRITE = Fields.new("file", {
@@ -361,12 +371,28 @@ module Fluxion::Config
       "sha256"               => text,
       "installArgs"          => text_list,
       "postInstallEnvSource" => text,
+      "shell"                => text,
+      "env"                  => entries(ENV_VALUE),
+      "creates"              => text,
+      "exports"              => object(EXPORTS),
+      "timeout"              => text,
     }, aliases: {"installScript" => "installScriptUrl"})
+
+    # A plugin or theme cloned into oh-my-zsh's custom directory.
+    OH_MY_ZSH_ADDON = Fields.new("addon", {
+      "url"  => text,
+      "ref"  => text,
+      "name" => text,
+    }, aliases: {"repo" => "url", "revision" => "ref"})
 
     OH_MY_ZSH = COMMON.with("oh-my-zsh spec", {
       "revision"   => text,
       "sha256"     => text,
       "installDir" => text,
+      "keepZshrc"  => flag,
+      "customDir"  => text,
+      "plugins"    => items(OH_MY_ZSH_ADDON),
+      "themes"     => items(OH_MY_ZSH_ADDON),
     })
 
     DEFAULT_SHELL = COMMON.with("default-shell spec", {"shell" => text}, aliases: {"shellPath" => "shell"})

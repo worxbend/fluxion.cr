@@ -1,0 +1,36 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-when-guard-sees-tool-installed-this-run
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: install
+      steps:
+        - name: install-tool
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: e2e-tool
+                shell: bash
+                content: |
+                  mkdir -p "$HOME/.local/bin"
+                  printf '#!/bin/sh\necho e2e-tool 1.0\n' > "$HOME/.local/bin/e2e-tool"
+                  chmod 0755 "$HOME/.local/bin/e2e-tool"
+                creates: ~/.local/bin/e2e-tool
+            probeCommand: "test -x $HOME/.local/bin/e2e-tool"
+    - name: use
+      dependsOn: [install]
+      steps:
+        # The guard names a tool that only exists once the phase above ran.
+        - name: guarded
+          kind: commands
+          when:
+            commands: [e2e-tool]
+          spec:
+            commands:
+              - name: guard-marker
+                run: "touch $HOME/guard-held.txt"
+            probeCommand: "test -f $HOME/guard-held.txt"

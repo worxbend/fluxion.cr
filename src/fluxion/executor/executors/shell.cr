@@ -107,6 +107,68 @@ module Fluxion::Executor
     protected def environment(item : ShellItemFields) : Hash(String, String)
       item.environment.to_h { |variable| {variable.name, variable.value} }
     end
+
+    # The argv for an item, with its privilege applied.
+    #
+    # sudo resets the environment before it runs anything, so the variables a
+    # `sudo: true` item declared reached sudo and went no further: the script
+    # ran as root without them, and nothing said so. They are handed over the
+    # one way that survives the reset — `env NAME=value command`, with `env`
+    # itself resolved by `Sudo` like any other privileged target.
+    #
+    # `strict` resolves the command `env` will start to a trusted system path,
+    # because `env` would otherwise find it on PATH, and what runs as root must
+    # not be decided by PATH. It raises for a command that is not one, so the
+    # preview — which must be able to describe a shell an earlier step has yet
+    # to install — asks without it.
+    #
+    # The values are masked in every preview and in the output, but they are
+    # arguments of a process for as long as it runs. A secret that must not be
+    # visible in the process list should not be given to a `sudo` item.
+    protected def privileged(item : ShellItemFields, argv : Array(String), strict : Bool) : Array(String)
+      return argv unless item.sudo?
+      return ["sudo"] + argv if item.environment.empty? || argv.empty?
+
+      target = strict ? Sudo.resolve(argv.first) : argv.first
+      assignments = item.environment.map { |variable| "#{variable.name}=#{variable.value}" }
+      ["sudo", "env"] + assignments + [target] + argv[1..]
+    end
+
+    # Runs the one command an item is, and says what it printed when it fails.
+    protected def run_item(key : String, command : Command, runner : ShellRunner, &sink : String ->) : StepResult
+      started = Time.instant
+      result = runner.run(command) { |line| sink.call(line) }
+      return StepResult::Success.new(key, Time.instant - started) if command.success?(result.exit_code)
+
+      summary = "#{command.preview.join(' ')} exited #{result.exit_code}"
+      summary = "#{summary}: #{result.stderr.strip}" unless result.stderr.strip.empty?
+      output = FailureOutput.of(ProcessResult.new(result.exit_code, result.stdout))
+      StepResult::Failure.new(key, output.empty? ? summary : "#{summary}\n#{output}",
+        result.exit_code, Time.instant - started)
+    end
+  end
+
+  # The interpreter a script file names on its first line.
+  #
+  # Read the way the kernel reads it: the interpreter, then everything after
+  # it as ONE argument. Taking only the first word turned `#!/bin/bash -e`
+  # into plain bash, so a script written to stop at its first error carried
+  # on; and it turned `#!/usr/bin/env bash` into `env <file>`, which makes env
+  # execute the file itself and so fail on any script without the execute bit
+  # although Fluxion had been told exactly which interpreter to use.
+  module Shebang
+    MAX_LINE = 256
+
+    def self.read(path : String) : Array(String)?
+      first = File.open(path, &.gets(MAX_LINE, chomp: true))
+      return unless first && first.starts_with?("#!")
+
+      interpreter, _, argument = first.lchop("#!").strip.partition(/\s+/)
+      return if interpreter.empty?
+      argument.empty? ? [interpreter] : [interpreter, argument.strip]
+    rescue IO::Error
+      nil
+    end
   end
 
   # `shell-command` — inline commands and direct argv vectors.
@@ -121,14 +183,7 @@ module Fluxion::Executor
       command = find(step, item)
       return [] of Command unless command
 
-      [Command.new(
-        command.command,
-        env: environment(command),
-        working_dir: command.working_dir,
-        timeout: command.timeout,
-        success_codes: command.allowed_exit_codes.to_set,
-        sensitive: command.environment,
-      )]
+      [command_for(command, strict: false)]
     end
 
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
@@ -138,7 +193,22 @@ module Fluxion::Executor
       if skip = guard(command, runner)
         return skip
       end
-      run_commands(step, item, runner) { |line| sink.call(line) }
+      run_item(item.key, command_for(command, strict: true), runner) { |line| sink.call(line) }
+    end
+
+    # One builder for the preview and the run, so they cannot describe
+    # different things.
+    private def command_for(command : ShellCommandItem, strict : Bool) : Command
+      unprivileged = command.sudo? ? command.command[1..] : command.command
+
+      Command.new(
+        privileged(command, unprivileged, strict),
+        env: environment(command),
+        working_dir: command.working_dir,
+        timeout: command.timeout,
+        success_codes: command.allowed_exit_codes.to_set,
+        sensitive: command.environment,
+      )
     end
 
     private def find(step : Step, item : StepItem) : ShellCommandItem?
@@ -149,7 +219,7 @@ module Fluxion::Executor
   # `shell-script` — run a local or verified remote script.
   class ShellScriptExecutor < StepExecutor
     include ShellItemSupport
-    include DownloadSupport
+    include PinnedScript
 
     def supports?(step : Step) : Bool
       step.is_a?(ShellScriptStep)
@@ -159,7 +229,7 @@ module Fluxion::Executor
       script = find(step, item)
       return [] of Command unless script
 
-      [command_for(step.as(ShellScriptStep), script, source_preview(script))]
+      [command_for(step.as(ShellScriptStep), script, source_preview(script), strict: false)]
     end
 
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
@@ -185,14 +255,8 @@ module Fluxion::Executor
           return StepResult::Failure.new(item.key, "script not found: #{path}", 1)
         end
 
-        command = command_for(scripts, script, path)
-        started = Time.instant
-        result = runner.run(command) { |line| sink.call(line) }
-        return StepResult::Success.new(item.key, Time.instant - started) if command.success?(result.exit_code)
-
-        StepResult::Failure.new(item.key,
-          "#{command.preview.join(' ')} exited #{result.exit_code}: #{result.detail}",
-          result.exit_code, Time.instant - started)
+        command = command_for(scripts, script, path, strict: true)
+        run_item(item.key, command, runner) { |line| sink.call(line) }
       end
     rescue error : Error
       failure(item, error)
@@ -200,12 +264,12 @@ module Fluxion::Executor
 
     # One builder for the preview and the run, so they cannot describe
     # different things.
-    private def command_for(step : ShellScriptStep, script : ShellScriptItem, path : String) : Command
-      argv = [interpreter(step, script, path), path] + script.args
-      argv.unshift("sudo") if script.sudo?
+    private def command_for(step : ShellScriptStep, script : ShellScriptItem, path : String,
+                            strict : Bool) : Command
+      argv = interpreter(step, script, path) + [path] + script.args
 
       Command.new(
-        argv,
+        privileged(script, argv, strict),
         env: environment(script),
         working_dir: script.working_dir,
         timeout: script.timeout,
@@ -234,16 +298,16 @@ module Fluxion::Executor
     #
     # A declared shell reaches argv as the bare name so `sudo` resolves it
     # against the root-owned system directories rather than a hardcoded path.
-    private def interpreter(step : ShellScriptStep, script : ShellScriptItem, path : String) : String
+    #
+    # The file is always handed to the interpreter as an argument, never
+    # executed itself, so whether it carries the execute bit does not matter.
+    private def interpreter(step : ShellScriptStep, script : ShellScriptItem, path : String) : Array(String)
       if shell = step.shell_for(script)
-        return shell.command
+        return [shell.command]
       end
 
-      return "/bin/bash" unless script.script && File.file?(path)
-      first = File.open(path, &.gets(chomp: true)) rescue nil
-      return "/bin/bash" unless first && first.starts_with?("#!")
-
-      first.lchop("#!").strip.split(/\s+/).first? || "/bin/bash"
+      return ["/bin/bash"] unless script.script && File.file?(path)
+      Shebang.read(path) || ["/bin/bash"]
     end
 
     # An inline body becomes a file in the run's private 0700 workspace, at
@@ -263,7 +327,7 @@ module Fluxion::Executor
       digest = script.sha256.not_nil!
       path = File.join(workspace, "remote.sh")
 
-      downloader(Downloader::MAX_TEXT_BYTES).download_verified(url, path, digest)
+      fetch_pinned(url, path, digest)
       File.chmod(path, 0o500)
       path
     end

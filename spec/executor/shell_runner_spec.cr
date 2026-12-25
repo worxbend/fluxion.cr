@@ -266,6 +266,40 @@ describe Fluxion::Executor::Sudo do
   end
 end
 
+# The real binary starts each command through itself to give it a process
+# group (see `ProcessGroup`); the spec runner is not that binary, so `setsid`
+# stands in: it too leaves the command leading a group with its own pid.
+describe "a command in its own process group" do
+  it "takes its children with it when it times out" do
+    setsid = Fluxion::Host.resolve_command("setsid")
+    pending! "setsid is not installed" unless setsid
+
+    marker = "31#{Random.rand(100_000..999_999)}"
+    runner = Fluxion::Executor::SystemShellRunner.new([setsid])
+    # A background child, and one that ignores TERM.
+    script = "sleep #{marker} & sh -c 'trap \"\" TERM; sleep #{marker}' & sleep #{marker}"
+
+    result = runner.run(command("/bin/sh", "-c", script, timeout: 300.milliseconds))
+
+    result.exit_code.should eq(Fluxion::Executor::SystemShellRunner::TIMEOUT_EXIT_CODE)
+    survivors = runner.run(command("/bin/sh", "-c", "ps -o args 2>/dev/null | grep 'sleep #{marker}' | grep -v grep"))
+    survivors.stdout.strip.should eq("")
+  end
+
+  it "still reports a command that cannot be started" do
+    runner = Fluxion::Executor::SystemShellRunner.new(["/usr/bin/env"])
+    result = runner.run(command("fluxion-no-such-command"))
+    result.exit_code.should eq(127)
+    result.stderr.should contain("Failed to start process")
+  end
+
+  it "does not group a privileged command" do
+    # Its processes are root's: a new group would change nothing about who
+    # may signal them, and would take sudo away from the terminal.
+    Fluxion::Executor::ProcessGroup.launcher.should be_nil
+  end
+end
+
 describe Fluxion::Executor::FakeShellRunner do
   it "records what it was asked to run" do
     runner = Fluxion::Executor::FakeShellRunner.new

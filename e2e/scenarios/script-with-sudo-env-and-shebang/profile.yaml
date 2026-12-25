@@ -1,0 +1,62 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-script-with-sudo-env-and-shebang
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: privileged
+      steps:
+        - name: root-scripts
+          kind: shell-scripts
+          spec:
+            scripts:
+              # sudo resets the environment; the declared variables must
+              # still reach the script, which must still run as root.
+              - name: sudo-inline
+                shell: bash
+                sudo: true
+                env:
+                  E2E_GREETING: "hello from the profile"
+                  E2E_API_TOKEN: "s3cr3t-e2e-value"
+                content: |
+                  set -eu
+                  printf 'uid=%s greeting=%s token-length=%s\n' "$(id -u)" "$E2E_GREETING" "$(printf %s "$E2E_API_TOKEN" | wc -c)" > /opt/e2e-sudo-script.txt
+                  echo "script saw token $E2E_API_TOKEN"
+                creates: /opt/e2e-sudo-script.txt
+            probeCommand: "test -f /opt/e2e-sudo-script.txt"
+        - name: root-commands
+          kind: commands
+          spec:
+            commands:
+              - name: sudo-shell-string
+                run: 'printf "uid=%s mode=%s\n" "$(id -u)" "$E2E_MODE" > /opt/e2e-sudo-command.txt'
+                sudo: true
+                env:
+                  E2E_MODE: shell
+                creates: /opt/e2e-sudo-command.txt
+              - name: sudo-argv
+                argv: [sh, -c, 'printf "uid=%s mode=%s\n" "$(id -u)" "$E2E_MODE" > /opt/e2e-sudo-argv.txt']
+                sudo: true
+                env:
+                  E2E_MODE: argv
+                creates: /opt/e2e-sudo-argv.txt
+            probeCommand: "test -f /opt/e2e-sudo-command.txt && test -f /opt/e2e-sudo-argv.txt"
+    - name: shebangs
+      steps:
+        - name: local-scripts
+          kind: shell-scripts
+          spec:
+            scripts:
+              # Not executable, and its shebang goes through env.
+              - name: env-shebang
+                script: env-shebang.sh
+                args: ["one", "two words"]
+                creates: ~/e2e-env-shebang.txt
+              # The shebang's argument is part of how the script runs.
+              - name: shebang-argument
+                script: shebang-argument.sh
+                creates: ~/e2e-shebang-argument.txt
+            probeCommand: "test -f $HOME/e2e-env-shebang.txt && test -f $HOME/e2e-shebang-argument.txt"

@@ -153,7 +153,7 @@ module Fluxion
                in .paru?    then AurInstallArgv::PARU
                in .yay?     then AurInstallArgv::YAY
                in .zypper?  then ["sudo", "zypper", "install", "-y"]
-               in .cargo?   then ["cargo", "install"]
+               in .cargo?   then ["cargo", "install", "--locked"]
                in .flatpak? then ["flatpak", "install", "-y"]
                end
       prefix + packages

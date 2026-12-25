@@ -85,14 +85,54 @@ program literally — a dotfile line like `export PATH="${HOME}/bin:${PATH}"` �
 write it as `$${...}`. In a shell string (`run`, a `commands` string, an inline
 script) `${...}` is left to the shell and needs no escape.
 
-## "Checksum mismatch"
+## "Checksum mismatch", or "is not the one this profile pinned"
 
 The bytes served are not the bytes your profile pinned. Either upstream
 republished the artifact, or something is wrong.
 
-Fluxion fails closed on purpose. Download the artifact yourself, check it
+Fluxion fails closed on purpose, and nothing was run. For an installer script
+(`toolchain`, `oh-my-zsh`, a `shell-scripts` URL) the message names both
+digests:
+
+```
+the script at https://sh.rustup.rs is not the one this profile pinned
+  pinned sha256: 6c30b75a…
+  served sha256: ebecdaf4…
+```
+
+Read the new script — `curl -fsSL <url> | less` — and once you are satisfied
+it is the one you want, re-pin:
+
+```bash
+fluxion pin -c profile.yaml          # everything that changed, in one list
+fluxion pin -c profile.yaml --write  # rewrite the digests in the profile
+```
+
+Installers behind a mutable URL change with every upstream release. Pointing
+the step at a tagged copy of the script instead
+(`https://raw.githubusercontent.com/<org>/<repo>/<tag>/install.sh`) makes the
+digest stable until you choose to move the tag.
+
+For a downloaded binary or key, download the artifact yourself, check it
 against the project's published checksum, and update the profile only once you
 have satisfied yourself the new bytes are the ones you want.
+
+## "cargo is not installed", right after installing rustup
+
+It should not happen any more: a tool an earlier step installed into
+`~/.cargo/bin`, `~/.local/bin` or another per-user directory is on `PATH` for
+the rest of the run. If a tool lives somewhere else, declare it on the step that
+installs it with `exports.path` — see "What later steps can see" in the
+[schema](../docs/config-schema.md).
+
+## A script hangs until its timeout
+
+Scripts run with stdin closed and in a process group of their own, so one that
+waits for an answer — or runs `sudo` and needs a password it cannot ask for —
+cannot be answered. Give the installer its non-interactive flag (`-y`,
+`--yes`, `--unattended`), and use `sudo: true` on the item rather than calling
+`sudo` inside it. When the timeout does run out, the command and everything it
+started are stopped.
 
 ## "Signature was not made by the configured allowed signer"
 

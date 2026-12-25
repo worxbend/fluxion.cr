@@ -55,7 +55,30 @@ describe Fluxion::Executor::ShellScriptExecutor do
     it "reads the shebang when no shell is declared" do
       ProfileHelpers.with_profile("#!/usr/bin/env python3\nprint('hi')\n", "s.py") do |path|
         step = script_step([Fluxion::ShellScriptItem.new(name: "s", script: path)])
-        argv_for(step).first.should contain("env")
+        # The interpreter env is asked for, and then the file as an argument:
+        # `env <file>` would make env execute the file itself, which needs
+        # the execute bit Fluxion never asked the user to set.
+        argv_for(step).should eq(["/usr/bin/env", "python3", path])
+      end
+    end
+
+    it "keeps the shebang's argument" do
+      # `#!/bin/bash -e` without its `-e` carries on past the first failure.
+      ProfileHelpers.with_profile("#!/bin/bash -e\nfalse\n", "s.sh") do |path|
+        step = script_step([Fluxion::ShellScriptItem.new(name: "s", script: path, args: ["one"])])
+        argv_for(step).should eq(["/bin/bash", "-e", path, "one"])
+      end
+    end
+
+    it "passes everything after the interpreter as one argument, as the kernel does" do
+      ProfileHelpers.with_profile("#!/usr/bin/env -S bash -eu\n", "s.sh") do |path|
+        Fluxion::Executor::Shebang.read(path).should eq(["/usr/bin/env", "-S bash -eu"])
+      end
+    end
+
+    it "reads no interpreter from a file without a shebang" do
+      ProfileHelpers.with_profile("echo hi\n", "s.sh") do |path|
+        Fluxion::Executor::Shebang.read(path).should be_nil
       end
     end
 
@@ -130,6 +153,36 @@ describe Fluxion::Executor::ShellScriptExecutor do
   end
 
   describe "sudo" do
+    it "hands the declared environment across sudo's reset" do
+      # `sudo` discards the environment it was started with, so variables
+      # given only to the process never reached the script.
+      step = script_step([Fluxion::ShellScriptItem.new(
+        name: "s", script: "/tmp/s.sh", shell: Fluxion::ShellKind::Bash, sudo: true,
+        environment: [Fluxion::ShellEnvironmentVariable.new("MODE", "fast"),
+                      Fluxion::ShellEnvironmentVariable.new("NAME", "two words")])])
+
+      executor = Fluxion::Executor::ShellScriptExecutor.new
+      argv = executor.commands(step, executor.items(step).first).first.argv
+      argv.should eq(["sudo", "env", "MODE=fast", "NAME=two words", "bash", "/tmp/s.sh"])
+    end
+
+    it "masks a sensitive value in the preview of that argv" do
+      step = script_step([Fluxion::ShellScriptItem.new(
+        name: "s", script: "/tmp/s.sh", shell: Fluxion::ShellKind::Bash, sudo: true,
+        environment: [Fluxion::ShellEnvironmentVariable.new("API_TOKEN", "hunter2seekrit", true)])])
+
+      argv_for(step).join(' ').should_not contain("hunter2seekrit")
+      argv_for(step).should contain("API_TOKEN=<redacted>")
+    end
+
+    it "leaves an unprivileged script's environment out of its argv" do
+      step = script_step([Fluxion::ShellScriptItem.new(
+        name: "s", script: "/tmp/s.sh", shell: Fluxion::ShellKind::Bash,
+        environment: [Fluxion::ShellEnvironmentVariable.new("MODE", "fast")])])
+
+      argv_for(step).should eq(["bash", "/tmp/s.sh"])
+    end
+
     it "puts sudo ahead of the interpreter" do
       step = script_step([Fluxion::ShellScriptItem.new(
         name: "s", script: "/tmp/s.sh", shell: Fluxion::ShellKind::Bash, sudo: true)])
@@ -211,7 +264,13 @@ describe "remote scripts" do
       transport, runner)
 
     result.should be_a(Fluxion::StepResult::Failure)
-    result.as(Fluxion::StepResult::Failure).error_message.should contain("Checksum mismatch")
+    message = result.as(Fluxion::StepResult::Failure).error_message
+    # Both digests, labelled, and the command that re-pins: the message is
+    # the user's whole next step.
+    message.should contain("is not the one this profile pinned")
+    message.should contain("pinned sha256: #{Digest::SHA256.hexdigest("expected")}")
+    message.should contain("served sha256: #{Digest::SHA256.hexdigest("tampered")}")
+    message.should contain("fluxion pin --write")
     runner.commands.should be_empty
   end
 
@@ -262,5 +321,56 @@ describe "failure paths" do
       allowed_exit_codes: [0, 1])])
 
     run(step, runner).should be_a(Fluxion::StepResult::Success)
+  end
+end
+
+describe "a failing script" do
+  it "quotes the end of what it printed, not all of it" do
+    # A build prints hundreds of lines before the one that says why it died.
+    output = (1..500).map { |number| "progress #{number}" }.join('\n') + "\nerror: linker failed\n"
+    runner = Fluxion::Executor::FakeShellRunner.new.default(Fluxion::ProcessResult.new(2, output))
+    step = script_step([Fluxion::ShellScriptItem.new(
+      name: "build", content: "make\n", shell: Fluxion::ShellKind::Bash)])
+
+    message = run(step, runner).as(Fluxion::StepResult::Failure).error_message
+
+    message.lines.last.should eq("error: linker failed")
+    message.should contain("progress 500")
+    message.should_not contain("progress 1\n")
+    message.should contain("481 earlier omitted")
+    message.lines.size.should be < 25
+  end
+
+  it "shows what was printed before a timeout as well as the timeout" do
+    result = Fluxion::ProcessResult.new(124, "compiling…\n", "Process timed out after 00:00:03")
+    runner = Fluxion::Executor::FakeShellRunner.new.default(result)
+    step = script_step([Fluxion::ShellScriptItem.new(
+      name: "build", content: "make\n", shell: Fluxion::ShellKind::Bash)])
+
+    message = run(step, runner).as(Fluxion::StepResult::Failure).error_message
+
+    message.should contain("timed out")
+    message.should contain("compiling…")
+  end
+end
+
+describe Fluxion::Executor::ShellCommandExecutor do
+  it "hands a sudo command its environment through env" do
+    item = Fluxion::ShellCommandItem.new(name: "c", argv: ["install", "-d", "/opt/x"], sudo: true,
+      environment: [Fluxion::ShellEnvironmentVariable.new("MODE", "fast")])
+    step = Fluxion::ShellCommandStep.new("cmds", [item])
+    executor = Fluxion::Executor::ShellCommandExecutor.new
+
+    executor.commands(step, executor.items(step).first).first.argv
+      .should eq(["sudo", "env", "MODE=fast", "install", "-d", "/opt/x"])
+  end
+
+  it "keeps the plain sudo form when there is nothing to hand over" do
+    item = Fluxion::ShellCommandItem.new(name: "c", argv: ["install", "-d", "/opt/x"], sudo: true)
+    step = Fluxion::ShellCommandStep.new("cmds", [item])
+    executor = Fluxion::Executor::ShellCommandExecutor.new
+
+    executor.commands(step, executor.items(step).first).first.argv
+      .should eq(["sudo", "install", "-d", "/opt/x"])
   end
 end

@@ -129,7 +129,7 @@ describe "tool-packages" do
     result = run_item(step, Fluxion::Executor::FakeShellRunner.new)
 
     result.should be_a(Fluxion::StepResult::Failure)
-    result.as(Fluxion::StepResult::Failure).error_message.should contain("pipx is not on PATH")
+    result.as(Fluxion::StepResult::Failure).error_message.should contain("pipx is not installed")
   end
 end
 
@@ -421,14 +421,37 @@ describe "flatpak" do
 end
 
 describe "sdkman" do
-  it "goes through a login shell, since SDKMAN has no argv interface" do
+  it "goes through a shell that sources SDKMAN, since it has no argv interface" do
     step = Fluxion::SdkmanPackagesStep.new("sdks",
       [Fluxion::SdkmanCandidate.new("java", "21.0.2-tem")])
 
     argv = argv_for(step).first
-    argv[0, 2].should eq(["/bin/bash", "-lc"])
-    argv.last.should contain("sdk install java 21.0.2-tem")
-    argv.last.should contain("sdkman-init.sh")
+    argv[0, 2].should eq(["/bin/bash", "-c"])
+    argv[2].should contain("sdkman-init.sh")
+    argv[2].should contain(%(sdk install "$@"))
+  end
+
+  it "passes the candidate and version as arguments, never as script text" do
+    # The script is a constant; nothing from the profile is spliced into it.
+    pinned = Fluxion::SdkmanPackagesStep.new("sdks", [Fluxion::SdkmanCandidate.new("java", "21.0.2-tem")])
+    unpinned = Fluxion::SdkmanPackagesStep.new("sdks", [Fluxion::SdkmanCandidate.new("maven")])
+
+    argv_for(pinned).first[3..].should eq(["sdk-install", "java", "21.0.2-tem"])
+    argv_for(unpinned).first[3..].should eq(["sdk-install", "maven"])
+    argv_for(pinned).first[2].should eq(argv_for(unpinned).first[2])
+  end
+
+  it "answers SDKMAN's own questions, because nobody else will" do
+    # Installing a second version asks whether to make it the default, and
+    # stdin is closed.
+    script = argv_for(Fluxion::SdkmanPackagesStep.new("sdks", [Fluxion::SdkmanCandidate.new("java")])).first[2]
+    script.should contain("sdkman_auto_answer=true")
+    script.index!("sdkman_auto_answer=true").should be > script.index!("source")
+  end
+
+  it "says SDKMAN is missing rather than failing on an unknown command" do
+    script = argv_for(Fluxion::SdkmanPackagesStep.new("sdks", [Fluxion::SdkmanCandidate.new("java")])).first[2]
+    script.should contain("SDKMAN is not installed")
   end
 end
 

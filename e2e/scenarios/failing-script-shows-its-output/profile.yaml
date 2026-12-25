@@ -1,0 +1,38 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-failing-script-shows-its-output
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: noisy
+      execution:
+        continueOnError: true
+      steps:
+        # 400 lines of progress, then the one line that says what went wrong.
+        - name: noisy-installer
+          kind: shell-scripts
+          spec:
+            continueOnError: true
+            scripts:
+              - name: build
+                shell: bash
+                content: |
+                  for n in $(seq 1 400); do echo "e2e-progress line $n"; done
+                  echo "e2e-error: libfoo.so.3 not found" >&2
+                  exit 42
+        - name: noisy-command
+          kind: commands
+          spec:
+            commands:
+              - name: compile
+                run: 'for n in $(seq 1 400); do echo "e2e-compile unit $n"; done; echo "e2e-fatal: linker failed" >&2; exit 7'
+        # `-e` on the shebang: the script stops at its first failing command.
+        - name: stops-at-first-error
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: errexit
+                script: errexit.sh

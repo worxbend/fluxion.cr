@@ -625,8 +625,11 @@ stops so the user can log out and resume deterministically. `apply` then exits
 and prints the command to run after logging back in. That next `apply` finds
 every item of the phase already done, so the phase has nothing to ask a logout
 for and the run carries on to the phases after it.
-`requires-new-shell` runs later effects through a fresh login shell wrapper, so
-tools installed into shell startup paths are visible to what follows.
+`requires-new-shell` is recorded and shown by `plan`; it does not change how
+later steps run. It is not needed for the usual reason people reach for it:
+what an installer puts in a per-user directory is visible to the steps after
+it in the same run without any restart — see
+[What later steps can see](#what-later-steps-can-see).
 
 A phase that ran nothing never carries its restart policy: it has nothing for
 the user to log out of. That covers a phase whose `when` is unmet, and also
@@ -697,6 +700,58 @@ profile lists.
 Control kinds may carry nothing but a name: they describe an interaction rather
 than an installation, so `spec` is optional for them and required for everything
 else.
+
+### What later steps can see
+
+An installer that puts a tool in your home directory normally ends with "open a
+new shell". A bootstrap run cannot, and does not have to: every command Fluxion
+starts, every `when` guard and every probe sees an environment that is brought
+up to date before and after each command.
+
+Three things feed it:
+
+1. **Well-known per-user directories**, put in front of `PATH` as soon as they
+   exist: `$CARGO_HOME/bin` (`~/.cargo/bin`), `~/.local/bin`, `$GOBIN` or
+   `$GOPATH/bin` (`~/go/bin`), `~/.juliaup/bin`, `$PNPM_HOME`
+   (`~/.local/share/pnpm`), `~/.pyenv/bin` and `~/.pyenv/shims`, `~/.bun/bin`,
+   `~/.deno/bin`, and `candidates/*/current/bin` under `$SDKMAN_DIR`
+   (`~/.sdkman`). So `rustup` followed by `cargo-packages`, or `uv` followed by
+   `tool-packages` with `backend: uv-tool`, works in one run with nothing
+   declared. A directory already on your `PATH` keeps its place.
+2. **`exports:`** on a `toolchain`, `shell-scripts` or `commands` step, for
+   anything nobody could guess:
+
+   ```yaml
+   - name: go
+     kind: shell-scripts
+     spec:
+       scripts:
+         - script: ./install-go.sh        # unpacks Go into ~/.go
+           creates: ~/.go/bin/go
+       exports:
+         path: ["~/.go/bin"]              # absolute; ~ and ${HOME} expand
+         env:
+           GOPATH: "${HOME}/.go-workspace"
+         source: ["~/.go/env.sh"]         # files to source, as a shell would
+   ```
+
+   `path` entries are added once the directory exists. `env` is set from the
+   start of the run. Each `source` file is sourced by bash once it exists, and
+   again whenever it changes; whatever it sets — exported or not — is exported
+   to later steps. A file that fails or takes longer than ten seconds is
+   ignored.
+3. **The toolchain kinds' own files**: an `NVM` toolchain sources
+   `~/.nvm/nvm.sh` and an `SDKMAN` one `~/.sdkman/bin/sdkman-init.sh`, so
+   `npm` and `mvn` are found once a version is installed. `postInstallEnvSource`
+   is the older spelling of one `exports.source` entry.
+
+Exports are declared for the whole profile, not replayed step by step: a step
+that is skipped because its work is already done still leaves its directory on
+`PATH` for the steps after it, and `status` and `diff` see the same environment
+`apply` does.
+
+None of this reaches a command run with `sudo`. sudo resets the environment,
+and a directory in your home has no business on root's `PATH`.
 
 ### Conditions
 
@@ -1194,11 +1249,17 @@ you installed by hand satisfies it.
     packages: [cargo-edit]
 ```
 
+Each crate is built with `cargo install --locked <crate>`, so the dependency
+versions are the ones the crate's author shipped in its `Cargo.lock` rather than
+whatever resolves today. `cargo` is found in `~/.cargo/bin` when a `toolchain`
+step earlier in the same run installed it; a C linker (`gcc`) has to be
+installed too, which rustup does not do.
+
 Each crate is probed in `cargo install --list`, asking the same `cargo` the
 `tool-packages` probe below does: the one on `PATH`, else `$CARGO_HOME/bin/cargo`.
 
 Prefer `tool-packages` with the `cargo-binstall` backend where a prebuilt binary
-exists: it downloads instead of compiling.
+exists: it downloads in seconds instead of compiling for minutes.
 
 ### `sdkman-packages`
 
@@ -1213,9 +1274,20 @@ exists: it downloads instead of compiling.
 ```
 
 Items are candidate strings or `{candidate, version}` objects. SDKMAN has no
-argv interface — it is a set of shell functions — so its operands are
-interpolated into a shell command and are rejected unless they are inert
-(letters, digits, `.`, `_`, `+`, `-`).
+argv interface — it is a set of shell functions — so each candidate is installed
+by a bash that sources `$SDKMAN_DIR/bin/sdkman-init.sh` (`~/.sdkman` by default)
+and runs `sdk install`. The candidate and version are passed to that shell as
+arguments and are also rejected unless they are inert (letters, digits, `.`,
+`_`, `+`, `-`).
+
+SDKMAN itself has to be there first: install it with a `toolchain` step of kind
+`SDKMAN` earlier in the run, and with `zip` and `unzip` from the system package
+manager, which its installer needs. Without it the item fails saying so.
+
+Nothing is asked. Installing a second version of a candidate makes SDKMAN ask
+whether it should become the default; Fluxion answers yes, so of several
+versions of one candidate the last one listed ends up as `current`. A candidate
+that is already installed is left as it is.
 
 Candidates have a built-in probe that reads SDKMAN's directory (`SDKMAN_DIR`,
 or `~/.sdkman` when it is unset, as `sdkman-init.sh` does): an unpinned
@@ -1357,11 +1429,54 @@ substitutes nothing into it, so `${1:-default}` and `${array[@]}` are the
 shell's. Pass profile values in through `env` or `args`.
 
 Relative script, working-directory, and `creates` paths resolve from the
-directory holding the profile, which is also the default working directory. The
-interpreter comes from the shebang, falling back to `/bin/bash`. A script never
-prompts for a sudo password: the run's sudo session is acquired before the
-first step and kept alive, so a `sudo` inside the script finds it valid — see
-[privileges.md](privileges.md).
+directory holding the profile, which is also the default working directory.
+
+A shebang is read the way the kernel reads it: the interpreter, then the rest of
+the line as one argument. `#!/bin/bash -e` runs with `-e`, and
+`#!/usr/bin/env bash` runs `env bash <file>`. The file is always handed to the
+interpreter as an argument, so it does not need the execute bit. A script with
+no shebang runs under `/bin/bash`.
+
+Scripts and commands run with stdin closed and no terminal of their own: one
+that asks a question gets end-of-file, not a hung run. That includes a sudo
+password: the run's sudo session is acquired before the first step and kept
+alive, so a `sudo` inside the script finds it valid and never prompts — see
+[privileges.md](privileges.md). `step.spec.exports` makes what a script
+installs visible to later steps — see
+[What later steps can see](#what-later-steps-can-see).
+
+#### `sudo: true` and `env`
+
+With `sudo: true` the script runs as root, through `sudo -n`. sudo discards the
+environment it is started with, so the item's `env` is handed across explicitly,
+as `sudo env NAME=value … <interpreter> <script>`. Three consequences:
+
+- the script sees the declared variables and root's own `HOME`, not yours;
+- the values are masked in previews and output, but they are arguments of a
+  process for as long as it runs, visible in the process list — do not give a
+  secret to a `sudo` item if other users share the machine;
+- `unless:` is always evaluated as you, not as root, with the same `env`.
+
+#### Timeouts and failures
+
+`timeout` (default 30 minutes) covers one item. When it runs out, Fluxion stops
+the command and everything it started, and the item fails with exit code 124.
+Stopping is the same sequence for every command: interrupted first (SIGINT, so
+a package manager releases its lock), then SIGTERM, then SIGKILL, each given a
+few seconds. An unprivileged command runs in a process group of its own, so
+even a background job whose parent has already exited is found; a command run
+through `sudo` is followed through the process tree, and what has become
+root's is signalled through `sudo -n kill`. [privileges.md](privileges.md) has
+the details.
+
+The same process group means Ctrl-C at the terminal does not reach a running
+unprivileged script directly: the first Ctrl-C lets the current item finish
+and stops before the next, the second stops the running command the way a
+timeout would, and a third exits at once.
+
+A failed item prints the command, its exit code and the last 20 lines it wrote,
+with a count of what was left out. `apply --show-output` prints every line as it
+arrives.
 
 Items with `confirm` require `fluxion apply --yes`. Neither plain nor TUI
 execution prompts for them; dry-run, plan, and probe-only need no approval.
@@ -1393,11 +1508,18 @@ reflect the real execution boundary.
 
 An object item takes the same option fields as a `shell-scripts` item —
 `name`, `shell`, `cwd` or `workingDir`, `env`, `sudo`, `allowedExitCodes`,
-`creates`, `unless`, `confirm`, `timeout`, `timeoutSeconds` and `when` — and
-they belong on the item: the step's own `spec` takes only `shell`,
-`workingDir`, `commands`, `continueOnError` and `probeCommand`, so a
-`timeoutSeconds` beside `commands` is an unknown-field error rather than a
-timeout that is quietly not applied.
+`creates`, `unless`, `confirm`, `timeout`, `timeoutSeconds` and `when` — with
+the same meaning, including how `env` crosses `sudo`, what a timeout stops and
+what a failure prints. They belong on the item: the step's own `spec` takes
+only `shell`, `workingDir`, `commands`, `exports`, `continueOnError` and
+`probeCommand`, so a `timeoutSeconds` beside `commands` is an unknown-field
+error rather than a timeout that is quietly not applied. `exports` on the step
+makes a tool the commands install visible to later steps.
+
+A shell string runs in a login shell, so `/etc/profile` and your own profile are
+read first. They are what later steps would see after a re-login, and they are
+also a way for a broken rc file to break a command: use the `argv` form for
+anything that should not depend on them.
 
 Use `commands` for work that is genuinely imperative. Declare repositories and
 keys with the typed repository and `gpg-key` kinds so their remote artifacts are
@@ -1903,8 +2025,11 @@ with `name` and an optional `version`; a scoped npm name keeps its leading `@`
 because the split is at the last one.
 
 Each package installs in its own process, so one yanked crate does not block the
-other nineteen. The backend must be on `PATH`; the step fails with an actionable
-message rather than a confusing command-not-found. Package names must be
+other nineteen. The backend has to be installed: on `PATH`, or in one of the
+per-user directories an earlier step of the same run installs into
+(`~/.cargo/bin`, `~/.local/bin`, … — see
+[What later steps can see](#what-later-steps-can-see)). When it is not, the step
+fails with a message saying so rather than a confusing command-not-found. Package names must be
 registry identifiers valid for the backend — local paths, URLs, direct
 references, and option-shaped names are rejected.
 
@@ -1923,28 +2048,95 @@ answers for every package in the step.
 
 ### `toolchain`
 
+Runs an upstream installer script — the thing a README tells you to pipe from
+`curl` into `sh` — after checking it is the script you reviewed.
+
 ```yaml
 - name: rustup
   kind: toolchain
   spec:
-    kind: RUSTUP             # RUSTUP | JULIAUP | SDKMAN | GENERIC
+    kind: RUSTUP             # RUSTUP | SDKMAN | NVM | JULIAUP | GENERIC
     installScriptUrl: https://sh.rustup.rs
     sha256: 6c30b75a75b28a96fd913a037c8581b580080b6ee9b8169a3c0feb1af7fe8caf
-    installArgs:
-      - "-y"
-      - "--no-modify-path"
-    postInstallEnvSource: ~/.cargo/env
-    continueOnError: true
-    probeCommand: "test -f ~/.cargo/bin/rustup"
+    installArgs: ["--profile", "minimal", "--no-modify-path"]
 ```
 
-The `kind` inside `spec` names the toolchain family and is unrelated to the
-step's own `kind: toolchain`. `installScript` is accepted as an alias for
-`installScriptUrl`.
+| Field | Default | |
+|---|---|---|
+| `kind` | required | The installer family; see the table below. Unrelated to the step's own `kind: toolchain`. |
+| `installScriptUrl` | required | HTTPS. `installScript` is accepted as an alias. |
+| `sha256` | required | Of the exact bytes served. `fluxion pin` computes and refreshes it. |
+| `installArgs` | `[]` | Passed to the script. |
+| `env` | `{}` | Variables for the installer, on top of the kind's own. Same form as `shell-scripts`. |
+| `shell` | per kind | `sh`, `bash` or `zsh`: what runs the script. |
+| `creates` | per kind | A path that exists once the installer has run. This is the step's probe. |
+| `exports` | per kind | See [What later steps can see](#what-later-steps-can-see). |
+| `timeout` | `15m` | |
+| `postInstallEnvSource` | | Older spelling of one `exports.source` entry. |
+| `continueOnError` | `true` | |
 
-`sha256` is required. Installer endpoint updates are fail-closed on purpose:
-review the new script, update the digest, and rerun rather than executing changed
-upstream bytes implicitly.
+What each kind knows, so the profile does not have to say it:
+
+| `kind` | Runs with | Adds | Installs to (and tells the installer so) | Installed when this exists |
+|---|---|---|---|---|
+| `RUSTUP` | `sh` | `-y` | `CARGO_HOME=~/.cargo`, `RUSTUP_HOME=~/.rustup` | `~/.cargo/bin/rustup` |
+| `SDKMAN` | `bash` | | `SDKMAN_DIR=~/.sdkman` | `~/.sdkman/bin/sdkman-init.sh` |
+| `NVM` | `bash` | | `NVM_DIR=~/.nvm` | `~/.nvm/nvm.sh` |
+| `JULIAUP` | `sh` | `--yes` | | `~/.juliaup/bin/juliaup` |
+| `GENERIC` | `sh` | | | whatever `creates` names |
+
+The installer runs with stdin closed, so the flag in the "Adds" column is added
+when `installArgs` leaves it out: without it the installer would stop at its
+first question. A `GENERIC` installer that asks questions needs its own
+non-interactive flag in `installArgs`.
+
+A `GENERIC` step without `creates` or a `probeCommand` can never be seen to be
+installed, and runs on every apply.
+
+What the toolchain installs is on `PATH` for the following steps of the same
+run. `--no-modify-path` (rustup) or `?rcupdate=false` (SDKMAN) keep the
+installer out of your shell startup files without changing that.
+
+#### Pins, and what to do when one breaks
+
+`sha256` is required and updates are fail-closed on purpose: when upstream
+changes the script, the run stops instead of executing bytes nobody reviewed.
+
+```
+✘ failed (exit 1)
+  the script at https://sh.rustup.rs is not the one this profile pinned
+    pinned sha256: 6c30b75a…
+    served sha256: ebecdaf4…
+  Nothing was run. Read what changed, then re-pin with: fluxion pin --write
+```
+
+The workflow, start to finish:
+
+```bash
+fluxion pin https://sh.rustup.rs        # a new step: print the digest to paste
+fluxion pin -c profile.yaml             # has anything changed upstream? exit 1 if so
+fluxion pin -c profile.yaml --write     # after reading the change: rewrite the digests
+```
+
+A new step can also be written with a placeholder — a quoted string of 64
+zeros — and filled in by `fluxion pin --write`. See
+[`fluxion pin`](commands.md#pin).
+
+Mutable URLs (`https://sh.rustup.rs`, `https://get.sdkman.io`) change whenever
+upstream releases. Where the project publishes the installer in a tagged
+repository, pinning the URL to the tag means the digest never moves until you
+move the tag:
+
+```yaml
+installScriptUrl: https://raw.githubusercontent.com/rust-lang/rustup/1.28.2/rustup-init.sh
+installScriptUrl: https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
+installScriptUrl: https://raw.githubusercontent.com/cargo-bins/cargo-binstall/v1.31.0/install-from-binstall-release.sh
+```
+
+On Arch and CachyOS many of these tools are also ordinary packages (`rustup`,
+`go`, `uv`, `starship`, `pnpm`, `helm`, `kustomize`, `cargo-binstall`,
+`python-poetry`, `pyenv`). A `pacman-packages` entry needs no pin at all and is
+updated with the system; prefer it where the packaged version is good enough.
 
 ### `oh-my-zsh`
 
@@ -1954,13 +2146,61 @@ upstream bytes implicitly.
   spec:
     revision: c5ba74cf02cce4c342153f79089100194f30940f
     sha256: 95118b50d062198597e2b73d3a57b609fd95ca68cdc86faf4460d955f0172b61
-    installDir: ~/.oh-my-zsh    # optional, default: ~/.oh-my-zsh
-    probeCommand: "test -d ~/.oh-my-zsh"
+    installDir: ~/.oh-my-zsh    # default
+    keepZshrc: true             # default
+    customDir: ~/.oh-my-zsh/custom   # default: <installDir>/custom
+    plugins:
+      - url: https://github.com/zsh-users/zsh-autosuggestions
+        ref: 85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5
+      - name: zsh-syntax-highlighting      # default: the last part of the URL
+        url: https://github.com/zsh-users/zsh-syntax-highlighting.git
+        ref: 0c549153c86faeac6078497c9c34a4abb11da001
+    themes:
+      - url: https://github.com/romkatv/powerlevel10k
+        ref: 36f3045d69d1ba402db09d09eb12b42eebe0fa3b
 ```
 
 `revision` must be a full 40-character commit, not `master`, a branch, or a
 mutable tag — anything that can move would make the digest meaningless.
-`sha256` verifies that revision's `tools/install.sh` before it runs.
+`sha256` verifies that revision's `tools/install.sh` before it runs. What the
+pin covers is the installer: the checkout it makes is the tip of upstream's
+`master`, because Oh My Zsh updates itself from that branch.
+
+`zsh` and `git` must already be installed; put the step after the packages.
+
+The installer is run so that it leaves your decisions alone:
+
+- **`~/.zshrc` is kept** when one exists (`KEEP_ZSHRC=yes`), including a symlink
+  your dotfiles made. Without this the installer renames it to
+  `~/.zshrc.pre-oh-my-zsh` and writes its template. `keepZshrc: false` asks for
+  the template. With no `~/.zshrc` at all, the template is written either way.
+- **The login shell is not changed** (`CHSH=no`) and no shell is started
+  (`RUNZSH=no`). Use `default-shell` for the first.
+- **An existing install is left alone.** The step is done when
+  `<installDir>/oh-my-zsh.sh` exists, and a second apply skips it.
+
+`plugins` and `themes` are git repositories cloned into `<customDir>/plugins/`
+and `<customDir>/themes/`, each at an exact commit — a plugin is code every
+shell you open sources. Each is its own item, keyed by its directory:
+
+- a directory that does not exist is cloned at `ref`;
+- a clean checkout of the same repository at another commit — the usual state
+  of a machine set up by hand with `git clone` — is moved to `ref`;
+- a checkout with local changes, or of a different repository, is left alone
+  and the item fails saying which, and what to do.
+
+Fluxion clones them; turning them on is still your `~/.zshrc`'s
+`plugins=(…)` and `ZSH_THEME=`. Set `customDir` when that file moves
+`ZSH_CUSTOM`.
+
+`fluxion pin -c profile.yaml --upgrade` moves `revision`, its `sha256` and
+every `ref` to what upstream's default branch is at now; add `--write` to save
+them.
+
+tmux's plugin manager is the same shape with different kinds: `git-repo` for
+`~/.tmux/plugins/tpm`, then a `commands` item running
+`~/.tmux/plugins/tpm/bin/install_plugins` with a `creates:` for one of the
+plugin directories.
 
 ### `default-shell`
 
@@ -2261,8 +2501,10 @@ and has no effect: both spellings now mean what is described above.
     shell: zsh                   # zsh | bash | sh
 ```
 
-Use this when an earlier step writes shell startup files that later commands
-need to observe.
+Use this when an earlier step writes shell startup files and you want the run to
+fail if a login shell no longer starts cleanly. It checks; it does not change
+what later steps see. For that, see
+[What later steps can see](#what-later-steps-can-see).
 
 ### `assert`
 

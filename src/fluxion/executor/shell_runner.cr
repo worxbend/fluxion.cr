@@ -49,11 +49,15 @@ module Fluxion::Executor
     # open, so a truncated tail is never mistaken for the end of the story.
     TRUNCATED_DRAIN = "[output truncated: the pipe was still open when the drain budget ran out]"
 
-    # Commands in flight, by pid, with the argv each was started from. A class
-    # variable rather than runner state because what it mirrors is the process
-    # table: `apply` builds one runner, wraps it in others, and an interrupt
-    # arrives on a fiber that holds none of them.
-    @@running = {} of Int64 => Array(String)
+    # A command in flight: the argv it was started from, and whether it leads
+    # a process group of its own.
+    private record Running, argv : Array(String), grouped : Bool
+
+    # Commands in flight, by pid. A class variable rather than runner state
+    # because what it mirrors is the process table: `apply` builds one runner,
+    # wraps it in others, and an interrupt arrives on a fiber that holds none
+    # of them.
+    @@running = {} of Int64 => Running
 
     # Stops every command that is running right now, the way a timeout would,
     # and returns once they are gone. The commands' own `run` calls then return
@@ -62,7 +66,21 @@ module Fluxion::Executor
     # For the second Ctrl-C: the first asks the run to stop after the current
     # item, and an item can be a forty-minute build.
     def self.stop_running : Nil
-      @@running.dup.each { |pid, argv| ProcessStopper.for(pid, argv).stop }
+      @@running.keys.each { |pid| stop(pid) }
+    end
+
+    # Stops one running command and everything it started, and returns what
+    # could not be stopped. One way to stop, for a timeout and for an
+    # interrupt alike, privileged or not: `ProcessStopper` interrupts first,
+    # so a package manager releases its lock, and reaches what became root's
+    # through sudo. A command that leads its own group is stopped as that
+    # group as well, which still holds the grandchildren whose parent has
+    # already exited and a walk from the pid can no longer find.
+    protected def self.stop(pid : Int64) : Array(ProcessTree::Member)
+      running = @@running[pid]?
+      return [] of ProcessTree::Member unless running
+
+      ProcessStopper.for(pid, running.argv, group: running.grouped).stop
     end
 
     def self.running? : Bool
@@ -84,9 +102,33 @@ module Fluxion::Executor
     DRAIN_IDLE  = 200.milliseconds
     DRAIN_LIMIT = 5.seconds
 
+    # `group_launcher` is the argv prefix that starts a command in a process
+    # group of its own (see `ProcessGroup`), or nil to start it directly.
+    def initialize(@group_launcher : Array(String)? = ProcessGroup.launcher)
+      RunEnvironment.refresh
+    end
+
+    # Looked up after a refresh, so a tool an earlier step installed into a
+    # per-user directory is found by the step that needs it.
+    def resolve_command(name : String) : String?
+      RunEnvironment.refresh
+      Host.resolve_command(name)
+    end
+
     def run(command : Command, &sink : String ->) : ProcessResult
       argv = Sudo.for_effect(command.argv)
       started = Time.instant
+      RunEnvironment.refresh
+
+      # Privileged commands are not given a group. On a terminal sudo runs its
+      # command in a session of its own, so a group made here would hold sudo
+      # and nothing else; they are stopped through the process tree alone.
+      launcher = Sudo.invocation?(command.argv) ? nil : @group_launcher
+      if launcher && !startable?(argv.first)
+        return ProcessResult.new(127, "", "Failed to start process: #{argv.first}: not found or not executable",
+          Time.instant - started)
+      end
+      spawned = launcher ? launcher + argv : argv
 
       capture = BoundedCapture.new
       sanitizer = Redaction::StreamingSanitizer.new(command.sensitive)
@@ -95,8 +137,8 @@ module Fluxion::Executor
 
       process = begin
         Process.new(
-          argv.first,
-          argv[1..],
+          spawned.first,
+          spawned[1..],
           env: process_env(command),
           # The parent's environment is inherited so package managers find
           # their configuration; the command's own values overlay it.
@@ -122,7 +164,11 @@ module Fluxion::Executor
       # across that boundary.
       progress = Progress.new
       pump = spawn_pump(reader, capture, sanitizer, sink, progress)
-      exit_code, survivors = supervise(process, argv, command.timeout)
+      exit_code, survivors = supervise(process, argv, command.timeout, grouped: !launcher.nil?)
+
+      # Whatever the command installed is on PATH for the next one, and for
+      # any `when` guard evaluated in between.
+      RunEnvironment.refresh
 
       # Measured before the drain below, so a command that leaves a daemon
       # holding the pipe is not reported as having taken the drain's time.
@@ -244,16 +290,29 @@ module Fluxion::Executor
     # Waits for exit while the command is on record as running. Returns its
     # exit code, or nil and whatever outlived the attempt to stop it when the
     # timeout ran out.
-    private def supervise(process : Process, argv : Array(String),
-                          timeout : Time::Span) : {Int32?, Array(ProcessTree::Member)}
-      @@running[process.pid] = argv
-      await(process, argv, timeout)
+    #
+    # A command that leads its own group is also registered with
+    # `ProcessGroup` for the length of it, so a hard exit of Fluxion does not
+    # leave the group running.
+    private def supervise(process : Process, argv : Array(String), timeout : Time::Span,
+                          grouped : Bool) : {Int32?, Array(ProcessTree::Member)}
+      @@running[process.pid] = Running.new(argv, grouped)
+      ProcessGroup.track(process.pid) if grouped
+      await(process, timeout)
     ensure
       @@running.delete(process.pid)
+      ProcessGroup.untrack(process.pid) if grouped
     end
 
-    private def await(process : Process, argv : Array(String),
-                      timeout : Time::Span) : {Int32?, Array(ProcessTree::Member)}
+    # With the launcher in front, a missing command would start successfully —
+    # as the launcher — and only then fail, losing the plain "could not start"
+    # answer callers rely on. So the question is asked before spawning.
+    private def startable?(executable : String) : Bool
+      return !Host.resolve_command(executable).nil? unless executable.includes?('/')
+      File.file?(executable) && File::Info.executable?(executable)
+    end
+
+    private def await(process : Process, timeout : Time::Span) : {Int32?, Array(ProcessTree::Member)}
       result = Channel(Process::Status).new(1)
       spawn { result.send(process.wait) rescue nil }
 
@@ -261,7 +320,7 @@ module Fluxion::Executor
       when status = result.receive
         {exit_code_of(status), [] of ProcessTree::Member}
       when timeout(timeout)
-        {nil, ProcessStopper.for(process.pid, argv).stop}
+        {nil, SystemShellRunner.stop(process.pid)}
       end
     end
 

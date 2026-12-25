@@ -180,21 +180,46 @@ module Fluxion::Executor
     end
 
     # Checked up front so a missing backend produces an actionable message
-    # instead of a bare command-not-found from each package in turn.
+    # instead of a bare command-not-found from each package in turn. The
+    # runner looks where an earlier step of this run would have put it —
+    # `~/.cargo/bin` after rustup, `~/.local/bin` after uv — not only on the
+    # PATH Fluxion was started with.
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
       backend = step.as(ToolPackagesStep).backend
       unless runner.command_exists?(backend.command)
         return StepResult::Failure.new(item.key,
-          "#{backend.command} is not on PATH; install it before this step", 1)
+          "#{backend.command} is not installed: nothing on PATH or in the per-user tool directories " \
+          "provides it; install it in an earlier step", 1)
       end
       run_commands(step, item, runner) { |line| sink.call(line) }
     end
   end
 
   # `sdkman-packages` — SDKMAN has no argv interface, only shell functions, so
-  # its candidates are installed through a sourced login shell.
+  # its candidates are installed through a shell that has sourced it.
   class SdkmanExecutor < StepExecutor
-    INSTALL_TIMEOUT = 10.minutes
+    INSTALL_TIMEOUT = 20.minutes
+
+    # `sdkman_auto_answer`: installing a second version of a candidate asks
+    # whether to make it the default, and with stdin closed the question is
+    # answered by end-of-file. Set after the init script, which loads the
+    # user's config over anything set before it.
+    #
+    # Not a login shell (`-l`): the init script is sourced by name, and a
+    # login shell would first run the user's profile, which commonly sources
+    # SDKMAN itself and has been seen to fail in ways that have nothing to do
+    # with the candidate.
+    INSTALL_SCRIPT = <<-BASH
+      init="${SDKMAN_DIR:-$HOME/.sdkman}/bin/sdkman-init.sh"
+      if [ ! -s "$init" ]; then
+        echo "SDKMAN is not installed: $init is missing; install it in an earlier step (toolchain kind SDKMAN)" >&2
+        exit 127
+      fi
+      set +u
+      source "$init"
+      sdkman_auto_answer=true
+      sdk install "$@"
+      BASH
 
     def supports?(step : Step) : Bool
       step.is_a?(SdkmanPackagesStep)
@@ -205,9 +230,11 @@ module Fluxion::Executor
       candidate = sdkman.candidates.find { |value| value.candidate == item.key }
       return [] of Command unless candidate
 
-      version = candidate.version.try { |value| " #{value}" } || ""
-      script = %(source "$HOME/.sdkman/bin/sdkman-init.sh" && sdk install #{candidate.candidate}#{version})
-      [Command.new(["/bin/bash", "-lc", script], timeout: INSTALL_TIMEOUT)]
+      # Candidate and version travel as arguments, not as text spliced into
+      # the script, so neither can be read as shell.
+      argv = ["/bin/bash", "-c", INSTALL_SCRIPT, "sdk-install", candidate.candidate]
+      candidate.version.try { |version| argv << version }
+      [Command.new(argv, timeout: INSTALL_TIMEOUT)]
     end
   end
 

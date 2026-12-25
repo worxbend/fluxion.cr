@@ -155,6 +155,7 @@ gives your editor completion for all of it.
 | `state` | Inspect and edit what previous runs recorded |
 | `report` | Render a report from that state |
 | `tools` | The external tools Fluxion delegates to |
+| `pin` | Compute and refresh the digests of pinned installer scripts |
 | `generate` | A starter profile for this machine |
 | `snapshot` | A review-required inventory of this host |
 | `import` | Turn what is installed into a profile |

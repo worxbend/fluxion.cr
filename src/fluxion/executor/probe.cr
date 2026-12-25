@@ -61,6 +61,8 @@ module Fluxion::Executor
         AurHelperProbe.new,
         RepositoryFileProbe.new,
         GpgKeyringProbe.new,
+        ToolchainProbe.new,
+        OhMyZshProbe.new,
         PathProbe.new,
         FileWriteProbe.new,
         DefaultShellProbe.new,

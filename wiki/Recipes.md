@@ -382,14 +382,122 @@ Better still, use the typed kind, which pins the installer:
   kind: toolchain
   spec:
     kind: RUSTUP
-    installScriptUrl: https://sh.rustup.rs
-    sha256: 6c30b75a75b28a96fd913a037c8581b580080b6ee9b8169a3c0feb1af7fe8caf
-    installArgs: ["-y", "--no-modify-path"]
-    probeCommand: "test -x $HOME/.cargo/bin/rustup"
+    installScriptUrl: https://raw.githubusercontent.com/rust-lang/rustup/1.28.2/rustup-init.sh
+    sha256: 17247e4bcacf6027ec2e11c79a72c494c9af69ac8d1abcc1b271fa4375a106c2
+    installArgs: ["--profile", "minimal", "--no-modify-path"]
 ```
 
-When upstream changes the script the run fails rather than executing bytes
-nobody reviewed. Read the new script, update the digest, rerun.
+It is skipped once `~/.cargo/bin/rustup` exists, and when upstream changes the
+script the run fails rather than executing bytes nobody reviewed. `fluxion pin`
+prints the digest for a new step and rewrites it after you have read a change.
+
+## Porting a script full of `curl … | sh`
+
+A typical bootstrap script installs a dozen tools by piping installers into a
+shell. Each line becomes one of three things.
+
+**A package, where the distribution has one.** On Arch and CachyOS that covers
+most of them, needs no pin, and is updated with the system:
+
+```yaml
+- name: cli-tools
+  kind: pacman-packages
+  spec:
+    packages: [rustup, cargo-binstall, uv, starship, pnpm, helm, kustomize, pyenv, python-poetry, go]
+```
+
+**A `toolchain` step**, for what should come from upstream. Tools they install
+are on `PATH` for the steps that follow, in the same run:
+
+```yaml
+- name: rustup
+  kind: toolchain
+  spec:
+    kind: RUSTUP
+    installScriptUrl: https://raw.githubusercontent.com/rust-lang/rustup/1.28.2/rustup-init.sh
+    sha256: 17247e4bcacf6027ec2e11c79a72c494c9af69ac8d1abcc1b271fa4375a106c2
+    installArgs: ["--no-modify-path"]
+
+- name: cargo-binstall
+  kind: toolchain
+  spec:
+    kind: GENERIC
+    installScriptUrl: https://raw.githubusercontent.com/cargo-bins/cargo-binstall/v1.31.0/install-from-binstall-release.sh
+    sha256: 6e4d2df1a14d00bab151248fca123d1dea1d3bc72f333879684947c741e34d68
+    creates: ~/.cargo/bin/cargo-binstall
+
+- name: rust-cli
+  kind: tool-packages
+  spec:
+    backend: cargo-binstall
+    packages: [eza, lsd, fd-find, ripgrep, just, sd, procs, du-dust, bottom]
+
+- name: sdkman
+  kind: toolchain
+  spec:
+    kind: SDKMAN
+    installScriptUrl: "https://get.sdkman.io?rcupdate=false"
+    sha256: "0000000000000000000000000000000000000000000000000000000000000000"  # fluxion pin --write
+
+- name: jvm
+  kind: sdkman-packages
+  spec:
+    packages: [java, gradle, maven, sbt, scala]
+
+- name: nvm
+  kind: toolchain
+  spec:
+    kind: NVM
+    installScriptUrl: https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
+    sha256: 2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f
+    env:
+      PROFILE: /dev/null        # do not edit my shell startup files
+```
+
+`GENERIC` covers any other installer that takes its options as arguments or
+environment variables (`starship`, `uv`, `pnpm`, `juliaup` has its own kind).
+Give it `creates:` so it is skipped once installed, and whatever flag stops it
+asking questions.
+
+**A `shell-scripts` item**, for an installer that is not a shell script or needs
+more than arguments — Poetry's is Python, Miniforge's is a self-extracting
+archive that must be told `-b`:
+
+```yaml
+- name: go
+  kind: shell-scripts
+  spec:
+    scripts:
+      - name: go-1.26.5
+        script: ./scripts/install_golang.sh
+        creates: ~/.go/bin/go
+    exports:
+      path: ["~/.go/bin"]        # so `go install` steps after this one find it
+```
+
+`fluxion pin -c profile.yaml` then tells you, in one list, which installers
+changed upstream since you pinned them.
+
+## Oh My Zsh with your own zshrc and plugins
+
+```yaml
+- name: oh-my-zsh
+  kind: oh-my-zsh
+  spec:
+    revision: 85eb471f60886ff4344dc7ede65b247640ccb287
+    sha256: 3f9f1b6269deddc51cdcab2a689f54821e6e62c24401f970de4bfafad328b2ef
+    plugins:
+      - url: https://github.com/zsh-users/zsh-syntax-highlighting
+        ref: 0c549153c86faeac6078497c9c34a4abb11da001
+      - url: https://github.com/zsh-users/zsh-autosuggestions
+        ref: 85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5
+```
+
+An existing `~/.zshrc` — your dotfiles' symlink included — is kept, the login
+shell is not touched, and plugins you cloned by hand are moved to the pinned
+commit as long as they have no local changes. The order relative to
+`dotfiles-apply` does not matter. `fluxion pin --upgrade --write` moves the
+commits forward when you want newer plugins.
 
 ## A shell change that needs a logout
 

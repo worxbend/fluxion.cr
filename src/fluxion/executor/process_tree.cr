@@ -4,14 +4,15 @@ module Fluxion::Executor
   # Stopping a command means stopping what it started too: a `bash -lc` that
   # is killed leaves its `make` running, and `sudo` that is killed leaves the
   # `pacman` it was waiting on holding the database lock. A process group
-  # would be the textbook answer, and it does not survive contact with sudo:
-  # on a terminal sudo runs its command in a new session on a pty of its own,
-  # so the command is in no group Fluxion could have created; and moving a
-  # command into a session or a background group of its own costs it the
-  # terminal that sudo's per-terminal credential cache is keyed by, which is
-  # what lets an AUR helper's own `sudo` find the session Fluxion keeps alive.
-  # So the tree is read from /proc instead, before the first signal is sent:
-  # once a parent dies its children are re-parented and no longer findable.
+  # would be the textbook answer, and alone it does not survive contact with
+  # sudo: on a terminal sudo runs its command in a new session on a pty of
+  # its own, so the command is in no group Fluxion could have created. So the
+  # tree is read from /proc, before the first signal is sent: once a parent
+  # dies its children are re-parented and no longer findable that way.
+  #
+  # An unprivileged command does lead a group (`ProcessGroup` — a group, not
+  # a session, so it keeps the terminal sudo's credential cache is keyed by),
+  # and for one of those the group's members are read here as well.
   class ProcessTree
     PROC = "/proc"
 
@@ -19,28 +20,26 @@ module Fluxion::Executor
     # unrelated process that was handed the same pid.
     record Member, pid : Int64, start_time : UInt64
 
-    private record Stat, state : Char, parent : Int64, start_time : UInt64
+    private record Stat, state : Char, parent : Int64, group : Int64, start_time : UInt64
 
     getter members : Array(Member)
 
-    def initialize(@members : Array(Member))
+    # `group` is the process group the root leads, when it leads one.
+    def initialize(@members : Array(Member), @group : Int64? = nil)
     end
 
     # The process `root` and its descendants, parents before children.
-    def self.of(root : Int64) : ProcessTree
-      stats = read_all
-      members = [] of Member
-      queue = [root]
-
-      until queue.empty?
-        pid = queue.shift
-        stat = stats[pid]?
-        next unless stat
-        members << Member.new(pid, stat.start_time)
-        stats.each { |child, other| queue << child if other.parent == pid }
-      end
-
-      new(members)
+    #
+    # With `group`, also every process in the group `root` leads. An
+    # unprivileged command is started as the leader of its own group
+    # (`ProcessGroup`), and the group is what still holds a grandchild whose
+    # parent has exited: re-parented, it is no longer a descendant of
+    # anything here, and a `bash -c 'make &'` that returned would otherwise
+    # leave its `make` behind.
+    def self.of(root : Int64, group : Bool = false) : ProcessTree
+      tree = new([] of Member, group ? root : nil)
+      tree.take_in([root])
+      tree
     end
 
     # Members that are still running. A zombie has stopped doing anything and
@@ -63,11 +62,26 @@ module Fluxion::Executor
     # Takes in whatever the members have started since, so a process forked
     # after the first signal does not slip past the next one.
     def refresh : Nil
+      take_in(survivors.map(&.pid))
+    end
+
+    # Adds `roots`, everything descended from them and, for a tree that has
+    # one, everything in its group. From one reading of the process table, so
+    # the parent links are consistent with each other.
+    protected def take_in(roots : Array(Int64)) : Nil
+      stats = ProcessTree.read_all
       known = @members.map(&.pid).to_set
-      survivors.each do |member|
-        ProcessTree.of(member.pid).members.each do |found|
-          @members << found if known.add?(found.pid)
-        end
+      queue = roots.dup
+      @group.try { |group| stats.each { |pid, stat| queue << pid if stat.group == group } }
+
+      visited = Set(Int64).new
+      until queue.empty?
+        pid = queue.shift
+        next unless visited.add?(pid)
+        stat = stats[pid]?
+        next unless stat
+        @members << Member.new(pid, stat.start_time) if known.add?(pid)
+        stats.each { |child, other| queue << child if other.parent == pid }
       end
     end
 
@@ -104,7 +118,7 @@ module Fluxion::Executor
       fields = line[(line.rindex(')') || return) + 1..].split
       return if fields.size < 20
 
-      Stat.new(fields[0][0], fields[1].to_i64, fields[19].to_u64)
+      Stat.new(fields[0][0], fields[1].to_i64, fields[2].to_i64, fields[19].to_u64)
     rescue File::Error | ArgumentError
       # The process went away between the directory listing and the read.
       nil

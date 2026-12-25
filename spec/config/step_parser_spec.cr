@@ -792,9 +792,163 @@ describe Fluxion::Config::StepParser do
     end
 
     it "rejects an unknown toolchain and lists the accepted ones" do
-      result = parse_step("- name: t\n  kind: toolchain\n  spec:\n    kind: nvm\n")
+      result = parse_step("- name: t\n  kind: toolchain\n  spec:\n    kind: fnm\n")
       message = result.error_messages.find!(&.includes?("toolchain kind is required"))
       message.should contain("RUSTUP")
+    end
+
+    it "accepts nvm as a toolchain, and sources its script for later steps" do
+      result = parse_step(<<-STEP)
+        - name: nvm
+          kind: toolchain
+          spec:
+            kind: NVM
+            installScriptUrl: https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
+            sha256: #{SHA}
+        STEP
+
+      result.errors.should be_empty
+      step = result.step("nvm").as(Fluxion::ToolchainStep)
+      step.interpreter.should eq(Fluxion::ShellKind::Bash)
+      step.creates.should eq(File.join(Fluxion::Host.home, ".nvm", "nvm.sh"))
+      step.exports.files.should eq([File.join(Fluxion::Host.home, ".nvm", "nvm.sh")])
+    end
+
+    it "reads a toolchain's shell, env, creates, timeout and exports" do
+      result = parse_step(<<-STEP)
+        - name: go
+          kind: toolchain
+          spec:
+            kind: GENERIC
+            installScriptUrl: https://example.test/install-go.sh
+            sha256: #{SHA}
+            shell: bash
+            timeout: 5m
+            env:
+              GO_VERSION: "1.26.5"
+            creates: ~/.go/bin/go
+            exports:
+              path: ["~/.go/bin"]
+              env:
+                GOPATH: /home/me/.go-workspace
+              source: ["~/.go/env.sh"]
+        STEP
+
+      result.errors.should be_empty
+      step = result.step("go").as(Fluxion::ToolchainStep)
+      home = Fluxion::Host.home
+      step.shell.should eq(Fluxion::ShellKind::Bash)
+      step.timeout.should eq(5.minutes)
+      step.environment.map { |variable| {variable.name, variable.value} }.should eq([{"GO_VERSION", "1.26.5"}])
+      step.creates.should eq(File.join(home, ".go", "bin", "go"))
+      step.exports.path.should eq([File.join(home, ".go", "bin")])
+      step.exports.variables.should eq({"GOPATH" => "/home/me/.go-workspace"})
+      step.exports.files.should eq([File.join(home, ".go", "env.sh")])
+    end
+
+    it "keeps postInstallEnvSource working as a file to source" do
+      result = parse_step(<<-STEP)
+        - name: rust
+          kind: toolchain
+          spec:
+            kind: RUSTUP
+            installScriptUrl: https://sh.rustup.rs
+            sha256: #{SHA}
+            postInstallEnvSource: ~/.cargo/env
+        STEP
+
+      result.errors.should be_empty
+      result.step("rust").as(Fluxion::ToolchainStep).exports.files
+        .should eq([File.join(Fluxion::Host.home, ".cargo", "env")])
+    end
+
+    it "rejects a relative directory in exports.path" do
+      result = parse_step(<<-STEP)
+        - name: tools
+          kind: commands
+          spec:
+            commands: ["true"]
+            exports:
+              path: ["bin"]
+        STEP
+
+      result.error_messages.find!(&.includes?("exports.path")).should contain("absolute path")
+    end
+
+    it "reads exports on commands and shell-scripts" do
+      result = parse_step(<<-STEP)
+        - name: tools
+          kind: commands
+          spec:
+            commands: ["true"]
+            exports:
+              path: ["/opt/tools/bin"]
+        - name: scripts
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: s
+                shell: sh
+                content: "true"
+            exports:
+              env:
+                TOOLS_HOME: /opt/tools
+        STEP
+
+      result.errors.should be_empty
+      result.step("tools").as(Fluxion::ShellCommandStep).exports.path.should eq(["/opt/tools/bin"])
+      result.step("scripts").as(Fluxion::ShellScriptStep).exports.variables.should eq({"TOOLS_HOME" => "/opt/tools"})
+    end
+
+    it "reads oh-my-zsh plugins and themes, naming them after their repository" do
+      result = parse_step(<<-STEP)
+        - name: omz
+          kind: oh-my-zsh
+          spec:
+            revision: #{"a" * 40}
+            sha256: #{SHA}
+            keepZshrc: false
+            customDir: ~/.zsh-custom
+            plugins:
+              - url: https://github.com/zsh-users/zsh-autosuggestions.git
+                ref: #{"B" * 40}
+              - name: highlight
+                url: https://github.com/zsh-users/zsh-syntax-highlighting
+                ref: #{"c" * 40}
+            themes:
+              - url: https://github.com/romkatv/powerlevel10k
+                ref: #{"d" * 40}
+        STEP
+
+      result.errors.should be_empty
+      step = result.step("omz").as(Fluxion::OhMyZshStep)
+      step.keep_zshrc?.should be_false
+      step.custom_dir.should eq(File.join(Fluxion::Host.home, ".zsh-custom"))
+      step.addons.map(&.name).should eq(["zsh-autosuggestions", "highlight", "powerlevel10k"])
+      step.addons.map(&.kind.directory).should eq(["plugins", "plugins", "themes"])
+      step.addons.first.ref.should eq("b" * 40)
+    end
+
+    it "keeps an existing zshrc unless told otherwise" do
+      result = parse_step("- name: omz\n  kind: oh-my-zsh\n  spec:\n    revision: #{"a" * 40}\n    sha256: #{SHA}\n")
+      result.step("omz").as(Fluxion::OhMyZshStep).keep_zshrc?.should be_true
+    end
+
+    it "requires a full commit for an oh-my-zsh plugin" do
+      result = parse_step(<<-STEP)
+        - name: omz
+          kind: oh-my-zsh
+          spec:
+            revision: #{"a" * 40}
+            sha256: #{SHA}
+            plugins:
+              - url: https://github.com/zsh-users/zsh-autosuggestions
+                ref: master
+        STEP
+
+      message = result.error_messages.find!(&.includes?("plugins[0].ref"))
+      message.should contain("full 40-character commit")
+      message.should contain("fluxion pin")
     end
 
     it "requires a lock file when locked is set" do

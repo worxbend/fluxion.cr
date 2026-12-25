@@ -29,6 +29,7 @@ module Fluxion::CLI
         StateCommand.new(@globals, @output, @error_output, @deps),
         ReportCommand.new(@globals, @output, @error_output, @deps),
         ToolsCommand.new(@globals, @output, @error_output, @deps),
+        PinCommand.new(@globals, @output, @error_output, @deps),
         RegistryCommand.new(@globals, @output, @error_output, @deps),
         RemoteLsCommand.new(@globals, @output, @error_output, @deps),
         GenerateCommand.new(@globals, @output, @error_output, @deps),

@@ -1,0 +1,49 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-rustup-then-cargo-packages
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: rust
+      steps:
+        # rustup puts cargo in ~/.cargo/bin and nowhere on this run's PATH;
+        # --no-modify-path means not even a new login shell would find it.
+        - name: rustup
+          kind: toolchain
+          spec:
+            kind: RUSTUP
+            installScriptUrl: https://raw.githubusercontent.com/rust-lang/rustup/1.28.2/rustup-init.sh
+            sha256: 17247e4bcacf6027ec2e11c79a72c494c9af69ac8d1abcc1b271fa4375a106c2
+            installArgs: ["--profile", "minimal", "--no-modify-path"]
+        - name: cargo-binstall
+          kind: toolchain
+          spec:
+            kind: GENERIC
+            installScriptUrl: https://raw.githubusercontent.com/cargo-bins/cargo-binstall/v1.31.0/install-from-binstall-release.sh
+            sha256: 6e4d2df1a14d00bab151248fca123d1dea1d3bc72f333879684947c741e34d68
+            creates: ~/.cargo/bin/cargo-binstall
+        # Built from source by the cargo the first step installed.
+        - name: built-crates
+          kind: cargo-packages
+          spec:
+            packages: [hexyl]
+        # Downloaded by the cargo-binstall the second step installed.
+        - name: prebuilt-crates
+          kind: tool-packages
+          spec:
+            backend: cargo-binstall
+            packages: [sd]
+    - name: uses-rust
+      dependsOn: [rust]
+      steps:
+        # A command sees the same PATH a new login shell would.
+        - name: record-versions
+          kind: commands
+          spec:
+            commands:
+              - name: cargo-version
+                run: "test -s $HOME/cargo-version.txt || cargo --version > $HOME/cargo-version.txt"
+            probeCommand: "test -s $HOME/cargo-version.txt"

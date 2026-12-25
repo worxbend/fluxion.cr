@@ -34,6 +34,10 @@ module Fluxion::Executor
       phases = selected_phases(profile, options)
       recorder = Recorder.new(@state, options)
 
+      # What the profile's steps export is in force from the start, so a step
+      # skipped as already done still leaves its tool on PATH for the next.
+      RunEnvironment.declare(profile)
+
       # Every package manager command of the run waits out a lock another
       # process holds instead of failing on it; see `LockWaitingRunner`.
       runner = LockWaitingRunner.new(@runner, cancellation, pause: @lock_pause)

@@ -35,8 +35,10 @@ module Fluxion::Executor
                    @terminate_grace : Time::Span = TERMINATE_GRACE)
     end
 
-    def self.for(pid : Int64, argv : Array(String)) : ProcessStopper
-      new(ProcessTree.of(pid), interrupt_grace(argv))
+    # `group` says the command leads a process group of its own (see
+    # `ProcessGroup`), whose members are then stopped with it.
+    def self.for(pid : Int64, argv : Array(String), group : Bool = false) : ProcessStopper
+      new(ProcessTree.of(pid, group: group), interrupt_grace(argv))
     end
 
     def self.interrupt_grace(argv : Array(String)) : Time::Span

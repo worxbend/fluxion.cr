@@ -692,6 +692,53 @@ already on `PATH`, Fluxion's cache, or a download.
 A tool already on `PATH` is used as-is and never replaced. Fluxion is a
 bootstrapper, not a package manager for other people's tools.
 
+## `pin`
+
+Computes, checks and refreshes the pins a profile carries: the `sha256` of every
+remote script (`toolchain`, `oh-my-zsh`, `shell-scripts` items with a `url`) and,
+with `--upgrade`, the commits of `oh-my-zsh` and its plugins and themes.
+
+```bash
+fluxion pin https://sh.rustup.rs        # print the sha256 of a URL
+fluxion pin -c profile.yaml             # compare every pin with what is served now
+fluxion pin -c profile.yaml --write     # rewrite the pins that changed
+fluxion pin -c profile.yaml --upgrade   # also compare commits with upstream HEAD
+```
+
+```
+rustup installer  changed
+    https://sh.rustup.rs
+    pinned sha256: 6c30b75a75b28a96fd913a037c8581b580080b6ee9b8169a3c0feb1af7fe8caf
+    served sha256: ebecdaf415e016c8f33721c5f8fddcd6bfb50e35a571113ff581baa9de4283a1
+sdkman installer  current
+
+2 pins checked: 1 changed, 0 could not be checked
+Read what changed upstream, then: fluxion pin -c profile.yaml --write
+```
+
+Nothing that is fetched is run. `pin` exits 0 when every pin is current, 1 when
+one is out of date and `--write` was not given — so it can be a scheduled check
+— and 5 when a source could not be reached.
+
+`--write` edits the profile as text: only the digests and commits change, and
+comments and layout are kept. A new step can be written with a placeholder and
+filled in the same way:
+
+```yaml
+sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+```
+
+Quote it — bare, YAML reads sixty-four zeros as the number 0. The placeholder
+for a commit is forty zeros. When the same value is pinned in several steps the
+occurrences are matched to the steps in order; if the file contains the value
+more often than it is pinned (in a comment, say), `pin` leaves those alone and
+prints what to set by hand.
+
+Writing a new digest is you saying you read the new script. `pin` reports that
+something changed; it cannot tell you whether the change is one you want.
+
+Steps a `when` guard excludes on this host are not checked.
+
 ## `generate`
 
 A starter profile for this machine.

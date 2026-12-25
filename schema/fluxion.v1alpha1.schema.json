@@ -3726,6 +3726,77 @@
             ]
           }
         },
+        "exports": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/scalar"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/scalar"
+                  }
+                }
+              ]
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "$ref": "#/definitions/scalar"
+                      },
+                      "sensitive": {
+                        "anyOf": [
+                          {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          {
+                            "enum": [
+                              "true",
+                              "false",
+                              "yes",
+                              "no",
+                              "on",
+                              "off"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/scalar"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/scalar"
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "cwd": {
           "$ref": "#/definitions/scalar"
         }
@@ -3914,6 +3985,77 @@
               }
             ]
           }
+        },
+        "exports": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/scalar"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/scalar"
+                  }
+                }
+              ]
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "$ref": "#/definitions/scalar"
+                      },
+                      "sensitive": {
+                        "anyOf": [
+                          {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          {
+                            "enum": [
+                              "true",
+                              "false",
+                              "yes",
+                              "no",
+                              "on",
+                              "off"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/scalar"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/scalar"
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -4855,6 +4997,125 @@
         "postInstallEnvSource": {
           "$ref": "#/definitions/scalar"
         },
+        "shell": {
+          "$ref": "#/definitions/scalar"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/scalar"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "sensitive": {
+                    "anyOf": [
+                      {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      {
+                        "enum": [
+                          "true",
+                          "false",
+                          "yes",
+                          "no",
+                          "on",
+                          "off"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "creates": {
+          "$ref": "#/definitions/scalar"
+        },
+        "exports": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/scalar"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/scalar"
+                  }
+                }
+              ]
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "$ref": "#/definitions/scalar"
+                      },
+                      "sensitive": {
+                        "anyOf": [
+                          {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          {
+                            "enum": [
+                              "true",
+                              "false",
+                              "yes",
+                              "no",
+                              "on",
+                              "off"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/scalar"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/scalar"
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "timeout": {
+          "$ref": "#/definitions/scalar"
+        },
         "installScript": {
           "$ref": "#/definitions/scalar"
         }
@@ -4895,6 +5156,91 @@
         },
         "installDir": {
           "$ref": "#/definitions/scalar"
+        },
+        "keepZshrc": {
+          "anyOf": [
+            {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            {
+              "enum": [
+                "true",
+                "false",
+                "yes",
+                "no",
+                "on",
+                "off"
+              ]
+            }
+          ]
+        },
+        "customDir": {
+          "$ref": "#/definitions/scalar"
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/scalar"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "ref": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "name": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "repo": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "revision": {
+                    "$ref": "#/definitions/scalar"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "themes": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/scalar"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "ref": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "name": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "repo": {
+                    "$ref": "#/definitions/scalar"
+                  },
+                  "revision": {
+                    "$ref": "#/definitions/scalar"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
         }
       },
       "additionalProperties": false

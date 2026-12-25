@@ -707,76 +707,160 @@ for somewhere like `/etc`.
 The list has to hold at least one usable item. An empty list, or one whose every
 item was rejected, is reported as an error rather than dropped from the plan.
 
-### `nerd-fonts`
+### Delegated tools: `nerd-fonts`, `dotfiles-apply`, `binstaller-profile`
 
-Delegates to [`nerd-fonts-installer`](https://github.com/worxbend/nerd-fonts-installer).
-Fluxion resolves the tool from `PATH`, then from its cache under
-`~/.cache/fluxion/tools`, then downloads and checksum-verifies the release asset
-for this platform.
+Three kinds hand their work to another program and that program's own config
+file: fonts to [`nerd-fonts-installer`](https://github.com/worxbend/nerd-fonts-installer),
+dotfiles to [`dotbot-go`](https://github.com/worxbend/dotbot-go), binaries to
+[`binstaller`](https://github.com/worxbend/binstaller). Fluxion points at the
+file you already maintain and never re-declares what is in it. What the three
+share is described here once.
+
+**The config is a path.** `config` (or `configPath`, an accepted alias) is a
+path string. A relative path resolves against the profile's directory, not the
+working directory; a leading `~` expands to your home. An inline object is a
+validation error: the tool owns that schema, and the file is in its format,
+not Fluxion's.
+
+**Where the tool comes from.** In order: a copy already on `PATH`; Fluxion's
+cache under `~/.cache/fluxion/tools/<tool>/<version>/`; a download of the
+pinned GitHub release, verified against a SHA-256 held in Fluxion's own
+catalog — not a sidecar served beside the release, which would prove nothing.
+A copy on `PATH` is used as it is and never replaced, whatever its version;
+`apply --show-output` prints `using <path> from PATH instead of the pinned
+<tool> <version>` when that happens. `fluxion tools list` shows which of the
+three applies on this machine.
+
+If the tool has to be downloaded and GitHub cannot be reached, the step fails
+with the URL, the reason, and the two ways out: `fluxion tools install <tool>`
+once the network is back, or installing the tool yourself.
+
+`installerVersion` is an assertion rather than a knob: Fluxion holds a digest
+for exactly one release of each tool, so naming another is a validation error
+that says which one it has. Omit it.
+
+**`dry-run` shows the tool's own plan.** For these kinds a dry run executes
+the tool's read-only mode and prints what it says, under the item:
+
+| Kind | Preview command |
+| --- | --- |
+| `nerd-fonts` | `nerd-fonts-installer --config <file> --dry-run` |
+| `dotfiles-apply` | `dotbot --config-file <file> --dry-run` |
+| `binstaller-profile` | `binstaller plan --config <file> …` |
+
+So the preview lists each family and where it is unpacked, each link — and
+each existing file a force-link would remove — and each binary, with the
+symlinks that need `sudo`. A plan the tool refuses (a link whose source does
+not exist, an `only:` naming an unknown tool) fails the item, and `dry-run`
+exits non-zero: the same config is about to be handed to the same tool for
+real. If the tool is neither on `PATH` nor cached, the dry run downloads and
+verifies it into a scratch directory that is removed when the command ends;
+nothing is written under your home. If it cannot be fetched, the item shows
+the command line and `no preview from <tool>: <reason>`, and the dry run does
+not fail on that account. `fluxion plan` is static and shows only that the
+step would run.
+
+**`status`, `diff` and skipping.** Each kind has a probe that reads the same
+plan and checks it against the filesystem:
+
+| Kind | Installed when |
+| --- | --- |
+| `nerd-fonts` | every family's directory in the plan exists and is not empty |
+| `dotfiles-apply` | dotbot's dry run, with `shell` directives left out, has nothing to do |
+| `binstaller-profile` | every executable in the plan exists and is executable, and every symlink — local or `sudo` — points at its target |
+
+A probe sees presence, not versions: binaries from an older revision of a
+binstaller profile satisfy it. What covers that is the config digest. Fluxion
+hashes the referenced file's bytes — and, for binstaller, `only`, `skip`,
+`locked` and `lockFile` — into state when the step succeeds, and a step whose
+digest no longer matches its record runs again whatever the probe says. It
+never parses the file to decide what runs.
+
+When the tool cannot be asked — it cannot be downloaded, it rejects the
+config, or it prints a plan Fluxion does not recognise — the item is `unknown`
+with the reason, never `missing`. A `probeCommand` on the step replaces the
+built-in probe entirely.
+
+### `nerd-fonts`
 
 ```yaml
 - name: nerd-fonts-install
   kind: nerd-fonts
   spec:
     config: ./nerd-fonts.yaml
-    probeCommand: "fc-list | grep -qi JetBrains"
 ```
 
-`config` — or `configPath`, an accepted alias — must be a path to a
-nerd-fonts-installer config. Relative paths resolve against the profile's
-directory. An inline object is rejected: the installer owns that schema, and
-the file is in its format, not Fluxion's.
-
 ```yaml
+# nerd-fonts.yaml — the installer's format
 release: v3.4.0
 destination: ~/.local/share/fonts/NerdFonts
 refresh_font_cache: true
 families: [JetBrainsMono, Hack]
 ```
 
-Fluxion hashes that file's bytes into the phase fingerprint, so editing it
-re-runs the step; it never parses it to decide what runs. Pinning the font
-release is the installer config's job now — Fluxion used to refuse a mutable
-`latest` here, and that check moved with the work.
+Each family is unpacked into its own directory under `destination`, and with
+`refresh_font_cache: true` the installer runs `fc-cache` afterwards. If
+`fc-cache` is not installed it says so and carries on, so put `fontconfig` in
+an earlier packages step.
 
-The step is one item, not one per family. Fluxion cannot see inside the config
-and the installer applies it as a whole, so `probeCommand` is the way to make
-the step skippable.
+The step is one item, not one per family: the installer applies the config as
+a whole, and re-running it downloads every family again, not only a missing
+one. `release: latest` is accepted; Fluxion does not notice a new upstream
+release, only a change to the file.
 
 ### `dotfiles-apply`
 
 ```yaml
-- name: dotfiles-core
+- name: dotfiles
   kind: dotfiles-apply
   spec:
-    config: ~/.dotfiles/install.conf.yaml
-    installerVersion: v0.4.2
-    probeCommand: "test -f ~/.zshrc && test -f ~/.gitconfig"
+    configs:
+      - ~/.dotfiles/install.conf.yaml        # shared
+      - ~/.dotfiles/arch/install.conf.yaml   # overlay for this distribution
 ```
 
-`config` or `configPath` must be a path string; an object is rejected, because
-Dotbot owns that schema. The executor downloads `dotbot-go` from its pinned
-release, extracts the configured binary entry, and runs it with `--config`.
+`config` names one Dotbot config; `configs` names several, applied in the
+order written. Use one or the other. Each config is its own item — run,
+probed and reported separately — and dotbot is invoked once per file, so each
+resolves its link sources from its own directory. That is what lets an overlay
+in a subdirectory link `./file` relative to itself. For an overlay that
+depends on the host, use a second step with a `when`:
 
-`fluxion plan` runs `dotbot plan -c <config> --output json` and `fluxion dry-run`
-runs `dotbot -c <config> --dry-run`, so the preview is Dotbot's own per-link plan
-rather than an opaque command string. Force-linked entries replace matching
-local paths when applied.
+```yaml
+- name: dotfiles-fedora
+  kind: dotfiles-apply
+  when:
+    distribution: fedora
+  spec:
+    config: ~/.dotfiles/fedora/install.conf.yaml
+```
+
+Things worth knowing about dotbot-go, all visible in `fluxion dry-run`:
+
+- With `force: true` a link replaces whatever is at its path. The dry run
+  prints `Would remove ~/.zshrc` before `Would create symlink …` for every
+  file that would be lost.
+- `shell` directives run with `/bin/sh`, not your login shell. zsh-only
+  syntax such as `for i in {1..9}; do; …; done` is a syntax error there, the
+  command fails, dotbot exits 1 and the step fails — after the links have been
+  made. The failure message quotes dotbot's `Command […] failed` lines.
+- `shell` directives have no footprint, so the probe leaves them out. They
+  run whenever dotbot runs for that config — the first time, and again after
+  any edit to the file — and not when the item is skipped as already in place.
+- `create` gives the directory it makes mode 0777 whatever the umask is
+  (dotbot-go v0.4.2; the parents it creates on the way get 0755). Write the
+  entry as a mapping with a `mode:` if that matters: `~/Downloads: {mode: 0755}`.
 
 ### `binstaller-profile`
 
-Delegates binary tool distribution to
-[`binstaller`](https://github.com/worxbend/binstaller). Fluxion does not
-re-declare your tool list: it points at the `BinaryDistributionProfile` you
-already maintain and maps its own verbs onto binstaller's.
+Fluxion maps its own verbs onto binstaller's:
 
 | Fluxion | binstaller |
 | --- | --- |
-| `plan`, `dry-run` | `plan` |
+| `dry-run`, `status`, `diff` | `plan` |
 | `apply` | `apply` |
-| `status`, `diff` | `versions` |
 
-`dry-run` never invokes `apply`, so a preview cannot touch the machine.
+`plan` never installs anything, so a preview cannot touch the machine.
 
 ```yaml
 - name: developer-binaries
@@ -787,30 +871,30 @@ already maintain and maps its own verbs onto binstaller's.
     skip: [zig]                 # optional
     locked: true                # optional; requires lockFile
     lockFile: ~/binstaller.lock.json
-    installerVersion: v0.5.0    # assertion, not a choice — see below
     continueOnError: false
 ```
 
-Resolution order is an installation already on `PATH`, then Fluxion's cache
-under `~/.cache/fluxion/tools`, then a download verified against a SHA-256 held
-in Fluxion's own pinned catalog — not a sidecar served alongside the release,
-which would prove nothing. Fluxion never shadows a `binstaller` you manage
-yourself.
+`only` and `skip` are passed through as repeated `--only` / `--skip`, to the
+plan and the apply alike, so the probe answers for exactly the tools the step
+selects. `locked: true` requires `lockFile`, since a lock without a lock file
+pins nothing; `lockFile` alone is passed through and binstaller ignores it.
+Create the lock with `binstaller lock --config <file> --lock-file <file>`.
 
-`config` must be a path; an inline profile object is rejected, because
-binstaller owns that schema. `locked: true` requires `lockFile`, since a lock
-without a lock file pins nothing — but `lockFile` alone is honoured and passed
-through.
+The step is one item for the whole profile, and binstaller has no notion of
+"already installed": whenever the step runs, every selected tool is
+downloaded and installed again. Skipping an unchanged, intact profile is the
+probe's doing, not binstaller's.
 
-`installerVersion` is an assertion rather than a knob: Fluxion holds a digest
-for exactly one release, so naming another is a validation error that says
-which one it has. Omit it to take the pinned release.
+**Symlinks that need root.** A `symlinks:` entry with `sudo: true` (under
+`policy.allowSudoSymlinks: true`) makes binstaller run `sudo ln -sfn` itself.
+The dry run lists them under `sudo risk`. This is binstaller's own `sudo`, not
+one Fluxion issues: it uses the credential `sudo` already has cached, and when
+there is none and no terminal to ask on it fails that tool with `sudo
+credentials unavailable` and exits non-zero, which fails the step.
 
-Fluxion hashes the referenced config's bytes — and `only`, `skip`, `locked` and
-`lockFile` — into the phase fingerprint, so changing any of them re-runs the
-step. It never parses the file to decide what runs. `fluxion lint` reads it
-best-effort and warns when it does not set `spec.policy.mode: strict` or when
-an entry declares no checksum; `fluxion doctor` checks it exists.
+`fluxion lint` reads the profile best-effort and warns when it does not set
+`spec.policy.mode: strict` or when an entry declares no checksum; `fluxion
+doctor` checks the file exists.
 
 ### `user-groups`
 

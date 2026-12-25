@@ -139,6 +139,15 @@ checksums, mutable URLs, sudo symlinks and `tar.xz`. Fluxion hashes the
 referenced config's bytes so editing it re-runs the step, but never parses it —
 those schemas belong to those tools.
 
+What a delegated step would do, and whether it has been done, is asked of the
+tool instead. `DelegatedToolExecutor#argv` is the one place an invocation is
+built, in two forms: the run, and the tool's read-only plan (`--dry-run`, or
+binstaller's `plan`). `dry-run` executes the plan form and shows its output;
+the probes in `executor/probes/delegated.cr` execute it too and compare what
+it lists with the filesystem. Both get the executable from `ToolBroker#borrow`,
+which never writes the cache: a read-only command that had to download a tool
+keeps it in a scratch directory for the length of the process.
+
 This is a deliberate narrowing. Fluxion used to carry a `binary-downloads` kind
 with its own download, signature and archive handling; one bootstrapper
 reimplementing a package manager badly is worse than delegating to a tool whose

@@ -1,0 +1,43 @@
+# Every binstaller and nerd-fonts config shipped under examples/, handed to
+# the real tools' own plan. The example profiles only point at these files;
+# nothing in Fluxion reads them, so a file in a schema binstaller does not
+# accept validated, linted and looked fine until someone applied it.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tools-shipped-example-configs
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: examples
+      steps:
+        - name: binstaller-system-bootstrap-fedora
+          kind: binstaller-profile
+          spec:
+            config: ../../../examples/binstaller/system-bootstrap-fedora.yaml
+        - name: binstaller-workstation-arch
+          kind: binstaller-profile
+          spec:
+            config: ../../../examples/binstaller/workstation-arch.yaml
+        - name: binstaller-workstation-opensuse-tumbleweed
+          kind: binstaller-profile
+          spec:
+            config: ../../../examples/binstaller/workstation-opensuse-tumbleweed.yaml
+        - name: binstaller-workstation-ubuntu
+          kind: binstaller-profile
+          spec:
+            config: ../../../examples/binstaller/workstation-ubuntu.yaml
+        - name: nerd-fonts-example-fedora
+          kind: nerd-fonts
+          spec:
+            config: ../../../examples/nerd-fonts/example-fedora.yaml
+        - name: nerd-fonts-system-bootstrap-fedora
+          kind: nerd-fonts
+          spec:
+            config: ../../../examples/nerd-fonts/system-bootstrap-fedora.yaml
+        - name: nerd-fonts-workstation-ubuntu
+          kind: nerd-fonts
+          spec:
+            config: ../../../examples/nerd-fonts/workstation-ubuntu.yaml

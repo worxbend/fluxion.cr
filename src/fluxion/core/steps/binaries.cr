@@ -11,14 +11,20 @@ module Fluxion
     MISSING_CONFIG = "\0missing"
 
     def content_digest : String?
-      path = config
       digest = Digest::SHA256.new
       # A missing config digests as its absence rather than as "no digest".
       # Returning nil would make `Recorder#recorded` skip the comparison and
       # report the step still installed, which is the opposite of what a
       # vanished config means.
-      body = File.file?(path) ? File.read(path) : MISSING_CONFIG
-      append(digest, "config", body)
+      #
+      # Every config of the step, in order: a step that applies a list reads
+      # them all, and reordering an overlay changes which link wins. One
+      # config frames exactly as it did before lists existed, so state written
+      # by an earlier release still matches.
+      delegated_configs.each do |path|
+        body = File.file?(path) ? File.read(path) : MISSING_CONFIG
+        append(digest, "config", body)
+      end
       # The knobs that change what the delegate is asked to do live on the step,
       # not in the item key (which is the config path) and not in the file. A
       # digest over the file alone left `only:`, `skip:`, `locked:` and
@@ -49,6 +55,10 @@ module Fluxion
 
     def delegated_config : String?
       config
+    end
+
+    def delegated_configs : Array(String)
+      [config]
     end
   end
 
@@ -156,22 +166,40 @@ module Fluxion
   end
 
   # `type: dotbot` — apply dotfiles with `dotbot-go`.
+  #
+  # One config, or a list applied in order. The list is how a dotfiles
+  # repository is really laid out: a shared config at the root and overlays
+  # beside it, each resolving its link sources from its own directory. Every
+  # config is its own item — run, probed and reported separately — because
+  # dotbot is invoked once per file, and "the overlay is missing two links" is
+  # a different answer from "the dotfiles are not applied".
   class DotbotStep < Step
     include DelegatedConfig
     DEFAULT_INSTALLER_VERSION = "v0.4.2"
 
-    getter config : String
+    getter configs : Array(String)
     getter installer_version : String
 
     def initialize(
       name : String,
-      @config : String,
+      config : String | Array(String),
       @installer_version : String = DEFAULT_INSTALLER_VERSION,
       description : String? = nil,
       continue_on_error : Bool = false,
       probe_command : String? = nil,
     )
+      @configs = config.is_a?(String) ? [config] : config
+      raise ArgumentError.new("a dotbot step needs at least one config") if @configs.empty?
       super(name, description, continue_on_error, probe_command)
+    end
+
+    # The first config: what a single-config step has always answered with.
+    def config : String
+      @configs.first
+    end
+
+    def delegated_configs : Array(String)
+      @configs
     end
 
     def kind : String
@@ -182,12 +210,17 @@ module Fluxion
       ItemType::Dotbot
     end
 
+    # A lone config is shown under the step's name, as it always was. Several
+    # are shown by path: three lines all reading "dotfiles" say nothing about
+    # which of them is the one that drifted.
     def items : Array(ItemRef)
-      [item(@config, "dotfiles", @name)]
+      return [item(config, "dotfiles", @name)] if @configs.size == 1
+      @configs.map { |path| item(path, "dotfiles", path) }
     end
 
     def summary : String
-      "dotfiles from #{@config}"
+      return "dotfiles from #{config}" if @configs.size == 1
+      "dotfiles from #{@configs.size} configs, starting with #{config}"
     end
   end
 

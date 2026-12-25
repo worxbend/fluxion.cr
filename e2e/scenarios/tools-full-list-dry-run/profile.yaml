@@ -1,0 +1,22 @@
+# The owner's whole lists, unmodified: all 12 binstaller tools and all 42 font
+# families. Only previewed — applying them is half a gigabyte of downloads —
+# which is exactly the case a dry run exists for.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tools-full-list-dry-run
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: tools
+      steps:
+        - name: developer-binaries
+          kind: binstaller-profile
+          spec:
+            config: ./binstaller.yaml
+        - name: nerd-fonts
+          kind: nerd-fonts
+          spec:
+            config: ./nerd-fonts.yaml

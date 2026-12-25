@@ -217,6 +217,36 @@ the state file format.
 Consult them before changing anything user-visible. They are the reason this
 implementation can claim parity rather than merely resemblance.
 
+## Moving a delegated tool to a new release
+
+`KnownTools` in `src/fluxion/executor/executors/tools.cr` pins one release of
+`dotbot-go`, `nerd-fonts-installer` and `binstaller`, with the SHA-256 of each
+platform's release asset. Nothing refreshes those by itself, on purpose: the
+digests are the trust anchor, so a new one is a reviewed change.
+
+1. Download the new release's assets for `linux-amd64` and `linux-arm64` and
+   take their `sha256sum`. Compare with the `.sha256` the release publishes,
+   and read the release notes for changed flags or output.
+2. Update the version constant on the step class
+   (`DotbotStep::DEFAULT_INSTALLER_VERSION` and its siblings in
+   `src/fluxion/core/steps/binaries.cr`) and the asset names and digests in
+   `KnownTools`.
+3. Run the scenarios that use the real tools:
+
+   ```bash
+   ./dev e2e tools-resolution-order tools-binstaller-profile tools-nerd-fonts \
+             tools-dotfiles-overlay tools-full-list-dry-run
+   ```
+
+   `tools-resolution-order` installs all three from the live release, so a
+   wrong digest fails there. The others fail if a flag was renamed, or if the
+   plan output the probes read (`executor/probes/delegated.cr`) changed shape
+   — in which case `status` reports `unknown … printed a plan Fluxion could
+   not read`, and the patterns in that file need the new wording.
+
+A user who needs a newer tool before Fluxion pins it can put it on `PATH`;
+that copy wins.
+
 ## Releasing
 
 Tag a version and push it. The release workflow builds a static Linux binary

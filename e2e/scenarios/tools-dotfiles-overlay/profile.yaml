@@ -1,0 +1,31 @@
+# The owner's dotfiles, applied the way system-bootstrap/scripts/
+# apply-dotfiles.sh applies them: the shared configs first, then the overlay
+# for this distribution, each resolving its links from its own directory.
+#
+# The configs are copies of the real install.conf.yaml files; the tree they
+# link is a fixture with the same paths. setup.sh puts it at
+# ~/system-bootstrap, so the profile names it the way a real one would.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-tools-dotfiles-overlay
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: dotfiles
+      steps:
+        - name: dotfiles
+          kind: dotfiles-apply
+          spec:
+            configs:
+              - ~/system-bootstrap/.files/install.conf.yaml
+              - ~/system-bootstrap/.files/niri.conf.yaml
+              - ~/system-bootstrap/.files/arch/install.conf.yaml
+        - name: fedora-overlay
+          kind: dotfiles-apply
+          when:
+            distribution: fedora
+          spec:
+            config: ~/system-bootstrap/.files/fedora/install.conf.yaml

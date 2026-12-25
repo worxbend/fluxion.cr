@@ -117,6 +117,33 @@ private def with_cache_home(& : String ->) : Nil
 end
 
 describe Fluxion::Executor::ToolBroker do
+  describe "#borrow" do
+    it "hands over a verified copy without touching the cache" do
+      # `dry-run` and `status` need the tool and must leave the host alone.
+      with_directory do |directory|
+        archive, digest = build_archive(directory, "dotbot")
+        # A name of its own: borrowed tools are kept for the process.
+        spec = tool_spec(digest).copy_with(name: "dotbot-borrowed-#{Random::Secure.hex(4)}")
+        spec = spec.copy_with(digests: {spec.asset(ARCHITECTURE) => digest})
+
+        with_cache_home do |cache_home|
+          transport = Fluxion::Executor::FakeHttpTransport.new
+            .on(spec.url(ARCHITECTURE), File.read(archive))
+          broker = FakeToolBroker.new(transport)
+
+          first = broker.borrow(spec) { |path| File.read(path).should eq(TOOL_BODY); path }
+          second = broker.borrow(spec, &.itself)
+
+          first.should_not start_with(cache_home)
+          Dir.children(cache_home).should be_empty
+          # One download for the whole process, however many items ask.
+          second.should eq(first)
+          transport.requested.size.should eq(1)
+        end
+      end
+    end
+  end
+
   describe "#install" do
     it "publishes the tool into the cache even when the workspace is on another filesystem" do
       with_directory do |directory|
@@ -132,6 +159,41 @@ describe Fluxion::Executor::ToolBroker do
           path.should start_with(cache_home)
           File.read(path).should eq(TOOL_BODY)
           (File.info(path).permissions.value & 0o777).should eq(0o700)
+        end
+      end
+    end
+
+    it "leaves nothing in the cache when the download fails" do
+      # An empty `tools/dotbot/v…/` directory is what a failed fetch used to
+      # leave, which reads as a half-installed tool to anyone looking.
+      with_directory do |directory|
+        _, digest = build_archive(directory, "dotbot")
+        spec = tool_spec(digest)
+
+        with_cache_home do |cache_home|
+          broker = FakeToolBroker.new(Fluxion::Executor::FakeHttpTransport.new)
+
+          error = expect_raises(Fluxion::ExecutionError) { broker.install(spec) }
+          error.message.not_nil!.should contain("fluxion tools install dotbot")
+          Dir.exists?(File.join(cache_home, "fluxion", "tools", spec.name)).should be_false
+        end
+      end
+    end
+
+    it "does not offer a way around a digest mismatch" do
+      # Bytes that are not the pinned release are a trust failure, and "put
+      # your own copy on PATH" would be the wrong thing to say about one.
+      with_directory do |directory|
+        archive, _ = build_archive(directory, "dotbot")
+        spec = tool_spec("0" * 64)
+
+        with_cache_home do
+          transport = Fluxion::Executor::FakeHttpTransport.new
+            .on(spec.url(ARCHITECTURE), File.read(archive))
+
+          error = expect_raises(Fluxion::TrustError) { FakeToolBroker.new(transport).install(spec) }
+          error.message.not_nil!.should contain("Checksum mismatch")
+          error.message.not_nil!.should_not contain("on PATH")
         end
       end
     end

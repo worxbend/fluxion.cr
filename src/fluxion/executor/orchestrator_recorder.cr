@@ -96,6 +96,48 @@ module Fluxion::Executor
         InstallationStatus::InstalledFromState.new(item.key, record.completed_at, record.version)
       end
 
+      # Whether the item was applied from different input than it has now: a
+      # record exists, and the digest of what decides the step's work — see
+      # `Step#content_digest` — is no longer the one recorded with it.
+      #
+      # Asked in every mode, unlike `recorded`. That one decides whether state
+      # may stand in for a probe; this one is evidence a probe cannot have.
+      def outdated?(item : StepItem) : Bool
+        expected = item.step.try(&.content_digest)
+        return false unless expected
+
+        record = document.try(&.find(item.step_name, item.key, item.item_type.json_name))
+        !record.nil? && record.checksum != expected
+      end
+
+      # Remembers the input an item was found already satisfied under.
+      #
+      # A machine set up before Fluxion — by hand, or by the scripts a profile
+      # replaces — passes every probe on the first apply, so nothing runs and
+      # nothing was recorded. The next edit to the delegated config then had no
+      # record to be `outdated?` against, and the probe, still satisfied by
+      # the old binaries, skipped it for good. Only steps with a
+      # `content_digest` need this: for the rest the probe is the whole answer.
+      def item_adopted(item : StepItem) : Nil
+        return unless recording?
+        digest = item.step.try(&.content_digest)
+        return unless digest
+
+        document.try do |state|
+          next if state.find(item.step_name, item.key, item.item_type.json_name)
+          state.record(State::ItemRecord.new(
+            profile: @options.profile_name,
+            step: item.step_name,
+            item_key: item.key,
+            item_type: item.item_type.json_name,
+            completed_at: Time.utc,
+            version: nil,
+            checksum: digest,
+          ))
+          @dirty = true
+        end
+      end
+
       def item_succeeded(item : StepItem, result : StepResult::Success) : Nil
         return unless recording?
         return if rechecked_every_run?(item)

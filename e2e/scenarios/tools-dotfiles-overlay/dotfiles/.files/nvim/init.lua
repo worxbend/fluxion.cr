@@ -1,0 +1,1 @@
+# fixture: nvim/init.lua

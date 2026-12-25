@@ -66,6 +66,9 @@ module Fluxion::Executor
         SystemdUnitProbe.new,
         SystemSettingProbe.new,
         UserGroupProbe.new,
+        DotbotProbe.new,
+        NerdFontsProbe.new,
+        BinstallerProbe.new,
         ConfiguredProbeCommand.new,
       ] of Probe)
     end

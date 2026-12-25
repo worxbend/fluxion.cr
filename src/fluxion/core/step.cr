@@ -141,6 +141,12 @@ module Fluxion
       nil
     end
 
+    # Every config the step hands over, in the order it applies them. One
+    # entry for most delegating kinds; `dotfiles-apply` may list several.
+    def delegated_configs : Array(String)
+      delegated_config.try { |config| [config] } || [] of String
+    end
+
     # One-line summary for `plan` and `list`.
     def summary : String
       Text.pluralize(items.size, "item")

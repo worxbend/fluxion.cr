@@ -1,0 +1,12 @@
+# Trimmed from the real niri.conf.yaml: a second shared config, applied with
+# install.conf.yaml and from the same base directory.
+- defaults:
+    link:
+      relink: true
+      create: true
+      force: true
+
+- link:
+    ~/.config/niri/config.kdl: .config/niri/config.kdl
+    ~/.config/niri/dms/colors.kdl: .config/niri/dms/colors.kdl
+    ~/.config/mimeapps.list: .config/mimeapps.list

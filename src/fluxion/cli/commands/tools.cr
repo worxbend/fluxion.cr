@@ -119,6 +119,13 @@ module Fluxion::CLI
         return ExitCode::Success
       end
 
+      # Already fetched and verified. Downloading it again would only be a
+      # way to fail on a machine that has since gone offline.
+      if resolution.source.cache?
+        puts "#{Style.green(Symbols.success)} #{spec.name} #{spec.version} is already cached at #{resolution.path}"
+        return ExitCode::Success
+      end
+
       path = broker.install(spec)
       puts "#{Style.green(Symbols.success)} #{spec.name} #{spec.version} installed at #{path}"
       ExitCode::Success

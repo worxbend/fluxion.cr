@@ -1,0 +1,22 @@
+apiVersion: binstaller.io/v1alpha1
+kind: BinaryDistributionProfile
+metadata:
+  name: refused
+spec:
+  policy:
+    mode: developer
+    appsDir: ${HOME}/.apps
+  versions:
+    kind: v0.31.0
+  plan:
+    - name: kind
+      kind: binary-tool
+      spec:
+        versionRef: kind
+        installDir: ${appsDir}/kind/bin
+        download:
+          url: https://kind.sigs.k8s.io/dl/${version}/kind-linux-amd64
+          filename: kind
+        executables:
+          - path: kind
+            mode: "0755"

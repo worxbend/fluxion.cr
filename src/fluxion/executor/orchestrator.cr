@@ -338,7 +338,7 @@ module Fluxion::Executor
         batch = plan_batch(step, item, executor, later)
 
         if @options.read_only?
-          preview = batch ? StepResult::DryRun.new(item.key, batch[0].preview) : executor.preview(step, item)
+          preview = batch ? StepResult::DryRun.new(item.key, batch[0].preview) : preview_item(step, item, executor)
           @batch.cover(batch[1]) if batch
           return completed(step.name, item.key, preview)
         end
@@ -373,6 +373,17 @@ module Fluxion::Executor
         result
       end
 
+      # A kind that delegates its plan runs the delegate's read-only mode here,
+      # so its lines reach the listener the way a real run's would. A plan the
+      # delegate refuses comes back as a failure, like any other failed item.
+      private def preview_item(step : Step, item : StepItem, executor : StepExecutor) : StepResult
+        executor.preview(step, item, @runner) do |line|
+          @listener.on_event(ExecutionEvent.item_output(step.name, item.key, line))
+        end
+      rescue error : Error
+        StepResult::Failure.new(item.key, error.message || error.class.name, 1)
+      end
+
       # Announces an item's outcome and hands it back, so the callers above read
       # as "this is what happened" rather than as three lines of event plumbing
       # repeated once per branch.
@@ -399,9 +410,18 @@ module Fluxion::Executor
         if recorded = @recorder.recorded(item)
           return recorded
         end
+        # A probe says what is on the host, not whether it is what the profile
+        # now asks for. For a step whose work is decided by a file — a
+        # binstaller profile, a dotbot config — the binaries from the old
+        # version of that file satisfy any probe, so an edit recorded as
+        # pending has to run whatever the probe would say.
+        return if @recorder.outdated?(item)
 
         status = probe(item)
-        status.installed? ? status : nil
+        return unless status.installed?
+
+        @recorder.item_adopted(item)
+        status
       end
 
       # A step's own `probeCommand` answers for the whole step, so it is asked

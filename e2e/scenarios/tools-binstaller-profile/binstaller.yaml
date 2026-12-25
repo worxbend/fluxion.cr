@@ -1,0 +1,116 @@
+apiVersion: binstaller.io/v1alpha1
+kind: BinaryDistributionProfile
+metadata:
+  name: developer-binaries
+  labels:
+    platform: linux-amd64
+    source: system-bootstrap
+spec:
+  policy:
+    mode: developer
+    appsDir: ${HOME}/.apps
+    continueOnError: true
+    allowSudoSymlinks: true
+
+  # Pinned tools use static versions; the rest resolve dynamically at apply time.
+  versions:
+    kind: v0.31.0
+    dotbot: v0.4.2
+    lazygit: "0.61.0"
+    neovim:
+      dynamic:
+        type: latest-url
+
+  plan:
+    - name: kind
+      kind: binary-tool
+      description: Kubernetes in Docker
+      spec:
+        versionRef: kind
+        installDir: ${appsDir}/kind/bin
+        download:
+          url: https://kind.sigs.k8s.io/dl/${version}/kind-linux-amd64
+          filename: kind
+        executables:
+          - path: kind
+            mode: "0755"
+
+    - name: neovim
+      kind: binary-tool
+      description: Hyperextensible Vim-based text editor
+      spec:
+        versionRef: neovim
+        installDir: ${appsDir}/neovim
+        download:
+          url: https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz
+          filename: neovim.tar.gz
+          archive:
+            type: tar.gz
+            extract:
+              directories:
+                - from: nvim-linux-x86_64
+                  to: .
+        executables:
+          - path: bin/nvim
+            mode: "0755"
+        symlinks:
+          - path: bin/neovim
+            target: ${installDir}/bin/nvim
+          - path: bin/vim
+            target: ${installDir}/bin/nvim
+          - path: /usr/local/bin/nvim
+            target: ${installDir}/bin/nvim
+            sudo: true
+          - path: /usr/local/bin/neovim
+            target: ${installDir}/bin/nvim
+            sudo: true
+          - path: /usr/local/bin/vim
+            target: ${installDir}/bin/nvim
+            sudo: true
+          - path: /usr/bin/nvim
+            target: ${installDir}/bin/nvim
+            sudo: true
+          - path: /usr/bin/neovim
+            target: ${installDir}/bin/nvim
+            sudo: true
+
+    - name: lazygit
+      kind: binary-tool
+      description: Terminal UI for git
+      spec:
+        versionRef: lazygit
+        installDir: ${appsDir}/lazygit
+        download:
+          url: https://github.com/jesseduffield/lazygit/releases/download/v${version}/lazygit_${version}_Linux_x86_64.tar.gz
+          filename: lazygit.tar.gz
+          archive:
+            type: tar.gz
+            extract:
+              files:
+                - from: lazygit
+                  to: bin/lazygit
+        executables:
+          - path: bin/lazygit
+            mode: "0755"
+        symlinks:
+          - path: bin/lzg
+            target: ${installDir}/bin/lazygit
+
+    - name: dotbot
+      kind: binary-tool
+      description: Dotfiles bootstrapper (dotbot-go)
+      spec:
+        versionRef: dotbot
+        installDir: ${appsDir}/dotbot
+        download:
+          url: https://github.com/worxbend/dotbot-go/releases/download/${version}/dotbot-linux-amd64.tar.gz
+          filename: dotbot.tar.gz
+          archive:
+            type: tar.gz
+            extract:
+              files:
+                - from: dotbot
+                  to: bin/dotbot
+        executables:
+          - path: bin/dotbot
+            mode: "0755"

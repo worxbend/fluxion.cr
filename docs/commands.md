@@ -207,6 +207,12 @@ fluxion dry-run -c workstation.yaml
 A separate command rather than a flag alias, because it is the one people
 reach for first and it should not be one character away from a real run.
 
+For the kinds that delegate to another tool — `dotfiles-apply`, `nerd-fonts`,
+`binstaller-profile` — the dry run executes that tool's own read-only plan and
+prints it under the item: every link and every file a force-link would
+replace, every font family, every binary and `sudo` symlink. A plan the tool
+rejects fails the item and the command exits non-zero.
+
 ## `plan`
 
 The execution plan, without touching the host.
@@ -426,10 +432,22 @@ fluxion tools install binstaller
 ```
 
 `list` shows each tool's pinned version and where it would come from: a copy
-already on `PATH`, Fluxion's cache, or a download.
+already on `PATH`, Fluxion's cache (`~/.cache/fluxion/tools`), or a download.
+`--format json` gives the same as `tools[].source`: `path`, `cache` or
+`download`.
+
+`install <tool>` downloads the pinned release, verifies it against the digest
+Fluxion carries, and puts it in the cache. It does nothing when the tool is on
+`PATH` or already cached, so it is safe to run again and works offline once
+the tool is there. `apply` does the same on first use; `install` is for doing
+it ahead of time, on a machine that will be offline later.
 
 A tool already on `PATH` is used as-is and never replaced. Fluxion is a
 bootstrapper, not a package manager for other people's tools.
+
+`dry-run`, `status` and `diff` need the tools too, to show and check their
+plans. They never write the cache: a tool that is neither on `PATH` nor cached
+is downloaded to a scratch directory for the length of the command.
 
 ## `generate`
 

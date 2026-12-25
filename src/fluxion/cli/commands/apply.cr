@@ -84,7 +84,9 @@ module Fluxion::CLI
       end
 
       header(profile, options)
-      reporter = Reporter.new(@output, @stream_output)
+      # A preview always shows what it was told: the only output a dry run
+      # produces is a delegated tool's own plan, and that plan is the preview.
+      reporter = Reporter.new(@output, @stream_output || options.read_only?)
       summary = orchestrator.run(profile, options, reporter, cancellation)
       reporter.print_summary(summary)
 

@@ -352,6 +352,20 @@ describe Fluxion::Executor::Orchestrator do
       runner.ran?("install -y git").should be_false
     end
 
+    it "still asks for the logout a phase with tolerated failures needs, without calling it completed" do
+      with_store do |store|
+        failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)
+        subject = profile([phase("session", [packages("tools", "zsh", "broken")] of Fluxion::Step,
+          restart: Fluxion::RestartPolicy::PromptLogout.new("Log out."))])
+        summary, _, _ = run(subject, failing, store: store)
+
+        summary.logout_required?.should be_true
+        summary.ok?.should be_false
+        store.load("default")
+          .phase_completed?("session", Fluxion::State::Fingerprint.of(subject.phases.first)).should be_false
+      end
+    end
+
     it "does not record a phase with tolerated failures as completed" do
       with_store do |store|
         failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)

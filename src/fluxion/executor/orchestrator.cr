@@ -99,6 +99,7 @@ module Fluxion::Executor
         @summary = RunSummary.new
         @batch = StepBatch.new([] of StepItem)
         @phase_changed_host = false
+        @phase_tolerated_failures = false
       end
 
       def walk(profile : Profile, phases : Array(Phase)) : RunSummary
@@ -180,9 +181,13 @@ module Fluxion::Executor
             @listener.on_event(ExecutionEvent.phase_failed(phase.name))
             next
           in PhaseOutcome::LogoutRequired
-            # The phase ran to the end, so it is recorded as completed like any
-            # other: the documented contract of `prompt-logout`.
-            @recorder.phase_completed(phase, fingerprint)
+            # The phase ran to the end, so it is recorded like any other that
+            # did — completed, unless it carried failures it tolerated.
+            if @phase_tolerated_failures
+              @recorder.phase_failed(phase, fingerprint)
+            else
+              @recorder.phase_completed(phase, fingerprint)
+            end
             @summary.logout_required = true
             stop_before_next(phases, phase)
             break
@@ -290,15 +295,15 @@ module Fluxion::Executor
       # development and dotfiles phases from being attempted at all.
       private def run_phase(phase : Phase) : PhaseOutcome
         @listener.on_event(ExecutionEvent.phase_started(phase.name))
-        tolerated = false
         failed = false
         @phase_changed_host = false
+        @phase_tolerated_failures = false
 
         phase.steps.each do |step|
           return PhaseOutcome::Cancelled if @cancellation.cancelled?
 
           if step.is_a?(InterruptStep)
-            case checkpoint(step, failed || tolerated)
+            case checkpoint(step, failed || @phase_tolerated_failures)
             in Checkpoint::Passed  then next
             in Checkpoint::Stopped then return PhaseOutcome::Halted
             in Checkpoint::Refused then return PhaseOutcome::Failed
@@ -330,7 +335,7 @@ module Fluxion::Executor
           if required?(step) || !phase.continue_on_step_error?
             failed = true
           else
-            tolerated = true
+            @phase_tolerated_failures = true
           end
           return PhaseOutcome::Failed unless phase.continue_on_step_error?
         end
@@ -353,7 +358,7 @@ module Fluxion::Executor
           return PhaseOutcome::LogoutRequired
         end
 
-        tolerated ? PhaseOutcome::Degraded : PhaseOutcome::Completed
+        @phase_tolerated_failures ? PhaseOutcome::Degraded : PhaseOutcome::Completed
       end
 
       # Whether a failure in this step fails its phase. A kind nothing can

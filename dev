@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# The one command surface for working on Fluxion. Everything runs in Docker:
+# the host needs bash, docker and coreutils, and no Crystal toolchain.
+#
+#   ./dev help
+#
+# Safe to run from several git worktrees at once. Nothing here uses a fixed
+# container name; the compiler cache, the installed shards and the image that
+# carries the built binary are all keyed by the worktree's path, and the
+# source tree is mounted read-only.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=e2e/lib/host.sh
+source "$ROOT/e2e/lib/host.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: ./dev <command> [args]
+
+Checks (the Crystal toolchain runs in crystallang/crystal:1.21.0-alpine)
+  fmt [--fix]          crystal tool format --check src spec   (--fix rewrites)
+  lint [ARGS]          ameba src spec
+  spec [ARGS]          crystal spec, e.g. ./dev spec spec/executor -e "pacman"
+  build                static fluxion binary at .dev/bin/fluxion
+  check                fmt + lint + spec + build, stopping at the first failure
+  shellcheck           shellcheck over ./dev and e2e/ (in a container)
+
+End to end (real pacman, real sudo, in throwaway CachyOS containers)
+  e2e [OPTS] [NAME...] run scenarios from e2e/scenarios; all of them by default
+        -j, --jobs N     scenarios in parallel            [default: 4]
+        --os OS          cachyos | arch                   [default: cachyos]
+        --no-build       reuse .dev/bin/fluxion as it is
+        --keep           leave a failed scenario's container running
+        --list           print scenario names and exit
+  e2e-shell [--systemd] [--os OS] [NAME]
+                       interactive shell in a fresh scenario container
+  e2e-image [--os OS] [--refresh]
+                       build the target image and print its id
+
+Everything
+  all                  check + e2e
+  fluxion ARGS         run the built binary in a throwaway container, with the
+                       repo mounted read-only at /repo (cwd /repo)
+  clean                remove this worktree's volume, images and .dev/
+  clean --all          also the shared caches and every fluxion-e2e image
+  help                 this text
+
+Environment
+  FLUXION_E2E_OS            default for --os
+  FLUXION_E2E_JOBS          default for --jobs
+  FLUXION_E2E_REFRESH       cache-busting stamp for the base image's
+                            `pacman -Syu` layer [default: the ISO week]
+  FLUXION_CRYSTAL_IMAGE     toolchain image
+EOF
+}
+
+# --- toolchain ---------------------------------------------------------------
+
+# Runs a script in the toolchain container as the invoking user, so nothing
+# under .dev/ ends up owned by root. `/src` is read-only on purpose: a spec or
+# a build step that writes into the tree would race with a neighbouring run.
+toolchain() {
+  local mode=ro
+  if [[ "${1:-}" == "--rw" ]]; then
+    mode=rw
+    shift
+  fi
+  local script=$1
+  shift
+
+  ensure_volume "$DEV_VOLUME"
+  ensure_volume "$SHARDS_VOLUME"
+  mkdir -p "$DEV_OUT/bin"
+
+  # The invoking uid has no account in the toolchain image, and code that
+  # asks the OS who it is (Path.home with HOME unset, for one) fails without
+  # one. Rewritten every time, atomically: it is two lines.
+  printf 'root:x:0:0:root:/root:/bin/sh\ndev:x:%s:%s:dev:/cache/home:/bin/sh\n' \
+    "$(id -u)" "$(id -g)" >"$DEV_OUT/.passwd.$$"
+  mv -f "$DEV_OUT/.passwd.$$" "$DEV_OUT/passwd"
+
+  local tty=()
+  [[ -t 1 ]] && tty=(-t)
+
+  docker run --rm --init "${tty[@]}" \
+    --label fluxion-e2e=1 --label "fluxion-e2e.worktree=$WORKTREE_ID" \
+    --user "$(id -u):$(id -g)" \
+    -e HOME=/cache/home \
+    -e CRYSTAL_CACHE_DIR=/cache/crystal \
+    -e SHARDS_CACHE_PATH=/shards-cache \
+    -e SHARDS_INSTALL_PATH=/cache/lib \
+    -e CRYSTAL_PATH=/cache/lib:/usr/share/crystal/src \
+    -e TERM="${TERM:-dumb}" \
+    -v "$DEV_VOLUME:/cache" \
+    -v "$SHARDS_VOLUME:/shards-cache" \
+    -v "$ROOT:/src:$mode" \
+    -v "$DEV_OUT:/out" \
+    -v "$DEV_OUT/passwd:/etc/passwd:ro" \
+    -w /src \
+    "$CRYSTAL_IMAGE" sh -euc "$script" sh "$@"
+}
+
+# Installs the shards into the worktree's volume, once per shard.lock. The
+# shards git cache is shared by every worktree, so the install holds a lock on
+# it; everything after reads only this worktree's own copy.
+# shellcheck disable=SC2016  # expanded by the shell in the container
+DEPS='
+mkdir -p /cache/home /cache/bin /cache/locks
+want="$(sha256sum shard.lock shard.yml | sha256sum | cut -c1-16)"
+if [ "$(cat /cache/lib.stamp 2>/dev/null || true)" != "$want" ]; then
+  flock /shards-cache/.lock \
+    shards install --frozen --skip-postinstall --skip-executables >&2
+  echo "$want" > /cache/lib.stamp
+  rm -f /cache/bin/ameba
+fi
+'
+
+cmd_fmt() {
+  if [[ "${1:-}" == "--fix" ]]; then
+    toolchain --rw 'crystal tool format src spec'
+  else
+    toolchain 'crystal tool format --check src spec'
+  fi
+}
+
+cmd_lint() {
+  toolchain "$DEPS"'
+if [ ! -x /cache/bin/ameba ]; then
+  flock /cache/locks/ameba \
+    crystal build /cache/lib/ameba/src/cli.cr -o /cache/bin/ameba >&2
+fi
+if [ "$#" -eq 0 ]; then set -- src spec; fi
+/cache/bin/ameba --no-color "$@"
+' "$@"
+}
+
+cmd_spec() {
+  # One compile at a time per worktree: `crystal spec` always writes the same
+  # object files into the cache, and two of them at once corrupt each other.
+  toolchain "$DEPS"'
+flock /cache/locks/spec crystal spec --no-color "$@"
+' "$@"
+}
+
+# A static musl binary, as the release workflow builds, so the one artefact
+# runs on Arch, CachyOS and anything else with no runtime dependency. Not
+# --release: an incremental debug build takes seconds, and the e2e suite is
+# testing behaviour, not speed.
+cmd_build() {
+  toolchain "$DEPS"'
+flock /cache/locks/build sh -euc "
+  crystal build src/main.cr -o /cache/bin/fluxion --static --error-on-warnings
+  cp /cache/bin/fluxion /out/bin/.fluxion.\$\$
+  mv -f /out/bin/.fluxion.\$\$ /out/bin/fluxion
+"
+' >&2
+  echo "$DEV_OUT/bin/fluxion"
+}
+
+cmd_check() {
+  step "fmt" cmd_fmt
+  step "lint" cmd_lint
+  step "spec" cmd_spec
+  step "build" cmd_build
+}
+
+cmd_shellcheck() {
+  docker run --rm --label fluxion-e2e=1 -v "$ROOT:/src:ro" -w /src \
+    koalaman/shellcheck-alpine:stable \
+    sh -c 'shellcheck -x dev e2e/run.sh e2e/lib/*.sh && shellcheck --shell=bash --exclude=SC2034 e2e/scenarios/*/*.sh e2e/scenarios/*/scenario.conf'
+}
+
+step() {
+  local name=$1
+  shift
+  local started=$SECONDS
+  printf '\n==> %s\n' "$name" >&2
+  "$@"
+  printf '==> %s ok (%ss)\n' "$name" "$((SECONDS - started))" >&2
+}
+
+# --- everything else ---------------------------------------------------------
+
+cmd_fluxion() {
+  [[ -x "$DEV_OUT/bin/fluxion" ]] || cmd_build >/dev/null
+  local image
+  image="$(e2e_image "${FLUXION_E2E_OS:-cachyos}")"
+  local tty=()
+  [[ -t 0 && -t 1 ]] && tty=(-it)
+  docker run --rm "${tty[@]}" --label fluxion-e2e=1 \
+    --user tester -w /repo -v "$ROOT:/repo:ro" \
+    "$image" fluxion "$@"
+}
+
+cmd_clean() {
+  local all=false
+  [[ "${1:-}" == "--all" ]] && all=true
+
+  # Only ever things this harness created: every one of them carries the
+  # fluxion-e2e label, and that label is the whole selector.
+  local ids
+  if $all; then
+    ids="$(docker ps -aq --filter label=fluxion-e2e=1)"
+  else
+    ids="$(docker ps -aq --filter label=fluxion-e2e=1 --filter "label=fluxion-e2e.worktree=$WORKTREE_ID")"
+  fi
+  # shellcheck disable=SC2086
+  [[ -n "$ids" ]] && docker rm -f $ids >/dev/null
+
+  if $all; then
+    ids="$(docker images -q --filter label=fluxion-e2e=1 | sort -u)"
+  else
+    ids="$(docker images -q --filter label=fluxion-e2e=1 --filter "label=fluxion-e2e.worktree=$WORKTREE_ID" | sort -u)"
+  fi
+  # shellcheck disable=SC2086
+  [[ -n "$ids" ]] && docker rmi -f $ids >/dev/null
+
+  docker volume rm -f "$DEV_VOLUME" >/dev/null
+  if $all; then
+    ids="$(docker volume ls -q --filter label=fluxion-e2e=1)"
+    # shellcheck disable=SC2086
+    [[ -n "$ids" ]] && docker volume rm -f $ids >/dev/null
+  fi
+  rm -rf "$DEV_OUT"
+  echo "clean" >&2
+}
+
+main() {
+  local command=${1:-help}
+  shift || true
+
+  case "$command" in
+    fmt) cmd_fmt "$@" ;;
+    lint) cmd_lint "$@" ;;
+    spec) cmd_spec "$@" ;;
+    build) cmd_build "$@" ;;
+    check) cmd_check ;;
+    shellcheck) cmd_shellcheck ;;
+    e2e) exec "$ROOT/e2e/run.sh" "$@" ;;
+    e2e-shell) exec "$ROOT/e2e/run.sh" --shell "$@" ;;
+    e2e-image)
+      local os=${FLUXION_E2E_OS:-cachyos}
+      while (($#)); do
+        case "$1" in
+          --os) os=$2; shift 2 ;;
+          --refresh) FLUXION_E2E_REFRESH="$(date +%s)"; export FLUXION_E2E_REFRESH; shift ;;
+          *) die "e2e-image: unknown argument $1" ;;
+        esac
+      done
+      [[ -x "$DEV_OUT/bin/fluxion" ]] || cmd_build >/dev/null
+      e2e_image "$os"
+      ;;
+    all)
+      cmd_check
+      step "e2e" "$ROOT/e2e/run.sh" --no-build
+      ;;
+    fluxion) cmd_fluxion "$@" ;;
+    clean) cmd_clean "$@" ;;
+    help | -h | --help) usage ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"

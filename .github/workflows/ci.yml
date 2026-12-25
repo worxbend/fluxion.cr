@@ -54,6 +54,33 @@ jobs:
             ./bin/fluxion dry-run -c "$profile" --no-color > /dev/null
           done
 
+  # The specs above never spawn a package manager. This job does: every
+  # scenario under e2e/scenarios applies a real profile with the real binary,
+  # as an unprivileged user with sudo, against pacman in a fresh CachyOS
+  # container — then applies it again and requires that nothing changed.
+  # `./dev` builds the binary and the image itself; the runner needs only
+  # Docker.
+  e2e:
+    name: End to end (CachyOS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the scenarios
+        run: ./dev e2e --jobs 4
+
+      - name: Keep the scenario logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: .dev/e2e/
+          # .dev is a dot-directory, which upload-artifact skips by default.
+          include-hidden-files: true
+          if-no-files-found: ignore
+
   shellcheck:
     runs-on: ubuntu-latest
     steps:
@@ -63,6 +90,9 @@ jobs:
 
       - name: Check the maintenance scripts
         run: shellcheck scripts/*.sh
+
+      - name: Check the development harness
+        run: ./dev shellcheck
 
   # SonarQube Cloud. Deliberately its own job on a plain runner rather than a
   # step in `test`: the scanner needs a JVM and node, which the Crystal Alpine

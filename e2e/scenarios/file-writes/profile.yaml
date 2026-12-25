@@ -1,0 +1,34 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-file-writes
+spec:
+  target:
+    os:
+      distribution: arch
+  vars:
+    greeting: hello from fluxion
+  phases:
+    - name: files
+      steps:
+        - name: config-files
+          kind: file-writes
+          spec:
+            files:
+              - name: user-file
+                destination: ${HOME}/.e2e-user.conf
+                content: |
+                  # written by fluxion
+                  greeting=${greeting}
+                mode: "0600"
+              - name: system-file
+                destination: /etc/e2e-system.conf
+                content: |
+                  enabled=true
+                owner: root
+                group: root
+                mode: "0644"
+              - name: copied-file
+                destination: /etc/e2e-copied.conf
+                source: /home/tester/e2e-source.conf
+                mode: "0640"

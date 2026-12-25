@@ -1,0 +1,45 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-continue-on-error
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: packages
+      steps:
+        - name: mixed-packages
+          kind: pacman-packages
+          spec:
+            continueOnError: true
+            packages:
+              - tree
+              - fluxion-e2e-no-such-package
+              - bc
+        - name: after-the-failure
+          kind: file-writes
+          spec:
+            files:
+              - name: same-phase-marker
+                destination: ${HOME}/same-phase.txt
+                content: "ran\n"
+    - name: dependent
+      dependsOn: [packages]
+      steps:
+        - name: must-not-run
+          kind: file-writes
+          spec:
+            files:
+              - name: blocked-marker
+                destination: ${HOME}/dependent-phase.txt
+                content: "should not exist\n"
+    - name: independent
+      steps:
+        - name: unrelated
+          kind: file-writes
+          spec:
+            files:
+              - name: independent-marker
+                destination: ${HOME}/independent-phase.txt
+                content: "ran\n"

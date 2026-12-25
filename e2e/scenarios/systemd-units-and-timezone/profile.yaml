@@ -1,0 +1,20 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-systemd
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: system
+      steps:
+        - name: clock
+          kind: system-setting
+          spec:
+            timezone: Europe/Warsaw
+        - name: services
+          kind: systemd-unit
+          spec:
+            units:
+              - { name: e2e-demo, enabled: true, state: started }

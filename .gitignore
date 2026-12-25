@@ -9,3 +9,6 @@
 # Build output
 /fluxion
 /.crystal/
+
+# Harness output: the built binary, image build contexts, e2e artifacts
+/.dev/

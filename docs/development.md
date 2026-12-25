@@ -21,10 +21,75 @@ shards build                    # ./bin/fluxion
 ```
 
 All three must be clean before a commit. The suite runs in seconds because
-nothing in it spawns a package manager.
+nothing in it spawns a package manager. `./dev check` runs the same four
+steps in Docker, with no toolchain on the host — see below.
 
 The linter binary is built once with `shards build ameba` from `lib/ameba`; the
 command above assumes it is there.
+
+## The harness: everything in Docker
+
+`./dev` runs all of the above in containers, so the host needs Docker and
+bash and no Crystal toolchain at all. It is what CI's end-to-end job uses and
+the quickest way to a working setup on a new machine:
+
+```bash
+./dev check             # format check, ameba, specs, static build
+./dev spec spec/executor -e "pacman"
+./dev fmt --fix
+./dev build             # .dev/bin/fluxion — static, runs on any Linux
+./dev e2e               # the end-to-end scenarios
+./dev all               # check + e2e
+./dev help
+```
+
+The toolchain image is `crystallang/crystal:1.21.0-alpine`, the same one CI
+and the release build use. The source tree is mounted read-only; installed
+shards and the compiler cache live in a Docker volume named after the
+checkout's path, so a second run takes seconds and two git worktrees never
+share mutable state. Build output goes to `.dev/`, which is ignored.
+
+### End-to-end scenarios
+
+The specs prove the argv Fluxion builds. `./dev e2e` proves what that argv
+does: each scenario under `e2e/scenarios/` applies a real profile, as an
+ordinary user with passwordless `sudo`, against a real pacman, in a fresh
+`cachyos/cachyos` container (`--os arch` for `archlinux`).
+
+For every scenario the runner:
+
+1. runs `validate`;
+2. runs `dry-run` and proves it changed nothing — installed packages,
+   pacman's transaction log, every file under `/etc`, `/usr/local`, `/opt`
+   and `$HOME` (mode, owner, mtime and sha256), and Fluxion's state
+   directory are snapshotted before and after;
+3. runs `apply`, then the scenario's `assert.sh`;
+4. runs `apply` again and proves the host did not change;
+5. runs `apply --skip-already-installed` and proves nothing executed;
+6. runs `status` and `diff` and requires them to report no drift.
+
+```bash
+./dev e2e                      # all of them, 4 at a time
+./dev e2e -j 8 pacman-packages file-writes
+./dev e2e --keep commands      # keep a failed scenario's container
+./dev e2e-shell --systemd      # poke around in a fresh container
+```
+
+Logs for every stage land in `.dev/e2e/latest/<scenario>/`; start with
+`runner.log`.
+
+A scenario is a directory holding a `profile.yaml` and, optionally, an
+`assert.sh`, a `setup.sh` and a `scenario.conf`. A scenario can expect a
+failure (an exit code and output patterns), ask for a container booted with
+systemd as PID 1 (`MODE=systemd`), or record that it currently fails because
+of a bug in Fluxion (`KNOWN_BUGS`, reported as XFAIL until the bug is fixed
+and as a failing XPASS once it is). [`e2e/README.md`](../e2e/README.md) is the
+reference for all of it.
+
+**`fluxion apply` is never run on the host** — by the harness, by CI, or by
+hand while developing. Use `./dev e2e` or `./dev e2e-shell`. Everything the
+harness creates in Docker is labelled `fluxion-e2e=1`; `./dev clean` removes
+only this checkout's share of it, `./dev clean --all` the shared caches too.
 
 ## Trying it
 
@@ -82,8 +147,10 @@ result = ProfileHelpers.parse(<<-YAML)
 result.errors.should be_empty
 ```
 
-The shipped example profiles are the end-to-end check: `spec/config/examples_spec.cr`
-parses every one of them, so a regression in any parser surfaces there first.
+The shipped example profiles are the parser's end-to-end check:
+`spec/config/examples_spec.cr` parses every one of them, so a regression in
+any parser surfaces there first. What the commands do once they run is the
+business of the scenarios under `e2e/`.
 
 ## Adding a step kind
 

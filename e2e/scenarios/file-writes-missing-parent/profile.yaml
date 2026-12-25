@@ -1,0 +1,25 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-file-writes-missing-parent
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: files
+      steps:
+        - name: nested-config
+          kind: file-writes
+          spec:
+            files:
+              - name: user-nested
+                destination: ${HOME}/.config/e2e-app/settings.conf
+                content: |
+                  theme=dark
+                mode: "0644"
+              - name: system-nested
+                destination: /etc/e2e-app/conf.d/10-defaults.conf
+                content: |
+                  level=info
+                mode: "0644"

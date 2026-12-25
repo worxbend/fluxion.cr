@@ -1,0 +1,230 @@
+# End-to-end scenarios
+
+The specs under `spec/` drive every executor through a `FakeShellRunner`, so
+they prove the argv Fluxion builds and nothing about what that argv does. The
+scenarios here close that gap: each one applies a real profile, with the real
+binary, as an ordinary user with `sudo`, against a real pacman — inside a
+throwaway CachyOS (or Arch) container.
+
+```bash
+./dev e2e                       # every scenario, 4 at a time
+./dev e2e -j 8                  # more at once
+./dev e2e pacman-packages       # one, by directory name
+./dev e2e --os arch             # archlinux:latest instead of cachyos/cachyos
+./dev e2e --keep file-writes    # leave a failed scenario's container up
+./dev e2e-shell file-writes     # a shell in a fresh container for it
+./dev e2e-shell --systemd       # ... with systemd as PID 1
+```
+
+`fluxion apply` never runs on the host. The harness only ever starts
+containers, and labels everything it creates `fluxion-e2e=1`.
+
+## What a scenario is
+
+A directory under `e2e/scenarios/`, named for what it proves:
+
+| File | | |
+|---|---|---|
+| `profile.yaml` | required¹ | The `WorkstationProfile` to apply. |
+| `assert.sh` | optional | Post-conditions. Runs after the first apply and again at the end. |
+| `setup.sh` | optional | Arranges the container before anything else runs. |
+| `scenario.conf` | optional | Settings — see below. Variable assignments only. |
+| anything else | optional | Scripts or files the profile refers to by relative path. |
+
+¹ unless `scenario.conf` sets `PROFILE`.
+
+The scenario runs as user `tester` (uid 1000, passwordless `sudo`) in a
+container of its own. The repository is mounted read-only at `/repo`, so the
+scenario directory is `/repo/e2e/scenarios/<name>` and Fluxion runs with that
+as its working directory.
+
+## What the runner does with it
+
+In order, each step producing named **checks**. A failed check does not stop
+the run — the later stages still execute, so one run reports everything.
+
+| Stage | Command | Checks |
+|---|---|---|
+| *setup* | `setup.sh` | `setup:exit` |
+| `validate` | `fluxion validate -c P` | `validate:exit`, `validate:output` |
+| `dry-run` | `fluxion dry-run -c P`, snapshot before and after | `dry-run:exit`, `dry-run:output`, `dry-run:{packages,pacman,tree,sums,state}-unchanged` |
+| `apply` | `fluxion apply -c P $APPLY_ARGS` | `apply:exit`, `apply:output` |
+| `assert` | `assert.sh` with `E2E_STAGE=apply` | `assert:apply` |
+| `reapply` | the same `fluxion apply` again, snapshot before and after | `reapply:exit`, `reapply:output`, `reapply:{packages,pacman,tree,sums}-unchanged` |
+| `skip` | `fluxion apply --skip-already-installed`, snapshot before and after | `skip:exit`, `skip:output`, `skip:nothing-executed`, `skip:{packages,pacman,tree,sums}-unchanged` |
+| `drift` | `fluxion status --format json`, `fluxion diff --format json`, then `assert.sh` with `E2E_STAGE=final` | `status:exit`, `diff:exit`, `drift:status`, `drift:diff`, `assert:final` |
+
+A **snapshot** is what "the host" means to the harness:
+
+- `packages` — `pacman -Q`, names and versions.
+- `pacman` — every `installed` / `reinstalled` / `upgraded` / `downgraded` /
+  `removed` line of `/var/log/pacman.log`. This is what catches a reinstall,
+  which leaves `pacman -Q` exactly as it was.
+- `tree` — type, mode, owner, size, mtime and link target of everything under
+  `/etc`, `/usr/local`, `/opt` and `$HOME` (plus `WATCH`). mtime is in there
+  on purpose: a file rewritten with identical bytes is still a write.
+- `sums` — sha256 of every regular file under the same paths.
+- `state` — Fluxion's state directory, `~/.local/share/fluxion`. Compared
+  only around the dry run; a real apply is meant to write it.
+
+So the two idempotence stages ask different questions. `reapply` asks whether
+running the same command twice leaves the machine alone. `skip` asks whether
+Fluxion *knows* it is done: with `--skip-already-installed` the closing
+`Summary:` line must report `0 ok` — nothing executed at all.
+
+`drift:status` requires `missing`, `unknown`, `stateOnly` and `versionDrift`
+all to be zero in `status --format json`, and `drift:diff` requires `changes`
+to be empty.
+
+## `scenario.conf`
+
+Bash, sourced on the host and in the container, so it must contain nothing
+but variable assignments. `$REPO` (`/repo`) and `$HOME` (`/home/tester`) are
+available. Everything is optional:
+
+| Variable | Default | |
+|---|---|---|
+| `MODE` | `plain` | `systemd` boots the container with systemd as PID 1, for `systemd-unit`, `system-setting`, `timedatectl`, `systemctl --user`. |
+| `PROFILE` | `profile.yaml` | Relative to the scenario, or absolute: `PROFILE="$REPO/examples/workstation-arch.yaml"`. |
+| `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply skip drift`. |
+| `APPLY_ARGS` | empty | Extra arguments for every `apply`, e.g. `--yes` or `--phase base`. |
+| `TIMEOUT` | `900` | Seconds for the whole scenario. |
+| `EXPECT_VALIDATE_EXIT` | `0` | |
+| `EXPECT_DRYRUN_EXIT` | `0` | |
+| `EXPECT_APPLY_EXIT` | `0` | |
+| `EXPECT_REAPPLY_EXIT`, `EXPECT_SKIP_EXIT` | same as apply | |
+| `EXPECT_<STAGE>_OUTPUT` | empty | `VALIDATE`, `DRYRUN`, `APPLY`, `REAPPLY`, `SKIP`. One extended regex per line; each must match some line of that stage's output. |
+| `EXPECT_SKIP_EXECUTED` | `0` | Items a `--skip-already-installed` run may still execute — one per `assert` step item, which runs every time by design. |
+| `EXPECT_STATUS_UNKNOWN` | `0` | Items `status` may call unknown — one per item with no probe, such as a `commands` step without a `probeCommand`. |
+| `EXPECT_STATUS_MISSING`, `_STATE_ONLY`, `_VERSION_DRIFT` | `0` | |
+| `WATCH=(…)` | empty | Extra paths to snapshot. |
+| `SNAPSHOT_EXCLUDE=(…)` | empty | Paths to leave out of `tree` and `sums`. |
+| `KNOWN_BUGS=(…)` | empty | See below. |
+
+Default `STAGES`: all seven. If `EXPECT_VALIDATE_EXIT` is not 0, only
+`validate`. If `EXPECT_APPLY_EXIT` is not 0, `validate dry-run apply assert` —
+a run that is meant to fail has no converged state to re-apply.
+
+### Expecting failure
+
+A scenario about a failure says which exit code and which words:
+
+```bash
+EXPECT_APPLY_EXIT=5
+EXPECT_APPLY_OUTPUT='fluxion-e2e-no-such-package .*failed
+^Blocked phases: dependent$'
+```
+
+and its `assert.sh` checks what the failed run still did and did not do.
+
+### A scenario that exposes a bug in Fluxion
+
+Keep the scenario as it should be, and name the checks that fail because of
+the bug:
+
+```bash
+KNOWN_BUGS=(
+  "reapply:pacman-unchanged|a plain second apply reinstalls every package"
+)
+```
+
+Each entry is `check-id|what is wrong`. The scenario then reports **XFAIL**
+and does not fail the run — but only those checks are excused. Any other
+failing check is still a **FAIL**, so a known bug cannot hide a new one. Once
+a listed check passes the scenario reports **XPASS**, which *does* fail the
+run: fix the bug, delete the entry, in the same change.
+
+Do not weaken a scenario to make it pass. An assertion that is true of the
+product goes in; if the product does not meet it, that is what `KNOWN_BUGS`
+is for.
+
+## `assert.sh` and `setup.sh`
+
+Bash, run as `tester` under `set -euo pipefail` from the scenario directory,
+with these helpers already loaded (`e2e/lib/assert.sh`). Each prints `ok - …`
+or `not ok - …` and carries on; the script fails at the end if any did. A
+plain command that fails aborts the script at once.
+
+```bash
+pkg_installed NAME...            pkg_absent NAME...
+file_exists PATH                 dir_exists PATH            path_absent PATH
+file_content PATH EXPECTED       # the whole file: file_content /etc/x $'a=1\n'
+file_contains PATH REGEX         file_lacks PATH REGEX
+file_mode PATH 644               file_owner PATH root:root
+symlink_to PATH TARGET
+cmd_ok "description" CMD...      cmd_fails "description" CMD...
+equals "description" "$actual" "expected"
+output_contains STAGE REGEX      output_lacks STAGE REGEX   # apply, reapply, skip, dry-run, validate, status, diff
+state_has ITEM_KEY               state_lacks ITEM_KEY       # Fluxion's state file
+unit_enabled UNIT                unit_active UNIT           # MODE=systemd
+ok "message"                     fail "message"
+```
+
+Environment: `E2E_STAGE` (`setup`, `apply`, `final`), `E2E_OUT` (the stage
+logs: `$E2E_OUT/apply.out` and so on), `E2E_SCENARIO_DIR`, `E2E_PROFILE`,
+`E2E_STATE_DIR`. `sudo` works. Use `setup.sh` to assert the starting point as
+well as to arrange it — `pkg_absent tree` there is what makes
+`pkg_installed tree` later mean something.
+
+## Writing one
+
+1. `mkdir e2e/scenarios/<name>` and write `profile.yaml`. Give
+   `metadata.name` a value of its own.
+2. Write `assert.sh` with the post-conditions.
+3. `./dev e2e <name>` and read `.dev/e2e/latest/<name>/runner.log`.
+
+Things that will otherwise surprise you:
+
+- **Re-runnable commands.** A plain second apply runs a `commands` step
+  again, so a command that appends to or rewrites a file fails
+  `reapply:tree-unchanged`. Guard it (`test -f x || …`), the way a real
+  profile has to.
+- **Probes.** A `commands` step with no `probeCommand` is `unknown` to
+  `status` forever. Give it one, or set `EXPECT_STATUS_UNKNOWN`.
+- **`${var}` in shell strings.** Fluxion refuses to interpolate profile
+  variables into a shell expression; write `$HOME` and let the shell do it.
+- **Packages.** Pick small ones the image does not already ship (`tree`,
+  `bc`, `lsof` are used here), never `sudo`, `jq`, `diffutils`, `findutils`,
+  `grep` or `sed` — the harness itself relies on those being present.
+- **The network.** Packages come from the real mirrors. Downloads are cached
+  across runs, so only the first run of a new package pays for it.
+
+## Where the logs go
+
+`.dev/e2e/<run-id>/<scenario>/`, with `.dev/e2e/latest` pointing at the last
+run. Nothing under `.dev/` is tracked.
+
+| File | |
+|---|---|
+| `result` | The verdict, then one line per failed or excused check. |
+| `runner.log` | The whole run, every command and its output, in order. |
+| `checks.tsv` | `pass`/`fail`, check id, message. |
+| `<stage>.out`, `<stage>.exit` | Fluxion's output and exit code for that stage. |
+| `assert.sh.<stage>.out`, `setup.sh.setup.out` | The hooks' output. |
+| `snap/<name>/` | Each snapshot; `snap/A..B.<part>.diff` for every one that differed. |
+| `state/` | Fluxion's state directory as the scenario left it. |
+| `pacman.log`, `container.log`, `journal.log` | From the container. |
+
+## How it stays fast and parallel-safe
+
+- **One container per scenario**, no fixed names, removed afterwards. A run
+  is identified by a label, and only that run's containers are cleaned up.
+- **Two image layers.** The base — the distro, fully upgraded, with `sudo`
+  and the test user — is tagged by a hash of `e2e/image/` and the ISO week,
+  shared by every worktree, and built under a host-wide lock. The second
+  layer holds one worktree's binary and runner scripts and is tagged with
+  that worktree's id. Containers are started from the image *id*, so
+  rebuilding while a run is in flight changes nothing for it.
+- **The package cache** is a volume (`fluxion-e2e-pkgcache-<os>`) mounted in
+  every container as pacman's *second* `CacheDir`. pacman reads packages from
+  it and downloads only into the container's own first `CacheDir`, so no two
+  containers write the same file. When a scenario ends the runner copies what
+  was downloaded into the volume, each file under a unique name and then
+  renamed into place.
+- **The toolchain** mounts the source read-only and keeps the shards and the
+  compiler cache in a volume per worktree; the shards git cache is shared
+  and installs into it take a lock.
+
+The base image goes stale as the mirrors move on: its sync database starts
+naming package versions the mirrors no longer carry. It is rebuilt every ISO
+week by itself; `./dev e2e-image --refresh` forces it.

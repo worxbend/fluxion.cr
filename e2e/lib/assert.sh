@@ -1,0 +1,168 @@
+# Assertion helpers, sourced before a scenario's assert.sh and setup.sh.
+# shellcheck shell=bash
+#
+# Each helper prints `ok - ...` or `not ok - ...` and carries on, so one run
+# reports every post-condition that does not hold. The script exits non-zero
+# at the end if any failed. A plain command that fails still aborts the
+# script at once (it runs under `set -euo pipefail`) — use that for
+# preconditions, and the helpers for the things being tested.
+#
+# Available to the script:
+#   E2E_STAGE         setup | apply | final
+#   E2E_OUT           where the stage logs are: apply.out, dry-run.out, ...
+#   E2E_SCENARIO_DIR  the scenario's own directory (also the cwd)
+#   E2E_PROFILE       the profile being applied
+#   E2E_STATE_DIR     ~/.local/share/fluxion
+
+_e2e_failures=0
+
+_e2e_finish() {
+  local code=$?
+  if ((code == 0 && _e2e_failures > 0)); then
+    echo "# $_e2e_failures assertion(s) failed"
+    exit 1
+  fi
+  exit "$code"
+}
+trap _e2e_finish EXIT
+
+ok() { echo "ok - $*"; }
+
+fail() {
+  echo "not ok - $*"
+  _e2e_failures=$((_e2e_failures + 1))
+}
+
+# pkg_installed NAME...
+pkg_installed() {
+  local name
+  for name in "$@"; do
+    if pacman -Q "$name" >/dev/null 2>&1; then ok "package $name installed"; else fail "package $name is not installed"; fi
+  done
+}
+
+# pkg_absent NAME...
+pkg_absent() {
+  local name
+  for name in "$@"; do
+    if pacman -Q "$name" >/dev/null 2>&1; then fail "package $name is installed"; else ok "package $name absent"; fi
+  done
+}
+
+file_exists() {
+  if sudo test -f "$1"; then ok "file $1 exists"; else fail "file $1 does not exist"; fi
+}
+
+dir_exists() {
+  if sudo test -d "$1"; then ok "directory $1 exists"; else fail "directory $1 does not exist"; fi
+}
+
+path_absent() {
+  if sudo test -e "$1" || sudo test -L "$1"; then fail "$1 exists"; else ok "$1 absent"; fi
+}
+
+# file_content PATH EXPECTED — the whole file, byte for byte.
+file_content() {
+  local actual
+  if ! actual="$(sudo cat "$1" 2>/dev/null && echo x)"; then
+    fail "file $1 cannot be read"
+    return
+  fi
+  if [[ "${actual%x}" == "$2" ]]; then
+    ok "file $1 has the expected content"
+  else
+    fail "file $1 content differs: expected $(printf '%q' "$2"), got $(printf '%q' "${actual%x}")"
+  fi
+}
+
+# file_contains PATH EXTENDED-REGEX
+file_contains() {
+  if sudo grep -Eq -- "$2" "$1" 2>/dev/null; then ok "file $1 matches /$2/"; else fail "file $1 does not match /$2/"; fi
+}
+
+file_lacks() {
+  if sudo grep -Eq -- "$2" "$1" 2>/dev/null; then fail "file $1 matches /$2/"; else ok "file $1 does not match /$2/"; fi
+}
+
+# file_mode PATH OCTAL — `file_mode /etc/x.conf 644`; leading zeros ignored.
+file_mode() {
+  local actual want
+  actual="$(sudo stat -c '%a' "$1" 2>/dev/null || echo missing)"
+  want="$2"
+  while [[ "$want" == 0?* ]]; do want="${want#0}"; done
+  if [[ "$actual" == "$want" ]]; then ok "$1 has mode $want"; else fail "$1 has mode $actual, expected $want"; fi
+}
+
+# file_owner PATH USER:GROUP
+file_owner() {
+  local actual
+  actual="$(sudo stat -c '%U:%G' "$1" 2>/dev/null || echo missing)"
+  if [[ "$actual" == "$2" ]]; then ok "$1 is owned by $2"; else fail "$1 is owned by $actual, expected $2"; fi
+}
+
+# symlink_to PATH TARGET
+symlink_to() {
+  local actual
+  actual="$(readlink "$1" 2>/dev/null || echo "not a symlink")"
+  if [[ "$actual" == "$2" ]]; then ok "$1 -> $2"; else fail "$1 -> $actual, expected $2"; fi
+}
+
+# cmd_ok DESCRIPTION COMMAND...   /   cmd_fails DESCRIPTION COMMAND...
+cmd_ok() {
+  local description=$1
+  shift
+  if "$@" >/dev/null 2>&1; then ok "$description"; else fail "$description (exit $?: $*)"; fi
+}
+
+cmd_fails() {
+  local description=$1
+  shift
+  if "$@" >/dev/null 2>&1; then fail "$description (succeeded: $*)"; else ok "$description"; fi
+}
+
+# equals DESCRIPTION ACTUAL EXPECTED
+equals() {
+  if [[ "$2" == "$3" ]]; then ok "$1"; else fail "$1: got $(printf '%q' "$2"), expected $(printf '%q' "$3")"; fi
+}
+
+# output_contains STAGE EXTENDED-REGEX — STAGE is validate, dry-run, apply,
+# reapply, skip, status or diff.
+output_contains() {
+  if grep -Eq -- "$2" "$E2E_OUT/$1.out" 2>/dev/null; then ok "$1 output matches /$2/"; else fail "$1 output does not match /$2/"; fi
+}
+
+output_lacks() {
+  if grep -Eq -- "$2" "$E2E_OUT/$1.out" 2>/dev/null; then fail "$1 output matches /$2/"; else ok "$1 output does not match /$2/"; fi
+}
+
+# state_has ITEM-KEY [PROFILE-NAME] — recorded as done in Fluxion's state.
+state_has() {
+  local file="$E2E_STATE_DIR/${2:-default}.state.json"
+  if jq -e --arg key "$1" '.items | any(.itemKey == $key)' "$file" >/dev/null 2>&1; then
+    ok "state records $1"
+  else
+    fail "state does not record $1"
+  fi
+}
+
+state_lacks() {
+  local file="$E2E_STATE_DIR/${2:-default}.state.json"
+  if jq -e --arg key "$1" '.items | any(.itemKey == $key)' "$file" >/dev/null 2>&1; then
+    fail "state records $1"
+  else
+    ok "state does not record $1"
+  fi
+}
+
+# unit_enabled UNIT / unit_active UNIT — systemd mode only.
+unit_enabled() {
+  local actual
+  actual="$(systemctl is-enabled "$1" 2>&1 || true)"
+  if [[ "$actual" == enabled ]]; then ok "unit $1 enabled"; else fail "unit $1 is $actual, expected enabled"; fi
+}
+
+unit_active() {
+  local actual
+  actual="$(systemctl is-active "$1" 2>&1 || true)"
+  if [[ "$actual" == active ]]; then ok "unit $1 active"; else fail "unit $1 is $actual, expected active"; fi
+}

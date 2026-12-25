@@ -10,3 +10,13 @@ output_lacks apply 's3cr3t-e2e-value'
 file_content "$HOME/e2e-env-shebang.txt" $'bash=yes args=2 last=two words\n'
 # `#!/bin/bash -u` kept its argument.
 file_content "$HOME/e2e-shebang-argument.txt" $'nounset=on\n'
+
+# The secret reached the script (token-length above) without ever being an
+# argument: not in the process list while the script ran, and not in sudo's
+# log afterwards. The variable that is not a secret is there, as documented.
+# The pattern is written so that it does not match itself: these checks run
+# through sudo too, and are logged.
+file_lacks /opt/e2e-sudo-cmdline.txt 's3cr3t-e2e-valu[e]'
+as_root cat /var/log/e2e-sudo.log > /tmp/e2e-sudo-log.txt
+file_contains /tmp/e2e-sudo-log.txt 'E2E_GREETING=hello from the profile'
+file_lacks /tmp/e2e-sudo-log.txt 's3cr3t-e2e-valu[e]'

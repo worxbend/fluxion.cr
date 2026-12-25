@@ -25,6 +25,9 @@ spec:
                   set -eu
                   printf 'uid=%s greeting=%s token-length=%s\n' "$(id -u)" "$E2E_GREETING" "$(printf %s "$E2E_API_TOKEN" | wc -c)" > /opt/e2e-sudo-script.txt
                   echo "script saw token $E2E_API_TOKEN"
+                  # What anyone on the machine reads with `ps` while this runs:
+                  # the command line of the sudo that started it.
+                  tr '\0' ' ' < "/proc/$PPID/cmdline" > /opt/e2e-sudo-cmdline.txt
                 creates: /opt/e2e-sudo-script.txt
             probeCommand: "test -f /opt/e2e-sudo-script.txt"
         - name: root-commands

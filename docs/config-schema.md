@@ -1516,9 +1516,13 @@ environment it is started with, so the item's `env` is handed across explicitly,
 as `sudo env NAME=value … <interpreter> <script>`. Three consequences:
 
 - the script sees the declared variables and root's own `HOME`, not yours;
-- the values are masked in previews and output, but they are arguments of a
-  process for as long as it runs, visible in the process list — do not give a
-  secret to a `sudo` item if other users share the machine;
+- a variable that is a secret — `sensitive: true`, or a name that says so, like
+  `API_TOKEN` — is never an argument: its value would be in the process list
+  for as long as the script runs, and in sudo's log afterwards. Secrets are
+  written to a file only you and root can read, which root's shell sources
+  before it becomes the command, and which is removed when the command ends:
+  `sudo sh -c '…' fluxion-env <file> <interpreter> <script>`. The other
+  variables are arguments, visible to anyone who can list processes;
 - `unless:` is always evaluated as you, not as root, with the same `env`.
 
 #### Timeouts and failures

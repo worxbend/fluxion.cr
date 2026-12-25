@@ -101,12 +101,17 @@ fi
 # Where AppArmor is on (Ubuntu, so GitHub's runners) Docker's default profile
 # denies those mounts whatever the capabilities say, hence the opt-out; it is
 # a no-op on a host without AppArmor.
+#
+# /tmp is mounted `exec` because it is on a real machine (systemd's tmp.mount
+# is nosuid,nodev and no more), while Docker's default for a tmpfs is noexec:
+# rustup-init, juliaup and cargo-binstall all unpack a binary under /tmp and
+# run it, and failed here for a reason no workstation has.
 SYSTEMD_OPTS=(
   --cgroupns=private
   --security-opt writable-cgroups=true
   --security-opt apparmor=unconfined
   --cap-add SYS_ADMIN
-  --tmpfs /run --tmpfs /run/lock --tmpfs /tmp
+  --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec
   -e container=docker
 )
 if [[ -n "${FLUXION_E2E_SYSTEMD_OPTS:-}" ]]; then

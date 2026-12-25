@@ -53,11 +53,32 @@ module Fluxion::Executor
     # a process group of its own.
     private record Running, argv : Array(String), grouped : Bool
 
+    # How a command stopped being waited for.
+    private enum Ending
+      Exited
+      TimedOut
+      # Stopped by the kernel for reaching for the terminal; see `await`.
+      WantedTerminal
+    end
+
+    private record Outcome, ending : Ending, exit_code : Int32 = 0,
+      survivors : Array(ProcessTree::Member) = [] of ProcessTree::Member
+
+    # How often a running command is looked at for having been stopped at the
+    # terminal, where there is one.
+    TERMINAL_WATCH = 1.second
+
     # Commands in flight, by pid. A class variable rather than runner state
     # because what it mirrors is the process table: `apply` builds one runner,
     # wraps it in others, and an interrupt arrives on a fiber that holds none
     # of them.
     @@running = {} of Int64 => Running
+
+    # Commands being started: forked, not yet in `@@running`. Starting one
+    # waits on the child, so an interrupt can arrive in between — and one that
+    # found "nothing running" then would let Fluxion exit and leave behind the
+    # command that appears a moment later.
+    @@starting = 0
 
     # Stops every command that is running right now, the way a timeout would,
     # and returns once they are gone. The commands' own `run` calls then return
@@ -66,8 +87,16 @@ module Fluxion::Executor
     # For the second Ctrl-C: the first asks the run to stop after the current
     # item, and an item can be a forty-minute build.
     def self.stop_running : Nil
+      patience = Time.instant + STARTING_PATIENCE
+      while @@starting > 0 && Time.instant < patience
+        sleep 5.milliseconds
+      end
       @@running.keys.each { |pid| stop(pid) }
     end
+
+    # How long `stop_running` waits for a command that is being started to
+    # appear. Starting one is an exec away; this is a bound, not an estimate.
+    STARTING_PATIENCE = 5.seconds
 
     # Stops one running command and everything it started, and returns what
     # could not be stopped. One way to stop, for a timeout and for an
@@ -83,8 +112,21 @@ module Fluxion::Executor
       ProcessStopper.for(pid, running.argv, group: running.grouped).stop
     end
 
+    # How long a command stopped at the terminal gets to act on each request
+    # to go. It was doing nothing when it was found, so there is no
+    # transaction to let it finish — only a prompt to put away.
+    STALLED_GRACE = 1.second
+
+    # The same, for a command the kernel has stopped at the terminal.
+    protected def self.stop_stalled(pid : Int64) : Array(ProcessTree::Member)
+      running = @@running[pid]?
+      return [] of ProcessTree::Member unless running
+
+      ProcessStopper.new(ProcessTree.of(pid, group: running.grouped), STALLED_GRACE, STALLED_GRACE).stop
+    end
+
     def self.running? : Bool
-      !@@running.empty?
+      !@@running.empty? || @@starting > 0
     end
 
     # How long to keep the output pipe open after the process has exited so the
@@ -104,8 +146,22 @@ module Fluxion::Executor
 
     # `group_launcher` is the argv prefix that starts a command in a process
     # group of its own (see `ProcessGroup`), or nil to start it directly.
-    def initialize(@group_launcher : Array(String)? = ProcessGroup.launcher)
+    # `terminal_watch` is how often a running command is checked for having
+    # stopped at the terminal, or nil never to look — the default wherever
+    # Fluxion has no terminal for a command to stop at.
+    def initialize(@group_launcher : Array(String)? = ProcessGroup.launcher,
+                   @terminal_watch : Time::Span? = SystemShellRunner.default_terminal_watch)
       RunEnvironment.refresh
+    end
+
+    def self.default_terminal_watch : Time::Span?
+      TERMINAL_WATCH if controlling_terminal?
+    end
+
+    private def self.controlling_terminal? : Bool
+      File.open("/dev/tty", "r+", &.tty?)
+    rescue IO::Error
+      false
     end
 
     # Looked up after a refresh, so a tool an earlier step installed into a
@@ -135,6 +191,7 @@ module Fluxion::Executor
 
       reader, writer = IO.pipe
 
+      @@starting += 1
       process = begin
         Process.new(
           spawned.first,
@@ -151,6 +208,7 @@ module Fluxion::Executor
           error: writer,
         )
       rescue error : File::Error | RuntimeError
+        @@starting -= 1
         writer.close
         reader.close
         return ProcessResult.new(127, "", "Failed to start process: #{argv.first}: #{error.message}",
@@ -164,7 +222,7 @@ module Fluxion::Executor
       # across that boundary.
       progress = Progress.new
       pump = spawn_pump(reader, capture, sanitizer, sink, progress)
-      exit_code, survivors = supervise(process, argv, command.timeout, grouped: !launcher.nil?)
+      outcome = supervise(process, argv, command.timeout, grouped: !launcher.nil?)
 
       # Whatever the command installed is on PATH for the next one, and for
       # any `when` guard evaluated in between.
@@ -195,16 +253,29 @@ module Fluxion::Executor
         capture << trailing
       end
 
-      if exit_code.nil?
-        return ProcessResult.new(TIMEOUT_EXIT_CODE, capture.to_s,
-          timeout_message(command.timeout, survivors), elapsed)
+      case outcome.ending
+      in .exited?
+        ProcessResult.new(outcome.exit_code, capture.to_s, "", elapsed)
+      in .timed_out?
+        ProcessResult.new(TIMEOUT_EXIT_CODE, capture.to_s,
+          timeout_message(command.timeout, outcome.survivors), elapsed)
+      in .wanted_terminal?
+        ProcessResult.new(TERMINAL_EXIT_CODE, capture.to_s,
+          left_running(WANTED_TERMINAL, outcome.survivors), elapsed)
       end
-
-      ProcessResult.new(exit_code, capture.to_s, "", elapsed)
     end
 
     # Conventional exit code for "killed by a timeout", matching `timeout(1)`.
     TIMEOUT_EXIT_CODE = 124
+
+    # What a shell reports for a job stopped by SIGTTIN: 128 plus the signal.
+    TERMINAL_EXIT_CODE = 128 + Signal::TTIN.value
+
+    WANTED_TERMINAL = "The command stopped to read from the terminal, which Fluxion does not hand to the " \
+                      "commands it runs — most often a password prompt (sudo, ssh, gpg). It was stopped; " \
+                      "anything typed at that prompt went nowhere. If the command calls sudo, give the item " \
+                      "`sudo: true` or set policy.requireSudo: true, so the password is asked for once, " \
+                      "before the run starts."
 
     # Waits for the pump to finish reading, for as long as it keeps making
     # progress. Returns true when the stream ended on its own.
@@ -295,10 +366,11 @@ module Fluxion::Executor
     # `ProcessGroup` for the length of it, so a hard exit of Fluxion does not
     # leave the group running.
     private def supervise(process : Process, argv : Array(String), timeout : Time::Span,
-                          grouped : Bool) : {Int32?, Array(ProcessTree::Member)}
+                          grouped : Bool) : Outcome
       @@running[process.pid] = Running.new(argv, grouped)
+      @@starting -= 1
       ProcessGroup.track(process.pid) if grouped
-      await(process, timeout)
+      await(process, timeout, grouped)
     ensure
       @@running.delete(process.pid)
       ProcessGroup.untrack(process.pid) if grouped
@@ -312,15 +384,40 @@ module Fluxion::Executor
       File.file?(executable) && File::Info.executable?(executable)
     end
 
-    private def await(process : Process, timeout : Time::Span) : {Int32?, Array(ProcessTree::Member)}
+    # Waits for the command to exit, for as long as its timeout allows — and,
+    # on a terminal, not for a command that can no longer get there.
+    #
+    # A command is started outside the terminal's foreground group, with its
+    # input closed. One that opens the terminal anyway to ask for something —
+    # `sudo` in a script, with no credential cached — is stopped by the
+    # kernel the moment it reads, its whole group with it, and stays stopped:
+    # the prompt is on the screen, nothing reads what is typed at it (so the
+    # terminal echoes a password in the clear), and the run sits there until
+    # the item's timeout. Seen stopped on two looks running, it is not coming
+    # back by itself, and is ended with the reason instead.
+    private def await(process : Process, timeout : Time::Span, grouped : Bool) : Outcome
       result = Channel(Process::Status).new(1)
       spawn { result.send(process.wait) rescue nil }
 
-      select
-      when status = result.receive
-        {exit_code_of(status), [] of ProcessTree::Member}
-      when timeout(timeout)
-        {nil, SystemShellRunner.stop(process.pid)}
+      deadline = Time.instant + timeout
+      watch = @terminal_watch
+      sightings = 0
+
+      loop do
+        remaining = deadline - Time.instant
+        return Outcome.new(Ending::TimedOut, survivors: SystemShellRunner.stop(process.pid)) unless remaining.positive?
+
+        select
+        when status = result.receive
+          return Outcome.new(Ending::Exited, exit_code_of(status))
+        when timeout(watch ? {watch, remaining}.min : remaining)
+        end
+        next unless watch
+
+        sightings = ProcessTree.of(process.pid, group: grouped).stopped.empty? ? 0 : sightings + 1
+        next if sightings < 2
+
+        return Outcome.new(Ending::WantedTerminal, survivors: SystemShellRunner.stop_stalled(process.pid))
       end
     end
 
@@ -334,7 +431,10 @@ module Fluxion::Executor
     end
 
     private def timeout_message(timeout : Time::Span, survivors : Array(ProcessTree::Member)) : String
-      message = "Process timed out after #{timeout}"
+      left_running("Process timed out after #{timeout}", survivors)
+    end
+
+    private def left_running(message : String, survivors : Array(ProcessTree::Member)) : String
       return message if survivors.empty?
 
       # Said out loud because the alternative is a later step failing on a

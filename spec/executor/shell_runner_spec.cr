@@ -266,6 +266,37 @@ describe Fluxion::Executor::Sudo do
   end
 end
 
+describe "a command that stops at the terminal" do
+  # What the kernel does to a command that reads the terminal from outside
+  # its foreground group — `sudo` asking for a password inside a script — is
+  # stop it. `kill -STOP` leaves a process in the same state without needing
+  # a terminal to do it on.
+  it "is ended with the reason instead of being waited on until its timeout" do
+    marker = "41#{Random.rand(100_000..999_999)}"
+    runner = Fluxion::Executor::SystemShellRunner.new(nil, terminal_watch: 20.milliseconds)
+    started = Time.instant
+
+    result = runner.run(command("/bin/sh", "-c", "echo asking; sleep #{marker} & kill -STOP $$", timeout: 2.minutes))
+
+    (Time.instant - started).should be < 30.seconds
+    result.exit_code.should eq(Fluxion::Executor::SystemShellRunner::TERMINAL_EXIT_CODE)
+    result.stderr.should contain("stopped to read from the terminal")
+    result.stderr.should contain("sudo: true")
+    # What it had printed is still the output, and what it started is gone.
+    result.stdout.should contain("asking")
+    survivors = runner.run(command("/bin/sh", "-c", "ps -o args 2>/dev/null | grep 'sleep #{marker}' | grep -v grep"))
+    survivors.stdout.strip.should eq("")
+  end
+
+  it "is not looked for where there is no terminal to stop at" do
+    runner = Fluxion::Executor::SystemShellRunner.new(nil, terminal_watch: nil)
+
+    result = runner.run(command("/bin/sh", "-c", "kill -STOP $$", timeout: 300.milliseconds))
+
+    result.exit_code.should eq(Fluxion::Executor::SystemShellRunner::TIMEOUT_EXIT_CODE)
+  end
+end
+
 # The real binary starts each command through itself to give it a process
 # group (see `ProcessGroup`); the spec runner is not that binary, so `setsid`
 # stands in: it too leaves the command leading a group with its own pid.

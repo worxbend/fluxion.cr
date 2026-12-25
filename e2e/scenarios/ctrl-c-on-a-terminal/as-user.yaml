@@ -1,0 +1,25 @@
+# One slow item running as user, and one after it that a stopped run must not
+# reach.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-ctrl-c-as-user
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: work
+      steps:
+        - name: slow
+          kind: commands
+          spec:
+            commands:
+              - name: slow-item
+                argv: [bash, -c, "echo started-$$; sleep 6; touch $HOME/e2e-ctrl-c-finished"]
+        - name: later
+          kind: commands
+          spec:
+            commands:
+              - name: later-item
+                run: "touch $HOME/e2e-ctrl-c-later-user"

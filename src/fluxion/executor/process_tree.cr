@@ -59,6 +59,21 @@ module Fluxion::Executor
       survivors.reject { |member| deliver(member, signal) }
     end
 
+    # Members a job-control signal has stopped. For a command Fluxion started
+    # that means it asked for the terminal — to read a password, usually —
+    # from a process group that does not own it, and the kernel stopped the
+    # group instead: SIGTTIN, or SIGTTOU when it went to change the terminal's
+    # settings first.
+    def stopped : Array(Member)
+      @members.select { |member| current(member).try(&.state) == 'T' }
+    end
+
+    # Lets stopped members run again. A stopped process acts on no signal but
+    # SIGKILL until it does, so an interrupt sent to one waits for this.
+    def wake : Nil
+      stopped.each { |member| deliver(member, Signal::CONT) }
+    end
+
     # Takes in whatever the members have started since, so a process forked
     # after the first signal does not slip past the next one.
     def refresh : Nil
@@ -95,8 +110,15 @@ module Fluxion::Executor
     end
 
     private def alive?(member : Member) : Bool
+      stat = current(member)
+      !stat.nil? && stat.state != 'Z'
+    end
+
+    # The member's entry in the process table now, unless the pid has since
+    # been handed to something else.
+    private def current(member : Member) : Stat?
       stat = ProcessTree.read(member.pid)
-      !stat.nil? && stat.start_time == member.start_time && stat.state != 'Z'
+      stat if stat && stat.start_time == member.start_time
     end
 
     protected def self.read_all : Hash(Int64, Stat)
@@ -119,8 +141,12 @@ module Fluxion::Executor
       return if fields.size < 20
 
       Stat.new(fields[0][0], fields[1].to_i64, fields[2].to_i64, fields[19].to_u64)
-    rescue File::Error | ArgumentError
-      # The process went away between the directory listing and the read.
+    rescue IO::Error | ArgumentError
+      # The process went away between the directory listing and the read — or
+      # between the open and the read, which the kernel reports from `read`
+      # itself (ESRCH) and Crystal raises as a plain `IO::Error`, not the
+      # `File::Error` a missing path is. Unrescued, that turned a command
+      # being stopped at its timeout into a crash of the run.
       nil
     end
   end

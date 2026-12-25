@@ -59,6 +59,10 @@ module Fluxion::Executor
       # otherwise outlive this one too.
       @tree.refresh
       signal_as_root(signal, @tree.signal(signal))
+      # Whatever is stopped — waiting for a terminal it was never going to
+      # get — only sees the signal once it runs again, and would otherwise
+      # sit out both graces to be killed at the end of them.
+      @tree.wake unless signal.kill?
       wait(grace)
     end
 

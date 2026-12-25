@@ -630,7 +630,8 @@ stops so the user can log out and resume deterministically. `apply` then exits
 75, the checkpoint code, so a wrapper running several profiles knows to stop,
 and prints the command to run after logging back in. That next `apply` finds
 every item of the phase already done, so the phase has nothing to ask a logout
-for and the run carries on to the phases after it.
+for and the run carries on to the phases after it. A dry run says where the
+apply would stop for the logout and goes on to preview the phases after it.
 `requires-new-shell` is recorded and shown by `plan`; it does not change how
 later steps run. It is not needed for the usual reason people reach for it:
 what an installer puts in a per-user directory is visible to the steps after
@@ -2613,11 +2614,23 @@ and the phases behind. `fluxion state forget --item <step name>` arms it
 again; a machine with no state for the profile stops at it the first time,
 like any other.
 
-If an earlier step of the same phase failed, the run does not stop at the
-checkpoint and does not mark it passed: the phase fails there, `apply` exits 5
-rather than `exitCode`, and the checkpoint is still ahead once the failure is
-fixed. A dry run describes the checkpoint and carries on to describe what
-follows it.
+A checkpoint is only passed by a run in which nothing failed — the run that
+exits with `exitCode`:
+
+- If an earlier step of the same phase failed, the run does not stop at the
+  checkpoint: the phase fails there and `apply` exits 5.
+- If something failed in an earlier phase and was tolerated, the run still
+  stops at the checkpoint and prints its message, but exits 5 and says the
+  checkpoint is not counted as passed. Nothing behind it runs.
+
+Either way the checkpoint is still ahead once the failure is fixed, and the
+next clean run stops at it with `exitCode`.
+
+A `when` on the step is honoured like on any other: a checkpoint guarded with
+`when: {commandExists: docker}` is skipped on a machine without docker,
+neither stopping the run nor being used up, and `plan` shows it as skipped.
+
+A dry run describes the checkpoint and carries on to describe what follows it.
 
 `resumeFrom` (`next` | `current`) is still accepted so existing profiles load,
 and has no effect: both spellings now mean what is described above.

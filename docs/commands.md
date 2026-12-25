@@ -97,7 +97,8 @@ Scripts branch on these, so they are fixed:
 
 75 is only ever reported for a run in which nothing failed. A run that reaches
 a checkpoint after a failure exits 5: a wrapper that treats 75 as "log out and
-carry on" must not be told that over a broken step.
+carry on" must not be told that over a broken step. Such a run does not use
+the checkpoint up — the next clean run stops there with 75.
 
 ---
 

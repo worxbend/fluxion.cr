@@ -100,7 +100,10 @@ module Fluxion::CLI
     # there.
     private def status_of(step : Step, item : ItemRef) : String
       return WOULD_RUN unless @probe
-      return CHECKPOINT if step.halts?
+      if step.halts?
+        # A checkpoint whose own guard does not hold here stops nothing.
+        return @unmet[step.name]?.try { |why| "skipped: #{why}" } || CHECKPOINT
+      end
       @statuses[{item.step_name, item.key}]? || @unmet[step.name]?.try { |why| "skipped: #{why}" } || NOT_NOW
     end
 

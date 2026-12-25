@@ -1389,6 +1389,86 @@ describe "dry-run and interrupts" do
     runner.ran?("install -y curl").should be_false
   end
 
+  it "previews the phases behind a logout instead of stopping where the apply will" do
+    # A dry run on a fresh machine used to end at the first prompt-logout
+    # phase with work in it, exit 0, and say nothing of the rest.
+    subject = profile([
+      phase("shell", [packages("tools", "zsh")] of Fluxion::Step,
+        restart: Fluxion::RestartPolicy::PromptLogout.new("Log out, then re-run.")),
+      phase("later", [packages("more", "curl")] of Fluxion::Step),
+    ])
+
+    summary, listener, _ = run(subject, options: Fluxion::Executor::RunOptions.new(dry_run: true))
+
+    listener.results.compact_map(&.as?(Fluxion::StepResult::DryRun)).map(&.item).should eq(%w[zsh curl])
+    listener.events.find!(&.kind.restart_required?).item.should contain("Log out, then re-run.")
+    summary.logout_required?.should be_false
+    summary.next_phase.should be_nil
+  end
+end
+
+describe "an interrupt with a `when` of its own" do
+  guarded = ->(tool : String) do
+    checkpoint = Fluxion::InterruptStep.new("relogin", "Log in again for the docker group.")
+    checkpoint.condition = Fluxion::Condition.new(any_commands: [tool])
+    profile([phase("base", [checkpoint, packages("after", "vim")] of Fluxion::Step)])
+  end
+
+  it "is not a checkpoint where the guard does not hold: no stop, and not used up" do
+    # Obeyed anyway, it stopped the run for nothing and went on record as
+    # passed, so it did not stop the run the day the tool arrived.
+    with_store do |store|
+      summary, listener, runner = run(guarded.call("docker"), store: store)
+
+      summary.paused.should eq(0)
+      runner.ran?("install -y vim").should be_true
+      listener.results.compact_map(&.as?(Fluxion::StepResult::Skipped)).map(&.reason)
+        .should contain("when.none of [docker] is on PATH")
+      store.load("default").passed_checkpoints.should be_empty
+    end
+  end
+
+  it "stops the run where the guard holds" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("docker")
+    summary, _, _ = run(guarded.call("docker"), runner)
+
+    summary.paused.should eq(1)
+    runner.ran?("install -y vim").should be_false
+  end
+end
+
+describe "a checkpoint reached by a run that has failures" do
+  it "stops the run, but is not passed: the run after the fix stops there properly" do
+    # The failure is tolerated and in another phase, so the run reaches the
+    # checkpoint — and exits 5, not 75. Whoever acts on that has not been
+    # told to log out, and the next run used to walk straight past.
+    with_store do |store|
+      subject = profile([
+        phase("base", [packages("tools", "broken")] of Fluxion::Step),
+        phase("session", [
+          Fluxion::InterruptStep.new("relogin", "Log out."),
+          packages("after", "vim"),
+        ] of Fluxion::Step),
+      ])
+      failing = Fluxion::Executor::FakeShellRunner.new.on("broken", 1)
+      summary, listener, _ = run(subject, failing, store: store)
+
+      summary.ok?.should be_false
+      summary.paused.should eq(1)
+      failing.ran?("install -y vim").should be_false
+      listener.results.compact_map(&.as?(Fluxion::StepResult::Paused)).first.message
+        .should contain("not counted as passed")
+      store.load("default").passed_checkpoints.should be_empty
+
+      fixed = Fluxion::Executor::FakeShellRunner.new
+      summary, _, _ = run(subject, fixed, store: store)
+      summary.ok?.should be_true
+      summary.paused.should eq(1)
+      fixed.ran?("install -y vim").should be_false
+      store.load("default").passed_checkpoints.should eq(["relogin"])
+    end
+  end
+
   it "writes what it recorded even when an error escapes the run" do
     # `Recorder` buffers every success and writes once, so an escaping error
     # used to discard the whole run's state: fifty installed packages recorded

@@ -225,6 +225,12 @@ module Fluxion::Executor
             else
               @recorder.phase_completed(phase, fingerprint)
             end
+            # A preview says that the apply would stop here and carries on,
+            # as it does at an interrupt: stopping would leave every phase
+            # after this one undescribed, on the fresh machine where the
+            # preview matters most.
+            next if @options.read_only?
+
             @summary.logout_required = true
             stop_before_next(phases, phase)
             break
@@ -339,17 +345,22 @@ module Fluxion::Executor
         phase.steps.each do |step|
           return PhaseOutcome::Cancelled if @cancellation.cancelled?
 
+          # Before the interrupt branch: a checkpoint guarded on a tool —
+          # "log in again for the docker group", `when: {commandExists:
+          # docker}` — is not a checkpoint on a machine without it. Obeyed
+          # anyway, it stopped the run for nothing and was then on record as
+          # passed, so it did not stop the run the day docker arrived.
+          if reason = unmet_reason(step.condition)
+            skip_step(step, reason)
+            next
+          end
+
           if step.is_a?(InterruptStep)
             case checkpoint(step, failed || @phase_tolerated_failures)
             in Checkpoint::Passed  then next
             in Checkpoint::Stopped then return PhaseOutcome::Halted
             in Checkpoint::Refused then return PhaseOutcome::Failed
             end
-          end
-
-          if reason = unmet_reason(step.condition)
-            skip_step(step, reason)
-            next
           end
 
           step_failed = step_failed?(step)
@@ -391,7 +402,12 @@ module Fluxion::Executor
         # still owed (see `settle_logout`).
         policy = phase.restart_policy
         if policy.is_a?(RestartPolicy::PromptLogout) && (@phase_changed_host || @recorder.logout_owed?(phase))
-          @listener.on_event(ExecutionEvent.restart_required(phase.name, policy.message))
+          message = policy.message
+          if @options.read_only?
+            message += "\nAn apply stops after this phase and is run again after the logout; " \
+                       "the phases after it are previewed below."
+          end
+          @listener.on_event(ExecutionEvent.restart_required(phase.name, message))
           return PhaseOutcome::LogoutRequired
         end
 
@@ -436,8 +452,15 @@ module Fluxion::Executor
           return Checkpoint::Refused
         end
 
-        halt(step)
-        @recorder.checkpoint_reached(step)
+        # A failure tolerated in an earlier phase leaves the run failed (exit
+        # 5, not the checkpoint's own code), and whoever acts on that — fixes
+        # the package, runs again — has not been told to log out. The run
+        # still stops here: nothing behind a checkpoint may run before the
+        # stop it asked for. But it is only on record as passed when the run
+        # that reached it can say "stopped at the checkpoint, nothing wrong".
+        clean = @summary.ok?
+        halt(step, clean)
+        @recorder.checkpoint_reached(step) if clean
         Checkpoint::Stopped
       end
 
@@ -447,10 +470,14 @@ module Fluxion::Executor
         report_single_item(step.name, result)
       end
 
-      private def halt(step : InterruptStep) : Nil
+      private def halt(step : InterruptStep, clean : Bool) : Nil
         message = String.build do |io|
           io << step.message
           step.instructions.each { |instruction| io << ' ' << instruction }
+          unless clean
+            io << " (Something failed earlier in this run, so this checkpoint is not counted as passed: " \
+                  "the next run stops here once more.)"
+          end
         end
 
         report_single_item(step.name, StepResult::Paused.new(step.name, message, step.exit_code))

@@ -59,6 +59,43 @@ check. Add a `probeCommand` to make it answerable:
 
 `fluxion lint` flags steps that need one.
 
+## "mode … must be a quoted octal string"
+
+A `file-writes` item says `mode: 0644` without quotes. YAML reads that as an
+octal number, so what reaches Fluxion is 420 — which used to be applied as
+mode `0420`. Quote it:
+
+```yaml
+mode: "0644"
+```
+
+## "skipped: enabled, but not started: systemd is not running here"
+
+`systemctl` is installed but systemd is not PID 1 — a container, a chroot, an
+image build. Enabling a unit is only symlinks, so that part was done; starting
+it needs a running manager. Nothing failed: apply the same profile on the
+booted machine and the unit is started. `system-setting` items are skipped for
+the same reason, since `timedatectl`, `hostnamectl` and `localectl` all talk to
+services systemd starts.
+
+## "… has uncommitted changes and is at 1ff3208, not 7bdb7ca"
+
+A `git-repo` destination is a checkout of the right repository at a different
+commit, and tracked files in it have been edited. Fluxion moves a clean
+checkout to the pinned commit but will not move one that would lose work.
+Commit or stash the changes — or, if they are meant to stay, take the entry out
+of the profile.
+
+The neighbouring refusals mean what they say: "is a clone of something else"
+(the `origin` remote is another URL) and "exists and is not a git repository"
+(a directory with other files in it). Neither is touched.
+
+## "… is not listed in /etc/shells"
+
+`default-shell` names an executable that is not a registered login shell.
+Install the shell's package — on Arch `zsh` registers `/bin/zsh` and
+`/usr/bin/zsh` — and use one of the paths `/etc/shells` lists.
+
 ## "no executor for step kind"
 
 The profile uses a step kind this build does not implement. Check `fluxion

@@ -121,6 +121,25 @@ $ fluxion state && fluxion import && fluxion registry
 ~ ^ +all +Import packages and Flatpak apps into one profile
 ~ ^ +install
 
+# `--help` beside a verb is about that verb; an unknown option names the
+# whole command; the value of -c is not the verb; --profile names the state.
+@ subcommand-help
+$ fluxion state forget --help && fluxion import all --help
+~ ^Usage: fluxion state forget
+~ --item=KEY
+~ ^Usage: fluxion import all
+~ --output=PATH
+!~ ^Subcommands:
+
+@ subcommand-unknown-option
+$ fluxion state show --bogus
+= 2
+~ Unknown option '--bogus' for 'fluxion state show'\. Run 'fluxion state show --help'
+
+@ subcommand-after-config
+$ fluxion state -c "$S/profile.yaml" path && fluxion state path --profile e2e-read-only
+~ ^/home/tester/\.local/share/fluxion/e2e-read-only\.state\.json$
+
 @ unknown-subcommand
 $ fluxion state frobnicate
 = 2

@@ -109,6 +109,16 @@ module Fluxion::CLI
                    @deps : Deps = Deps.new)
     end
 
+    # The words after `fluxion` that reach this command: its name, or for a
+    # subcommand the group's name and its own (`state show`). Messages that
+    # tell the user what to type use this — `fluxion show --help` is not a
+    # command.
+    setter invoked_as : String?
+
+    def invoked_as : String
+      @invoked_as || name
+    end
+
     # Shorthands so renderers read the same as they would with Kernel#puts.
     protected def puts(*values) : Nil
       if values.empty?
@@ -171,7 +181,8 @@ module Fluxion::CLI
         end
         options.invalid_option do |flag|
           raise Failure.invalid_input(
-            "Unknown option '#{flag}' for 'fluxion #{name}'. Run 'fluxion #{name} --help' to see what it accepts.")
+            "Unknown option '#{flag}' for 'fluxion #{invoked_as}'. " \
+            "Run 'fluxion #{invoked_as} --help' to see what it accepts.")
         end
         options.missing_option { |flag| raise Failure.invalid_input("Option '#{flag}' needs a value") }
       end

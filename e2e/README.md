@@ -234,8 +234,13 @@ runner's own apply stages; call it yourself from `assert.sh` for anything
 else: a wrong password, Ctrl-C at the prompt, the TUI
 (`sudo-password-refusals`, `sudo-password-session` and
 `stuck-commands-are-stopped` do all three; `ctrl-c-on-a-terminal` types
-Ctrl-C at a running command, and `password-sudo-whole-workstation` is a whole
-bootstrap on one password).
+Ctrl-C at a running command, `password-sudo-whole-workstation` is a whole
+bootstrap on one password, and `tui-apply-journey` takes an apply through
+the TUI from the selector to what is left on the screen after a checkpoint).
+
+What the TUI drew cannot be read back line by line, but what `apply` prints
+once the UI has closed can: strip the escapes and the `\r`s and take
+everything from `^Summary:` on, as `tui-apply-journey` does.
 
 Each `pty-run` is a new terminal, so sudo asks again in each one: "the
 password was asked for exactly once" is `grep -c '\[sudo\] password for'`

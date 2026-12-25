@@ -69,6 +69,16 @@ cmd_ok "it was ended in seconds, not at its ten-minute timeout (${SECONDS}s)" te
 path_absent /opt/e2e-workstation-hidden
 cmd_fails "nothing of it is left running" pgrep -f e2e-workstation-hidden
 
+# The same without a terminal: there is no prompt to stop at, sudo fails with
+# a line of its own, and the run has to add what that line does not say.
+sudo -k
+fluxion_run hidden-sudo-unattended apply --no-tui -c "$E2E_SCENARIO_DIR/hidden-sudo.yaml"
+exit_is hidden-sudo-unattended 5
+output_contains hidden-sudo-unattended 'sudo: a (terminal|password) is required'
+output_contains hidden-sudo-unattended 'sudo wanted a password in sneaky/assembled-at-run-time'
+output_contains hidden-sudo-unattended 'spec\.policy\.requireSudo: true'
+path_absent /opt/e2e-workstation-hidden
+
 # --- a command stopped on purpose is not one that wants the terminal ----------
 #
 # `kill -STOP` on a build, to give the machine a rest, leaves that process in

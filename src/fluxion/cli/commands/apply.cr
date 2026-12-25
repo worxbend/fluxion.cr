@@ -129,6 +129,7 @@ module Fluxion::CLI
         session.try(&.stop)
       end
       explain_lost_session(session, summary)
+      explain_unforeseen_sudo(session, profile, options, observation.record, summary)
 
       code = exit_code_for(summary, cancellation, options.read_only?)
       conclude(observation, summary, code)
@@ -306,6 +307,34 @@ module Fluxion::CLI
                    "run again to finish them.")
     end
 
+    # sudo saying it needs a password, or a terminal to ask on.
+    SUDO_WANTED_A_PASSWORD = /sudo: a (?:password|terminal) is required/
+
+    # What to do about a step that reached for sudo when the run had not
+    # asked for the password, because nothing Fluxion reads showed that the
+    # step needs root: a script fetched and run by another, a `sudo` put
+    # together at run time. On a terminal such a command stops at its own
+    # prompt and is ended with the reason; without one sudo just fails, and
+    # its one line says nothing about how to have the password asked for.
+    private def explain_unforeseen_sudo(session : Executor::SudoSession?, profile : Profile,
+                                        options : Executor::RunOptions, record : RunRecord,
+                                        summary : Executor::RunSummary) : Nil
+      # With a session the password was asked for; without one on purpose
+      # (`requireSudo: false`) the sudoers rules were meant to decide.
+      return if session || options.read_only? || Host.root? || profile.policy.require_sudo == false
+
+      missed = record.failures.select do |entry|
+        entry.result.as(StepResult::Failure).error_message.matches?(SUDO_WANTED_A_PASSWORD) ||
+          entry.output_tail.any?(&.matches?(SUDO_WANTED_A_PASSWORD))
+      end
+      return if missed.empty?
+
+      summary.warn("sudo wanted a password in #{missed.map { |entry| "#{entry.step}/#{entry.key}" }.join(", ")}, " \
+                   "and this run had not asked for one: nothing in the profile shows that " \
+                   "#{missed.size == 1 ? "it needs" : "they need"} root. Give the item `sudo: true`, or set " \
+                   "spec.policy.requireSudo: true, and the password is asked for once, before the run starts.")
+    end
+
     # On stderr: it has to be read by the person at the terminal even when
     # stdout is going to a file.
     private def announce_prompt(requirement : Executor::RootRequirement) : Nil
@@ -373,6 +402,7 @@ module Fluxion::CLI
       end
 
       explain_lost_session(session, outcome.summary)
+      explain_unforeseen_sudo(session, profile, options, observation.record, outcome.summary)
       code = exit_code_for(outcome.summary, cancellation, options.read_only?)
       # The alternate screen has just closed and taken everything with it.
       # What failed, where the full output is and what to do next go on the

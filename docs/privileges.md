@@ -140,7 +140,9 @@ cannot be told from one waiting at a prompt and is ended like one.
 Do not type a password at such a prompt: the terminal would echo it. Give the
 item `sudo: true`, or set `policy.requireSudo: true`, and the password is
 asked for once, before the run, where it belongs. Without a terminal there is
-nothing to stop at: sudo fails by itself with `a terminal is required`.
+nothing to stop at: sudo fails by itself with `a terminal is required` (or
+`a password is required`), and the run's closing lines name the item and say
+the same two ways to have the password asked for up front.
 
 ## The session lasts as long as the run
 

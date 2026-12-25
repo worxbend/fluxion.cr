@@ -226,6 +226,43 @@ describe Fluxion::CLI::ApplyCommand do
     end
   end
 
+  describe "a sudo nothing foresaw" do
+    hidden = profile("hidden", <<-YAML)
+      - name: base
+        steps:
+          - name: sneaky
+            kind: commands
+            spec:
+              commands:
+                - name: assembled
+                  run: 'escalate=su; "${escalate}do" true'
+      YAML
+
+    it "says, when sudo then fails for want of a password, how to have it asked for up front" do
+      # Without a terminal sudo's own line is all there was: "a terminal is
+      # required", for a run that never offered to ask.
+      with_state do |store|
+        runner = Fluxion::Executor::FakeShellRunner.new
+          .on("escalate=su", 1, "sudo: a terminal is required to read the password\nsudo: a password is required\n")
+        result = invoke(["apply", "--no-tui"], hidden, store, runner)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::ExternalDependencyError)
+        result.stdout.should contain("Warning: sudo wanted a password in sneaky/assembled")
+        result.stdout.should contain("spec.policy.requireSudo: true")
+      end
+    end
+
+    it "says nothing of the kind about any other failure" do
+      with_state do |store|
+        runner = Fluxion::Executor::FakeShellRunner.new.on("escalate=su", 1, "sudo: unknown user builder\n")
+        result = invoke(["apply", "--no-tui"], hidden, store, runner)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::ExternalDependencyError)
+        result.stdout.should_not contain("sudo wanted a password")
+      end
+    end
+  end
+
   it "exits 2 for a --phase that names no phase" do
     with_state do |store|
       result = invoke(["apply", "--no-tui", "--phase", "nope"], ONE_OFF, store)

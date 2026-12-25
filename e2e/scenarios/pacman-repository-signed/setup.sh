@@ -1,6 +1,11 @@
 # shellcheck source=/dev/null
 . "$E2E_SCENARIO_DIR/../../support/pacman-local-repo.sh"
 
+# An installed system has had `pacman-key --init` run by its installer; a
+# bare container image may not have, and then pacman has no key of its own
+# to sign anybody else's with.
+sudo pacman-key --list-secret-keys 2>/dev/null | grep -q '^sec' || sudo pacman-key --init >/dev/null 2>&1
+
 local_repo_key
 local_repo_package /srv/fluxion-e2e-repo fluxion-e2e-hello 1
 local_repo_package /srv/fluxion-e2e-repo fluxion-e2e-world 1

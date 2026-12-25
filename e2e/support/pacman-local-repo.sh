@@ -7,7 +7,7 @@
 #
 #   . "$E2E_SCENARIO_DIR/../../support/pacman-local-repo.sh"
 #   local_repo_key                          # optional: sign what follows
-#   local_repo_package DIR NAME VERSION [PKGBUILD-LINE...]
+#   local_repo_package DIR NAME VERSION [PKGINFO-LINE...]
 #   local_repo_index DIR REPOSITORY
 #
 # DIR is created owned by the test user and served as file://DIR. With a key,
@@ -31,34 +31,39 @@ local_repo_key() {
 }
 
 # Builds NAME-VERSION, a package holding one script at /usr/bin/NAME that
-# prints "NAME VERSION", into DIR. Extra arguments are PKGBUILD lines, e.g.
-# "conflicts=(other)" or "groups=(some-group)".
+# prints "NAME VERSION", into DIR. Extra arguments are .PKGINFO lines, e.g.
+# "conflict = other" or "group = some-group".
+#
+# Written with bsdtar rather than makepkg: a package is only an archive with
+# a .PKGINFO in it, and makepkg wants fakeroot and debugedit, which a base
+# Arch image does not have.
 local_repo_package() {
   local dir=$1 name=$2 version=$3
   shift 3
   # The prefix is what keeps these out of the package cache the containers
   # share (e2e/lib/harvest-cache.sh).
   [[ "$name" == fluxion-e2e-* ]] || { echo "local_repo_package: $name must start with fluxion-e2e-" >&2; return 1; }
-  local build
+
+  local build package="$dir/$name-$version-1-any.pkg.tar.zst"
   build="$(mktemp -d)"
   sudo install -d -o "$(id -un)" -g "$(id -gn)" "$dir"
+  install -d "$build/usr/bin"
+  printf '#!/bin/sh\necho %s %s\n' "$name" "$version" >"$build/usr/bin/$name"
+  chmod 755 "$build/usr/bin/$name"
   {
-    echo "pkgname=$name"
-    echo "pkgver=$version"
-    echo "pkgrel=1"
-    echo "arch=(any)"
+    echo "pkgname = $name"
+    echo "pkgbase = $name"
+    echo "pkgver = $version-1"
+    echo "pkgdesc = built by a Fluxion e2e scenario"
+    echo "builddate = $(date +%s)"
+    echo "packager = Fluxion E2E <e2e@fluxion.invalid>"
+    echo "size = $(stat -c %s "$build/usr/bin/$name")"
+    echo "arch = any"
     printf '%s\n' "$@"
-    echo "package() {"
-    echo "  install -d \"\$pkgdir/usr/bin\""
-    echo "  printf '#!/bin/sh\\necho %s %s\\n' \"\$pkgname\" \"\$pkgver\" >\"\$pkgdir/usr/bin/\$pkgname\""
-    echo "  chmod 755 \"\$pkgdir/usr/bin/\$pkgname\""
-    echo "}"
-  } >"$build/PKGBUILD"
-  (cd "$build" && PKGDEST="$dir" PKGEXT=.pkg.tar.zst makepkg --force --nodeps >"$build/makepkg.log" 2>&1) ||
-    { cat "$build/makepkg.log"; return 1; }
+  } | sed '/^$/d' >"$build/.PKGINFO"
+  bsdtar -c --zstd --uid 0 --gid 0 --uname root --gname root -f "$package" -C "$build" .PKGINFO usr
   if [[ -n "$LOCAL_REPO_FINGERPRINT" ]]; then
-    GNUPGHOME=$LOCAL_REPO_GNUPGHOME gpg --batch --yes --detach-sign --no-armor \
-      "$dir/$name-$version-1-any.pkg.tar.zst"
+    GNUPGHOME=$LOCAL_REPO_GNUPGHOME gpg --batch --yes --detach-sign --no-armor "$package"
   fi
   rm -rf "$build"
 }

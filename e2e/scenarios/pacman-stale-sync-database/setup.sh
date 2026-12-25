@@ -14,6 +14,9 @@ local_repo_package /srv/fluxion-e2e-repo fluxion-e2e-world 1
 local_repo_package /srv/fluxion-e2e-repo fluxion-e2e-installed 1
 local_repo_index /srv/fluxion-e2e-repo fluxion-e2e
 sudo pacman -Sy --noconfirm fluxion-e2e-installed >/dev/null
+# That sync was a while ago. pacman only fetches a database newer than its
+# copy, and without this both are written within the same second.
+sudo touch -d '3 days ago' /var/lib/pacman/sync/fluxion-e2e.db
 
 # The mirror moves on: version 1 of everything is replaced by version 2. The
 # sync database on this machine still names the files that are gone — the

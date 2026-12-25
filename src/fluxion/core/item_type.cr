@@ -41,6 +41,7 @@ module Fluxion
     SystemUpdate
     GpgKey
     ToolPackage
+    AurHelper
 
     # Screaming snake case, as persisted in state files and printed by
     # `state show` and `state forget`.

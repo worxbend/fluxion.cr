@@ -47,6 +47,35 @@ module Fluxion
     }
   end
 
+  # How each AUR helper is told to install without asking anything.
+  #
+  # Every flag was checked against paru 2.2 and yay 13.1 in a container; the
+  # scenarios under e2e/scenarios/aur-* run exactly these.
+  #
+  # * `--needed` — without it a helper rebuilds and reinstalls a package that
+  #   is already current, on every run.
+  # * `--noconfirm` answers pacman's and the helper's own yes/no prompts.
+  # * The PKGBUILD review is skipped (`--skipreview`, yay's `--answer*`).
+  #   Fluxion runs unattended with stdin closed, so nobody could read a diff
+  #   there; listing a package under `aur-packages` is the review decision.
+  #   The yay answers are spelt out because yay remembers the last ones in its
+  #   own config file, and a saved "show all diffs" would otherwise apply.
+  # * `--sudoflags -n` makes the helper's own `sudo pacman` calls
+  #   non-interactive, like every other privileged command Fluxion runs. A
+  #   helper escalates by itself, after the build; without `-n`, a credential
+  #   that expired meanwhile makes sudo ask on the terminal — from a background
+  #   process, which the kernel stops rather than lets read. The run then
+  #   hangs until its timeout instead of failing with "a password is required".
+  # * `--sudoloop` (paru) keeps the credential alive during the build and
+  #   checks it before the build starts. yay's loop ignores `--sudoflags` and
+  #   prompts, so yay gets none and relies on the run's own sudo session.
+  module AurInstallArgv
+    PARU = ["paru", "-S", "--needed", "--noconfirm", "--skipreview", "--sudoloop", "--sudoflags", "-n"]
+    YAY  = ["yay", "-S", "--needed", "--noconfirm",
+            "--answerclean", "None", "--answerdiff", "None", "--answeredit", "None",
+            "--sudoflags", "-n"]
+  end
+
   # Every package manager Fluxion can drive.
   #
   # Flatpak and Cargo sit alongside the system managers because profiles select
@@ -110,8 +139,8 @@ module Fluxion
                in .apt?     then ["sudo", "apt-get", "install", "-y"]
                in .dnf?     then ["sudo", "dnf", "install", "-y"]
                in .pacman?  then ["sudo", "pacman", "-S", "--noconfirm"]
-               in .paru?    then ["paru", "-S", "--noconfirm"]
-               in .yay?     then ["yay", "-S", "--noconfirm"]
+               in .paru?    then AurInstallArgv::PARU
+               in .yay?     then AurInstallArgv::YAY
                in .zypper?  then ["sudo", "zypper", "install", "-y"]
                in .cargo?   then ["cargo", "install"]
                in .flatpak? then ["flatpak", "install", "-y"]

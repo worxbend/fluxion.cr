@@ -331,7 +331,7 @@ module Fluxion::Config
 
       FlatpakRemoteStep.new(
         name, remote, url, checksum,
-        system: context.bool(node["system"], true),
+        scope: flatpak_scope(context, node),
         description: description,
         continue_on_error: context.bool(node["continueOnError"], false),
         probe_command: probe,

@@ -116,6 +116,7 @@ module Fluxion::Executor
       new([
         PackagesExecutor.new,
         FlatpakExecutor.new,
+        AurHelperExecutor.new,
         ToolPackagesExecutor.new,
         SdkmanExecutor.new,
         SystemUpdateExecutor.new,

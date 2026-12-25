@@ -109,7 +109,7 @@ describe Fluxion::Executor::Orchestrator do
       .error_message.should contain("no executor for step kind 'invented'")
   end
 
-  it "stops the run when a source setup's kind has no executor" do
+  it "does not run the steps behind a source setup whose kind has no executor" do
     # A source setup configures the repository the packages after it install
     # from, so an unusable one is not something to note and carry on past.
     subject = Fluxion::Profile.new("test", Fluxion::TargetOs.new(Fluxion::Distribution::Fedora),

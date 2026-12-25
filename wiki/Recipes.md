@@ -135,13 +135,72 @@ anything privileged happens:
     groups: [docker]
 ```
 
-Declaring the repository under `spec.sources` instead runs it as a prelude,
-before any dnf step in any phase. Use a step, as here, when the ordering has to
-be yours.
+Declaring the repository under `spec.sources` instead sets it up just before
+the first dnf step that runs, whichever phase that is in. Use a step, as here,
+when the ordering has to be yours.
 
 The `user-groups` step raises a logout checkpoint on its own: `usermod -aG`
 exits zero while your current session still lacks the group, which is why
 `docker ps` keeps saying permission denied until you log out.
+
+## AUR packages and Flatpak on a fresh Arch or CachyOS machine
+
+Neither an AUR helper nor flatpak is there on day one, so the profile installs
+both before it uses them:
+
+```yaml
+spec:
+  sources:
+    flatpak:
+      - name: flathub
+        kind: flatpak-remote
+        spec:
+          remote: flathub
+          url: https://flathub.org/repo/flathub.flatpakrepo
+          scope: user
+          checksum:
+            algorithm: sha256
+            value: <sha256 of the descriptor>
+  phases:
+    - name: packages
+      steps:
+        - name: base
+          kind: pacman-packages
+          spec:
+            packages: [git, flatpak]
+
+        - name: aur-helper
+          kind: aur-helper
+          spec:
+            helper: paru
+
+        - name: aur-tools
+          kind: aur-packages
+          spec:
+            packageManager: paru
+            packages: [visual-studio-code-bin]
+
+    - name: desktop
+      dependsOn: [packages]
+      steps:
+        - name: apps
+          kind: flatpak-packages
+          spec:
+            remote: flathub
+            scope: user
+            apps: [com.github.tchx84.Flatseal]
+```
+
+`aur-helper` installs paru from a pacman repository where one has it — CachyOS
+does — and builds `paru-bin` with makepkg on plain Arch. The `sources` entry is
+not applied up front: it runs right before the `apps` step, by which time the
+`base` step has installed flatpak.
+
+`scope: user` keeps Flatpak entirely out of sudo. Use `scope: system` on both
+the remote and the step to install for every account; that goes through sudo.
+
+Fluxion shows no PKGBUILD for review — read a package's PKGBUILD before you
+list it. See [`aur-packages`](../docs/config-schema.md#aur-packages).
 
 ## A step that should only run once
 

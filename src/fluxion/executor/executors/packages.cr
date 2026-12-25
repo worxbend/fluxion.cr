@@ -8,6 +8,8 @@ module Fluxion::Executor
   # installs and `some-typo` does not, the user still gets git and one clear
   # error rather than a transaction that rolled everything back.
   class PackagesExecutor < StepExecutor
+    # For a pre-install action. A package's own time is the step's to say
+    # (`PackagesStep#install_timeout`), since an AUR build needs far more.
     INSTALL_TIMEOUT = 10.minutes
 
     def supports?(step : Step) : Bool
@@ -39,7 +41,21 @@ module Fluxion::Executor
         return [Command.new(argv, timeout: INSTALL_TIMEOUT, success_codes: success)]
       end
 
-      [Command.new(manager.install_argv(item.key), timeout: INSTALL_TIMEOUT)]
+      [Command.new(manager.install_argv(item.key), timeout: packages.install_timeout)]
+    end
+
+    # An AUR helper is not part of the distribution, so the step that needs it
+    # can run on a machine that does not have it yet. Left to the process
+    # launcher that read as "Failed to start process" with exit 127, once for
+    # the batch and once more per package, and said nothing about the fix.
+    def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      manager = step.as(PackagesStep).package_manager
+      if manager.aur? && !runner.command_exists?(manager.command)
+        return StepResult::Failure.new(item.key,
+          "#{manager.command} is not on PATH; add a step of kind aur-helper " \
+          "(spec.helper: #{manager.command}) before this one", MissingCommand::EXIT_CODE)
+      end
+      run_commands(step, item, runner) { |line| sink.call(line) }
     end
 
     # Packages batch; pre-install actions never do, since they have to finish
@@ -49,27 +65,54 @@ module Fluxion::Executor
     end
 
     # The timeout grows with the list: the batch is doing the work the
-    # per-package commands would have done, and each of those had
-    # `INSTALL_TIMEOUT` to itself.
+    # per-package commands would have done, and each of those had the step's
+    # install timeout to itself.
     def batch_command(step : Step, items : Array(StepItem)) : Command?
-      manager = step.as(PackagesStep).package_manager
+      packages = step.as(PackagesStep)
+      manager = packages.package_manager
       return unless manager.batches?
 
-      Command.new(manager.install_argv(items.map(&.key)), timeout: INSTALL_TIMEOUT * items.size)
+      Command.new(manager.install_argv(items.map(&.key)), timeout: packages.install_timeout * items.size)
     end
+  end
+
+  # The exit code a shell uses for a command it could not find, reused for a
+  # step that is refused because its tool is not installed.
+  module MissingCommand
+    EXIT_CODE = 127
   end
 
   # `flatpak` — install applications from a remote.
   class FlatpakExecutor < StepExecutor
-    INSTALL_TIMEOUT = 15.minutes
-
     def supports?(step : Step) : Bool
       step.is_a?(FlatpakStep)
     end
 
+    # `-y` answers flatpak's questions; `--noninteractive` also stops it
+    # drawing a progress table with cursor movement, which is noise in a log
+    # and in the TUI's output pane.
     def commands(step : Step, item : StepItem) : Array(Command)
-      remote = step.as(FlatpakStep).remote
-      [Command.new(["flatpak", "install", "-y", remote, item.key], timeout: INSTALL_TIMEOUT)]
+      flatpak = step.as(FlatpakStep)
+      argv = flatpak.scope.mutating_argv(
+        ["install", flatpak.scope.flag, "--noninteractive", "-y", flatpak.remote, item.key])
+      [Command.new(argv, timeout: flatpak.timeout)]
+    end
+
+    def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      return FlatpakCommand.missing(item) unless runner.command_exists?(FlatpakCommand::NAME)
+      run_commands(step, item, runner) { |line| sink.call(line) }
+    end
+  end
+
+  # What the two flatpak kinds say when flatpak itself is not installed, which
+  # on Arch it is not until the profile installs it.
+  module FlatpakCommand
+    NAME = "flatpak"
+
+    def self.missing(item : StepItem) : StepResult::Failure
+      StepResult::Failure.new(item.key,
+        "flatpak is not on PATH; install it in an earlier step " \
+        "(for example kind: pacman-packages, packages: [flatpak])", MissingCommand::EXIT_CODE)
     end
   end
 

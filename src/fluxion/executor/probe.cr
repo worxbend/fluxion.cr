@@ -57,6 +57,7 @@ module Fluxion::Executor
         SdkmanProbe.new,
         FlatpakProbe.new,
         FlatpakRemoteProbe.new,
+        AurHelperProbe.new,
         RepositoryFileProbe.new,
         GpgKeyringProbe.new,
         PathProbe.new,

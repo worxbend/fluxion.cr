@@ -104,6 +104,15 @@ module Fluxion
     # Everything this step installs, in declaration order.
     abstract def items : Array(ItemRef)
 
+    # Executables this step puts on PATH, as far as the step can tell.
+    #
+    # The other half of `required_commands`: `doctor` runs on the fresh
+    # machine, before anything is installed, and a command a later step needs
+    # is not missing if an earlier step of the same profile brings it.
+    def provided_commands : Array(String)
+      [] of String
+    end
+
     # The package manager that installs this step's items, for the few kinds
     # where the concept applies at all. Nil for the rest, which is most of them.
     def item_package_manager : PackageManager?

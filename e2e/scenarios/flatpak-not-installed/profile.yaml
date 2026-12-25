@@ -1,0 +1,41 @@
+# Flatpak steps on a machine without flatpak, and nothing in the profile that
+# installs it. The run has to say so, once per step, and carry on with the
+# phases that do not depend on it.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-flatpak-not-installed
+spec:
+  target:
+    os:
+      distribution: arch
+  sources:
+    flatpak:
+      - name: flathub
+        kind: flatpak-remote
+        spec:
+          remote: flathub
+          url: https://flathub.org/repo/flathub.flatpakrepo
+          scope: user
+          checksum:
+            algorithm: sha256
+            value: 3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a
+  phases:
+    - name: files
+      steps:
+        - name: marker
+          kind: commands
+          spec:
+            probeCommand: test -f "$HOME/before-flatpak"
+            commands:
+              - name: touch-marker
+                run: test -f "$HOME/before-flatpak" || touch "$HOME/before-flatpak"
+    - name: desktop
+      steps:
+        - name: themes
+          kind: flatpak-packages
+          spec:
+            remote: flathub
+            scope: user
+            apps:
+              - org.gtk.Gtk3theme.Adwaita-dark

@@ -40,7 +40,14 @@ module Fluxion::Config
         description: description,
         continue_on_error: context.bool(spec["continueOnError"], true),
         probe_command: probe,
+        timeout: optional_duration(context, spec["timeout"]),
       )
+    end
+
+    # nil when the profile names no duration, so the step can tell "left to
+    # the default" from a value that happens to equal it.
+    private def optional_duration(context : Context, node : Node) : Time::Span?
+      context.duration(node, Time::Span.zero) if node.present?
     end
 
     # `aur-packages` is the one package kind whose manager is a choice rather
@@ -85,11 +92,12 @@ module Fluxion::Config
       if app_ids.empty?
         context.error(spec["apps"].path, "must contain at least one item")
       end
-      # An app id lands in `flatpak install -y <remote> <id>`, so it is held to
+      # An app id lands in `flatpak install <remote> <id>`, so it is held to
       # the same rule as a package name.
       app_ids.each_with_index do |app_id, index|
         validate_package_name(context, "#{ids_node.path}[#{index}]", app_id)
       end
+      report_duplicates(context, ids_node.path, app_ids, "application")
 
       FlatpakStep.new(
         name, app_ids,
@@ -97,7 +105,35 @@ module Fluxion::Config
         description: description,
         continue_on_error: context.bool(spec["continueOnError"], true),
         probe_command: probe,
+        scope: flatpak_scope(context, spec),
+        timeout: context.duration(spec["timeout"], FlatpakStep::DEFAULT_TIMEOUT),
       )
+    end
+
+    # `scope: user | system`, for `flatpak-packages` and `flatpak-remote`
+    # alike. System is the default because it is Flatpak's own.
+    #
+    # `flatpak-remote` used to spell this `system: true | false`. That is still
+    # read, so a profile written for it keeps its meaning, but `scope` wins
+    # when both are present and the two disagreeing is reported.
+    private def flatpak_scope(context : Context, spec : Node) : FlatpakScope
+      legacy = context.bool?(spec["system"]).try { |system| system ? FlatpakScope::System : FlatpakScope::User }
+
+      node = spec["scope"]
+      raw = context.optional_string(node)
+      return legacy || FlatpakScope::System unless raw
+
+      scope = FlatpakScope.from_config?(raw)
+      unless scope
+        context.error(node.path, "unsupported Flatpak scope '#{raw.strip}'", "expected user or system")
+        return legacy || FlatpakScope::System
+      end
+
+      if legacy && legacy != scope
+        context.error(node.path, "contradicts system: #{legacy.system?}",
+          "system is the old spelling of scope; keep only scope")
+      end
+      scope
     end
 
     def manifest_sdkman(context : Context, spec : Node, name : String, description : String?, probe : String?) : Step?

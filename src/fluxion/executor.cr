@@ -17,6 +17,7 @@ require "./executor/step_executor"
 # repository executors include.
 require "./executor/executors/downloads"
 require "./executor/executors/packages"
+require "./executor/executors/aur"
 require "./executor/executors/system"
 require "./executor/executors/shell"
 require "./executor/executors/repositories"
@@ -24,6 +25,7 @@ require "./executor/executors/tools"
 require "./executor/run_options"
 require "./executor/orchestrator"
 require "./executor/step_batch"
+require "./executor/source_setups"
 require "./executor/orchestrator_recorder"
 
 # Runs the work a profile describes.

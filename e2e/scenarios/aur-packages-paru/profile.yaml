@@ -1,0 +1,25 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-aur-packages-paru
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: aur
+      steps:
+        # From the cachyos repository on CachyOS; built from the AUR with
+        # makepkg on plain Arch (./dev e2e --os arch).
+        - name: helper
+          kind: aur-helper
+          spec:
+            helper: paru
+
+        - name: aur-tools
+          kind: aur-packages
+          spec:
+            packageManager: paru
+            packages:
+              - shellcheck-bin   # a prebuilt binary, repackaged
+              - tty-clock-git    # cloned and compiled

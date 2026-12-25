@@ -99,8 +99,9 @@ module Fluxion::Executor
         # no resume point for a run that got most of the way through.
         begin
           # A source setup configures a repository the packages that follow
-          # depend on, so it runs first and a failure there stops the run.
-          return @summary unless source_setups_succeeded?(profile)
+          # depend on. Each runs just before the first step that needs it
+          # (source_setups.cr), not here.
+          defer_source_setups(profile)
 
           run_phases(phases)
 
@@ -291,6 +292,7 @@ module Fluxion::Executor
       private def step_failed?(step : Step) : Bool
         executor = @executors.for(step)
         return report_missing_executor(step.name, "step", step.kind) unless executor
+        return true if blocked_by_source?(step)
 
         @listener.on_event(ExecutionEvent.step_started(step.name))
         any_failed = false
@@ -419,44 +421,6 @@ module Fluxion::Executor
       # `confirm` items need explicit approval. Fluxion does not prompt for them
       # in either plain or TUI mode: a run that waits for input is a run that
       # hangs unattended.
-
-      # False when a source setup failed, in which case the caller stops: the
-      # packages that follow depend on the repository these configure.
-      #
-      # Cancellation deliberately does not answer false here. It stops the
-      # remaining setups but lets the caller carry on to `run_phases`, which
-      # owns cancellation: its first check records the resume point and emits
-      # the `Cancelled` event. Reporting cancellation as "the setups did not
-      # succeed" made `walk` return immediately instead, so a run interrupted
-      # during its source setups was the one cancellation that saved no resume
-      # point and told the user nothing.
-      #
-      # Named as a predicate, and for success, because its sibling
-      # `step_failed?` returns true for the opposite outcome — two bare `Bool`s
-      # with opposite polarity and verb names read identically at the call site.
-      private def source_setups_succeeded?(profile : Profile) : Bool
-        profile.source_setups.each do |setup|
-          break if @cancellation.cancelled?
-
-          unless @executors.for(setup.step)
-            # A source setup Fluxion cannot perform would leave later package
-            # installs pointing at a repository that was never configured, so it
-            # stops the run rather than being noted and skipped.
-            report_missing_executor(setup.name, "source", setup.step.kind)
-            return @options.read_only?
-          end
-
-          if step_failed?(setup.step) && !@options.read_only?
-            # A setup that failed *because* the user interrupted it is a
-            # cancellation, not a failure, and belongs to `run_phases` like
-            # every other one.
-            break if @cancellation.cancelled?
-            return false
-          end
-        end
-
-        true
-      end
 
       # Reports a kind nothing can carry out as a failed step of one item, and
       # returns true so a caller asking "did this fail?" can hand it straight

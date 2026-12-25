@@ -19,6 +19,22 @@ describe Fluxion::PackageManager do
     Fluxion::PackageManager::Pacman.aur?.should be_false
   end
 
+  # Each flag is there for a failure seen with the real helper; the reasons
+  # are on `AurInstallArgv`, and e2e/scenarios/aur-* run these against paru
+  # and yay themselves.
+  it "tells paru to install only what is missing and to ask nothing" do
+    Fluxion::PackageManager::Paru.install_argv(["a", "b-git"]).should eq(
+      ["paru", "-S", "--needed", "--noconfirm", "--skipreview", "--sudoloop", "--sudoflags", "-n", "a", "b-git"])
+  end
+
+  it "tells yay the same, without the sudo loop that would prompt" do
+    argv = Fluxion::PackageManager::Yay.install_argv("a")
+    argv.should eq(["yay", "-S", "--needed", "--noconfirm",
+                    "--answerclean", "None", "--answerdiff", "None", "--answeredit", "None",
+                    "--sudoflags", "-n", "a"])
+    argv.should_not contain("--sudoloop")
+  end
+
   it "treats dnf check-update's exit 100 as success, not failure" do
     argv, ok = Fluxion::PackageManager::Dnf.action_argv(Fluxion::PackageAction.new("check-update"))
     argv.should eq(["sudo", "dnf", "check-update"])

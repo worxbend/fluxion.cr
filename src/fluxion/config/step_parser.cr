@@ -21,6 +21,7 @@ module Fluxion::Config
       when "zypper-repository"  then zypper_repository(context, node, name, description, probe)
       when "pacman-repository"  then pacman_repository(context, node, name, description, probe)
       when "flatpak-remote"     then flatpak_remote(context, node, name, description, probe)
+      when "aur-helper"         then aur_helper_step(context, node, name, description, probe)
       when "gpg-key"            then gpg_key(context, node, name, description, probe)
       when "binstaller-profile" then binstaller(context, node, name, description, probe)
       when "nerd-fonts"         then nerd_fonts(context, node, name, description, probe)

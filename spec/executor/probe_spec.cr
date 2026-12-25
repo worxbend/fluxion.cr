@@ -1145,3 +1145,28 @@ describe Fluxion::Executor::PendingUpgradesProbe do
     Fluxion::Executor::ProbeRegistry.default.probes.any?(&.supports?(item)).should be_false
   end
 end
+
+describe Fluxion::Executor::ConfiguredProbeCommand do
+  step = Fluxion::ShellCommandStep.new("setup", [Fluxion::ShellCommandItem.shell("true")],
+    probe_command: "curl -fsS https://example.invalid/health")
+  item = Fluxion::StepItem.new("setup", "true", Fluxion::ItemType::ShellCommand, step: step)
+
+  it "takes a check that failed as the work being missing" do
+    runner = Fluxion::Executor::FakeShellRunner.new.on("curl", 22)
+
+    Fluxion::Executor::ConfiguredProbeCommand.new.probe(item, runner)
+      .should be_a(Fluxion::InstallationStatus::NotInstalled)
+  end
+
+  # A check that ran out of time has not answered, and "missing" would be
+  # reported as drift and run the step.
+  it "takes a check that ran out of time as no answer" do
+    timed_out = Fluxion::ProcessResult.new(Fluxion::Executor::SystemShellRunner::TIMEOUT_EXIT_CODE, "",
+      "timed out after 30s")
+    runner = Fluxion::Executor::FakeShellRunner.new.on("curl", timed_out)
+
+    status = Fluxion::Executor::ConfiguredProbeCommand.new.probe(item, runner)
+
+    status.as(Fluxion::InstallationStatus::Unknown).reason.should eq("probeCommand did not finish within 30s")
+  end
+end

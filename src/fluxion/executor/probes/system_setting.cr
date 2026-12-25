@@ -14,6 +14,12 @@ module Fluxion::Executor
       step = item.step.as?(SystemSettingStep)
       return InstallationStatus::Unknown.new(item.key, "no system-setting step to compare with") unless step
 
+      # timedatectl and its siblings would only hand back "System has not been
+      # booted with systemd"; say the same thing in a line a human can read.
+      unless SystemdManager.running?(SystemdScope::System)
+        return InstallationStatus::Unknown.new(item.key, SystemdManager.absence(SystemdScope::System))
+      end
+
       case key = item.key
       when "ntp"
         step.ntp?.try { |wanted| compare_flag(item, runner, "NTP", wanted) } || unset(item)
@@ -77,7 +83,7 @@ module Fluxion::Executor
     private def compare(item : StepItem, wanted : String, current : String | InstallationStatus) : InstallationStatus
       return current if current.is_a?(InstallationStatus)
       return InstallationStatus::InstalledByProbe.new(item.key, current) if current == wanted
-      InstallationStatus::NotInstalled.new(item.key)
+      InstallationStatus::NotInstalled.new(item.key, "drifted: is #{current}, want #{wanted}")
     end
 
     private def unanswered(item : StepItem, tool : String, said : String, exit_code : Int32) : InstallationStatus

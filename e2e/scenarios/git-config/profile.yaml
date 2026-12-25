@@ -1,0 +1,25 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-git-config
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: git
+      steps:
+        - name: identity
+          kind: git-config
+          spec:
+            entries:
+              user.name: E2E Tester
+              user.email: e2e@example.test
+              pull.rebase: "true"
+              init.defaultBranch: main
+        - name: machine-wide
+          kind: git-config
+          spec:
+            scope: system
+            entries:
+              core.autocrlf: input

@@ -2,9 +2,10 @@ module Fluxion
   # `type: user-groups` — add a user to supplementary groups.
   #
   # `usermod -aG` exits 0 while the running session still lacks the group, so
-  # this step compares the process's own credentials against the group database
-  # and raises a logout checkpoint when they disagree. Without that, `docker ps`
-  # keeps saying permission denied and nothing explains why.
+  # `docker ps` keeps saying permission denied until the user logs in again.
+  # `logout_checkpoint?` and `checkpoint_message` were meant to stop the run
+  # there; nothing reads them. The stop that does exist is the phase's
+  # `restartPolicy: prompt-logout`, which is what the documentation points at.
   class UserGroupsStep < Step
     getter groups : Array(String)
 
@@ -304,13 +305,26 @@ module Fluxion
     ALREADY_ENABLED = %w[enabled enabled-runtime]
 
     getter unit : String
+
+    # What should happen at boot. False is a state to reach — the unit is
+    # disabled — not "leave it alone".
     getter? enabled : Bool
     getter state : SystemdState
 
-    # Masking is a refusal to start, so it cannot coexist with enabling.
-    getter? masked : Bool
+    # Three answers: true masks the unit, false lifts a mask that is there,
+    # and nil — the profile does not say — leaves masking to whoever did it.
+    getter masked : Bool?
 
-    def initialize(@unit : String, @enabled : Bool = true, @state : SystemdState = SystemdState::Unchanged, @masked : Bool = false)
+    def initialize(@unit : String, @enabled : Bool = true, @state : SystemdState = SystemdState::Unchanged, @masked : Bool? = nil)
+    end
+
+    # Masking is a refusal to start, so it cannot coexist with enabling.
+    def masked? : Bool
+      @masked == true
+    end
+
+    def unmask? : Bool
+      @masked == false
     end
 
     # A bare name is a `.service`.
@@ -319,7 +333,7 @@ module Fluxion
     end
   end
 
-  # `type: systemd-unit` — enable, start, stop, or mask units.
+  # `type: systemd-unit` — enable or disable, start or stop, mask or unmask units.
   class SystemdUnitStep < Step
     getter scope : SystemdScope
     getter units : Array(SystemdUnit)
@@ -364,6 +378,9 @@ module Fluxion
         inputs << "enabled=#{unit.enabled?}"
         inputs << "state=#{unit.state}"
         inputs << "masked=#{unit.masked?}"
+        # Only when set, so a profile that never mentions it keeps the
+        # fingerprint it had before the field had a third answer.
+        inputs << "unmask=true" if unit.unmask?
       end
       Step.digest_of(inputs)
     end
@@ -459,6 +476,9 @@ module Fluxion
     getter mode : String?
     getter condition : Condition?
 
+    # Keep the file being replaced as `<destination>.fluxion-bak`.
+    getter? backup : Bool
+
     def initialize(
       @name : String,
       @destination : String,
@@ -468,6 +488,7 @@ module Fluxion
       @group : String? = nil,
       @mode : String? = nil,
       @condition : Condition? = nil,
+      @backup : Bool = false,
     )
     end
 
@@ -503,16 +524,15 @@ module Fluxion
     end
 
     # The item key is the destination — where the file lands, not what it should
-    # contain. Everything that decides the contents is in no key at all, and
-    # unlike the other kinds there is no file-write probe to catch the drift on
-    # a second pass: `ProbeRegistry.default` registers none, so a completed
-    # phase whose inline content was edited would be skipped forever.
+    # contain — so everything that decides the contents is digested here, or a
+    # run that trusts recorded state would skip an item whose inline content
+    # was edited.
     #
     # `source` is hashed as the path it names rather than the bytes at that
-    # path. Reading it here would put IO in a step, which this layer does not
-    # do; the executor compares the real contents before writing anything, so
-    # the cost of missing an edit to a source file is one command that decides
-    # nothing needs doing.
+    # path: reading it here would put IO in a step, which this layer does not
+    # do. The bytes are compared where IO belongs — `FileWriteProbe` and the
+    # executor both read the source and the destination, so an edited source
+    # file is seen by `status` and written by `apply` whatever this digest says.
     def content_digest : String?
       Step.digest_of(@files.flat_map do |file|
         values = ["destination=#{file.destination}"]

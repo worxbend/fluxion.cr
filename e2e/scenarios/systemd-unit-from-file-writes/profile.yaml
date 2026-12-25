@@ -1,0 +1,49 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-systemd-unit-from-file-writes
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    # The whole of a small service, the way a profile would really carry it:
+    # write the unit, then enable and start it — with no daemon-reload in
+    # between for the user to remember.
+    - name: services
+      steps:
+        - name: unit-files
+          kind: file-writes
+          spec:
+            files:
+              - name: system-unit
+                destination: /etc/systemd/system/e2e-written.service
+                content: |
+                  [Unit]
+                  Description=Fluxion e2e unit written by file-writes
+
+                  [Service]
+                  ExecStart=/usr/bin/sleep infinity
+
+                  [Install]
+                  WantedBy=multi-user.target
+                mode: "0644"
+              - name: user-unit
+                destination: ${HOME}/.config/systemd/user/e2e-written-user.service
+                content: |
+                  [Service]
+                  ExecStart=/usr/bin/sleep infinity
+
+                  [Install]
+                  WantedBy=default.target
+        - name: system-units
+          kind: systemd-unit
+          spec:
+            units:
+              - { name: e2e-written, enabled: true, state: started }
+        - name: user-units
+          kind: systemd-unit
+          spec:
+            scope: user
+            units:
+              - { name: e2e-written-user, enabled: true, state: started }

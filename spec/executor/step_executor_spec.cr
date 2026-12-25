@@ -187,61 +187,17 @@ describe "git-config" do
       scope: Fluxion::GitConfigScope::System)
     argv_for(step).first.first.should eq("sudo")
   end
-end
 
-describe "git-repo" do
-  commit = "a" * 40
+  it "runs global and system scopes from /, where no repository can interfere" do
+    # git looks for a repository even for --global, and dies on a broken one:
+    # a worktree whose .git file points nowhere failed every key.
+    executor = Fluxion::Executor::GitConfigExecutor.new
+    global = Fluxion::GitConfigStep.new("identity", {"user.email" => "a@b.test"})
+    local = Fluxion::GitConfigStep.new("identity", {"user.email" => "a@b.test"},
+      scope: Fluxion::GitConfigScope::Local)
 
-  it "fetches the exact commit rather than a branch" do
-    # The pin stays reachable even after the upstream default branch has moved
-    # past a shallow depth.
-    repo = Fluxion::GitRepo.new("https://github.com/a/b.git", "/tmp/fluxion-spec-repo", commit, 1)
-    step = Fluxion::GitRepoStep.new("repos", [repo])
-
-    argv = argv_for(step)
-    argv.map(&.first).should eq(%w[git git git git])
-    argv[2].should contain("--depth")
-    argv[2].last.should eq(commit)
-    argv[3].should eq(["git", "-C", "/tmp/fluxion-spec-repo", "checkout", "--detach", "FETCH_HEAD"])
-  end
-
-  it "inspects an existing checkout instead of resetting it" do
-    directory = File.tempname("fluxion-repo")
-    Dir.mkdir_p(File.join(directory, ".git"))
-
-    begin
-      repo = Fluxion::GitRepo.new("https://github.com/a/b.git", directory, commit)
-      step = Fluxion::GitRepoStep.new("repos", [repo])
-
-      runner = Fluxion::Executor::FakeShellRunner.new
-        .on("remote get-url origin", Fluxion::ProcessResult.new(0, "https://github.com/a/b.git\n"))
-        .on("rev-parse --verify HEAD", Fluxion::ProcessResult.new(0, "#{commit}\n"))
-
-      run_item(step, runner).should be_a(Fluxion::StepResult::Success)
-      # Overwriting a checkout the user has been working in would lose it.
-      runner.ran?("checkout").should be_false
-      runner.ran?("fetch").should be_false
-    ensure
-      FileUtils.rm_rf(directory)
-    end
-  end
-
-  it "fails an existing checkout whose origin does not match" do
-    directory = File.tempname("fluxion-repo")
-    Dir.mkdir_p(File.join(directory, ".git"))
-
-    begin
-      repo = Fluxion::GitRepo.new("https://github.com/a/b.git", directory, commit)
-      step = Fluxion::GitRepoStep.new("repos", [repo])
-
-      runner = Fluxion::Executor::FakeShellRunner.new
-        .on("remote get-url origin", Fluxion::ProcessResult.new(0, "https://evil.test/x.git\n"))
-
-      result = run_item(step, runner)
-      result.as(Fluxion::StepResult::Failure).error_message.should contain("origin does not match")
-    ensure
-      FileUtils.rm_rf(directory)
-    end
+    executor.commands(global, executor.items(global).first).first.working_dir.should eq("/")
+    executor.commands(local, executor.items(local).first).first.working_dir.should be_nil
   end
 end
 
@@ -251,8 +207,20 @@ describe "systemd-unit" do
     step = Fluxion::SystemdUnitStep.new("services", [unit])
 
     argv_for(step).should eq([
-      ["sudo", "systemctl", "--system", "enable", "docker.service"],
-      ["sudo", "systemctl", "--system", "start", "docker.service"],
+      ["sudo", "systemctl", "enable", "docker.service", "--system"],
+      ["sudo", "systemctl", "start", "docker.service", "--system"],
+    ])
+  end
+
+  it "disables a unit declared enabled: false" do
+    # It used to emit nothing for this, so a unit the profile said was off
+    # stayed enabled and came back at the next boot.
+    unit = Fluxion::SystemdUnit.new("bluetooth", false, Fluxion::SystemdState::Stopped)
+    step = Fluxion::SystemdUnitStep.new("services", [unit])
+
+    argv_for(step).should eq([
+      ["sudo", "systemctl", "disable", "bluetooth.service", "--system"],
+      ["sudo", "systemctl", "stop", "bluetooth.service", "--system"],
     ])
   end
 
@@ -260,7 +228,16 @@ describe "systemd-unit" do
     unit = Fluxion::SystemdUnit.new("sshd", false, Fluxion::SystemdState::Unchanged, true)
     step = Fluxion::SystemdUnitStep.new("services", [unit])
 
-    argv_for(step).should eq([["sudo", "systemctl", "--system", "mask", "sshd.service"]])
+    argv_for(step).should eq([["sudo", "systemctl", "mask", "sshd.service", "--system"]])
+  end
+
+  it "lifts a mask only when the profile says masked: false" do
+    explicit = Fluxion::SystemdUnitStep.new("services",
+      [Fluxion::SystemdUnit.new("sshd", true, Fluxion::SystemdState::Unchanged, false)])
+    silent = Fluxion::SystemdUnitStep.new("services", [Fluxion::SystemdUnit.new("sshd")])
+
+    argv_for(explicit).map(&.[2]).should eq(["unmask", "enable"])
+    argv_for(silent).map(&.[2]).should eq(["enable"])
   end
 
   it "does not escalate for the user scope" do
@@ -269,13 +246,57 @@ describe "systemd-unit" do
     argv_for(step).first.first.should eq("systemctl")
   end
 
-  it "skips rather than fails where systemd is absent" do
-    # The same profile stays usable in a container or an image build.
+  it "keeps the verb readable in a preview of a user unit" do
+    # The redactor masks the word after `--user`, curl's credential flag, so
+    # the scope has to come after the verb and the unit.
+    unit = Fluxion::SystemdUnit.new("syncthing")
+    step = Fluxion::SystemdUnitStep.new("services", [unit], scope: Fluxion::SystemdScope::User)
+    executor = Fluxion::Executor::SystemdUnitExecutor.new
+
+    executor.commands(step, executor.items(step).first).first.preview
+      .should eq(["systemctl", "enable", "syncthing.service", "--user"])
+  end
+
+  it "skips rather than fails where systemctl is absent" do
     unit = Fluxion::SystemdUnit.new("docker")
     step = Fluxion::SystemdUnitStep.new("services", [unit])
 
     result = run_item(step, Fluxion::Executor::FakeShellRunner.new)
     result.should be_a(Fluxion::StepResult::Skipped)
+  end
+
+  describe "where systemd is installed but not running" do
+    # A container, a chroot, an image build: `enable` is only symlinks and
+    # still works, `start` can only fail with "System has not been booted".
+    it "enables, and reports the start it could not do as skipped" do
+      Fluxion::Executor::SystemdManager.assumed = false
+      unit = Fluxion::SystemdUnit.new("docker", true, Fluxion::SystemdState::Started)
+      step = Fluxion::SystemdUnitStep.new("services", [unit])
+      runner = Fluxion::Executor::FakeShellRunner.new.available("systemctl")
+
+      result = run_item(step, runner)
+
+      runner.argv.should eq([["sudo", "systemctl", "enable", "docker.service", "--system"]])
+      result.as(Fluxion::StepResult::Skipped).reason
+        .should eq("enabled, but not started: systemd is not running here")
+    end
+
+    it "is simply done when only enablement was asked for" do
+      Fluxion::Executor::SystemdManager.assumed = false
+      step = Fluxion::SystemdUnitStep.new("services", [Fluxion::SystemdUnit.new("docker")])
+      runner = Fluxion::Executor::FakeShellRunner.new.available("systemctl")
+
+      run_item(step, runner).should be_a(Fluxion::StepResult::Success)
+    end
+
+    it "still fails when the enable itself fails" do
+      Fluxion::Executor::SystemdManager.assumed = false
+      unit = Fluxion::SystemdUnit.new("docker", true, Fluxion::SystemdState::Started)
+      step = Fluxion::SystemdUnitStep.new("services", [unit])
+      runner = Fluxion::Executor::FakeShellRunner.new.available("systemctl").on("enable", 1, "no such unit")
+
+      run_item(step, runner).should be_a(Fluxion::StepResult::Failure)
+    end
   end
 end
 
@@ -287,6 +308,19 @@ describe "system-setting" do
     argv_for(step, "ntp").should eq([["sudo", "timedatectl", "set-ntp", "true"]])
     argv_for(step, "timezone").should eq([["sudo", "timedatectl", "set-timezone", "Europe/Warsaw"]])
     argv_for(step, "locale:LANG").should eq([["sudo", "localectl", "set-locale", "LANG=en_US.UTF-8"]])
+  end
+
+  it "skips, with the reason, where systemd is not running" do
+    # timedatectl is a D-Bus client; in a container it can only fail the phase.
+    Fluxion::Executor::SystemdManager.assumed = false
+    step = Fluxion::SystemSettingStep.new("clock", timezone: "Europe/Warsaw")
+    runner = Fluxion::Executor::FakeShellRunner.new
+
+    result = run_item(step, runner, "timezone")
+
+    result.as(Fluxion::StepResult::Skipped).reason
+      .should eq("systemd is not running here, so timezone cannot be set")
+    runner.commands.should be_empty
   end
 end
 

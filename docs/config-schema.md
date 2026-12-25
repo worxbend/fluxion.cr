@@ -1420,28 +1420,56 @@ package kinds so Fluxion can still isolate and report individual packages.
         mode: "0644"
       - name: local-copy
         destination: ~/.config/tool/local.conf
-        source: ./files/tool/local.conf
+        source: files/tool/local.conf   # relative to this profile
 ```
 
 Each item needs an absolute `destination` and exactly one of a string `content`
-or a local `source`. A relative `source` resolves against the directory
-holding the profile, like every other local path. Optional fields are `name`,
-`owner`, `group`, `mode` and `when`. `writes` is accepted as an alias for
-`files`.
-
-`mode` is three or four octal digits, quoted or not: `0644`, `"0644"` and `644`
-are the same mode.
+or a local `source`. A relative `source` is resolved against the profile's
+directory, like every other local path, so a profile can ship beside its files.
+`writes` is accepted as an alias for `files`.
 
 `content` is interpolated like any other string, so a `${...}` meant for
 whatever reads the file later has to be escaped as `$${...}` — see
 [`spec.vars`](#specvars).
 
+| Field | Default | |
+|---|---|---|
+| `mode` | keep / `0644` | Three or four octal digits, quoted or not: `0644`, `"0644"` and `644` are the same mode. |
+| `owner`, `group` | keep | Name or numeric id. |
+| `backup` | `false` | Keep the file being replaced as `<destination>.fluxion-bak`. |
+| `name` | — | A label for the item in plans and logs. |
+| `when` | — | A [condition](#conditions) for this one file. |
+
+`mode`, `owner` and `group` describe the part of the file Fluxion manages. Left
+out, an existing file keeps what it has — rewriting a `0600` file does not make
+it `0644` — and a new file is created `0644`, owned by you where you can write
+and by `root:root` under a root-owned directory. The `0644` default does not
+depend on the umask, so the same profile writes the same file from any shell.
+
+Applying is a comparison first. A destination that already has the declared
+content, and the declared mode and ownership where they are named, is not
+opened for writing: same inode, same mtime. When only the mode or ownership is
+off, only that is corrected. `status` and `diff` use the same comparison, so an
+edited file reads `drifted: content differs`, a chmod-ed one
+`drifted: mode is 0666, want 0644`, and the next `apply` puts it back. A file
+only root can read is compared by digest through `sudo`; without a cached sudo
+credential `status` reports it as unknown rather than guessing.
+
+Missing parent directories are created — as you (`mkdir -p`) when the nearest
+existing directory is yours, as `root:root 0755` when it is a root-owned
+system directory.
+
 There is no per-item `sudo`. Fluxion derives the privilege it needs from the
-destination's parent directory: an unprivileged atomic rename when that
-directory is writable, a structured `sudo install` when it is a secure
-root-owned directory, and a refusal otherwise. So an item cannot ask for a
-privileged write into a directory it can already write, nor opt out of `sudo`
-for somewhere like `/etc`.
+destination's directory: an unprivileged write when that directory is writable,
+`sudo install` when it is a secure root-owned directory, and a refusal
+otherwise. So an item cannot ask for a privileged write into a directory it can
+already write, nor opt out of `sudo` for somewhere like `/etc`. Either way the
+new file is staged beside the destination and renamed over it, so nothing ever
+reads a half-written file; content on its way to a privileged destination
+waits in a temporary file only you can read.
+
+`backup: true` keeps one generation: the copy is overwritten the next time the
+content changes, and it keeps the mode and owner of the file it copies.
 
 The list has to hold at least one usable item. An empty list, or one whose every
 item was rejected, is reported as an error rather than dropped from the plan.
@@ -1566,11 +1594,23 @@ an entry declares no checksum; `fluxion doctor` checks it exists.
 ```
 
 `usermod -aG` exits 0 while the *running session* still lacks the group —
-`docker ps` keeps saying permission denied until the user logs out. Fluxion
-detects that by comparing `id -nG` (this process's own credentials, fixed at
-login) against `id -nG <user>` (re-read from the group database) and raises a
-restart checkpoint when they disagree. Set `logoutCheckpoint: false` for
-containers and image builds, where there is no session to log out of.
+`docker ps` keeps saying permission denied until the user logs out. Put the
+step in a phase with `restartPolicy: prompt-logout` (see
+[`restartPolicy`](#restartpolicy)) to have the run stop there and say so.
+`logoutCheckpoint` and `checkpointMessage` are accepted for profiles that
+already carry them, but nothing reads them yet: on their own they do not stop
+the run.
+
+The user is `user:` when given, the invoking user (`SUDO_USER`) when Fluxion
+runs under sudo, and otherwise the account the process runs as, looked up by
+uid — so it is right in a service, a cron job or `docker exec`, where neither
+`USER` nor `LOGNAME` is set.
+
+A member is left alone: the probe reads `id -nG <user>`, and `usermod -aG` for
+a group the user is already in changes neither `/etc/group` nor
+`/etc/gshadow`. A group that does not exist fails the item with
+`group 'x' does not exist; install the package that provides it or set
+createMissing: true` — nothing is created unless the profile asks.
 
 Membership is append-only. There is no removal syntax, and `-docker` or
 `!docker` are rejected rather than ignored: silently dropping a user out of a
@@ -1600,9 +1640,14 @@ but useless group hides that.
 Every key must be `section.key`; a bare key is rejected here because
 `git config` would reject it too, and a config diagnostic is easier to read than
 a runtime failure. Each key is set individually and probed with
-`git config --get`, so a key already holding the desired value is left alone and
-`fluxion diff` can report drift per key. `system` scope writes `/etc/gitconfig`
-and uses sudo.
+`git config --get`, so `status` and `diff` report drift per key, with both
+values: `drifted: is old@example.com, want you@example.com`. `system` scope
+writes `/etc/gitconfig` and uses sudo.
+
+`global` and `system` are read and written from `/`, not from the directory
+Fluxion was started in: git looks for a repository even for those scopes, and
+fails outright inside one whose `.git` is broken. `local` uses the current
+directory, since that is the repository it means.
 
 ### `git-repo`
 
@@ -1628,13 +1673,26 @@ shell-style default. Every URL must be HTTPS without user-info, query
 parameters, or a fragment, and every `ref` must be a full immutable 40-hex
 commit — a branch or tag can move, so it cannot pin a checkout.
 
-Fluxion initializes a staged repository, fetches the configured commit directly,
-checks out `FETCH_HEAD` detached, verifies the exact origin and HEAD, then moves
-the checkout into place without overwriting an existing path. The pin stays
-fetchable even after the upstream default branch advances past a shallow
-`depth`. An existing destination is inspection-only: a mismatched origin or HEAD
-fails without pulling, resetting, or overwriting. The legacy `update` field is
-accepted only as `none`. Recursive submodule checkout allows HTTPS only.
+The step ensures each destination is a checkout of that commit:
+
+| At the destination | What apply does |
+|---|---|
+| nothing, or an empty directory | Clones: `git init` in a staging directory beside the destination, `git fetch [--depth N] origin <ref>`, `git checkout --detach FETCH_HEAD`, then a rename into place. Missing parent directories are created. A clone that fails is removed, so the next run starts clean. |
+| a checkout of the same repository at `ref` | Nothing. |
+| a clean checkout of the same repository at another commit | Fetches `ref` and detaches onto it. This is what applying a bumped `ref` does, and how a checkout made by hand or by an older script is adopted. Branches are left where they are, and untracked files are kept. |
+| a repository with no commit yet (an interrupted clone) | Finishes it: fetch and checkout. |
+| a checkout with uncommitted changes to tracked files, at another commit | Refuses: `… has uncommitted changes and is at 1ff3208, not 7bdb7ca; commit or stash them, then apply again`. |
+| a clone whose `origin` is a different URL | Refuses, naming both URLs. A trailing `.git` or `/` is not a difference. |
+| a directory holding anything else | Refuses: `… exists and is not a git repository`. |
+
+`status` and `diff` report the same states: `drifted: at 1ff3208, want
+7bdb7ca`, `drifted: origin is …`, `drifted: the clone was never finished`.
+
+Fetching the commit itself, rather than a branch, keeps the pin reachable after
+the upstream default branch has moved past a shallow `depth`. The legacy
+`update` field is accepted only as `none`. Recursive submodule checkout allows
+HTTPS only. Branches and tags are not accepted as `ref`: there is no "track
+the latest" mode.
 
 ### `systemd-unit`
 
@@ -1644,23 +1702,50 @@ accepted only as `none`. Recursive submodule checkout allows HTTPS only.
   spec:
     scope: system            # system (default) | user
     units:
+      - docker.socket                                    # enable, leave running state alone
       - { name: docker, enabled: true, state: started }
-      - { name: sshd, enabled: false, state: stopped, mask: true }
+      - { name: bluetooth, enabled: false, state: stopped }
+      - { name: sshd, masked: true, state: stopped }
+      - { name: cups, masked: false, enabled: true }     # lift a mask, then enable
 ```
 
 A bare name is treated as a `.service`, and a bare string is a unit to enable and
-leave in its current state. `state` is `started`, `stopped`, or `unchanged`.
-`scope: user` acts on your own manager and uses no sudo.
+leave in its current state. `scope: user` acts on your own manager
+(`systemctl --user`) and uses no sudo.
 
-A unit cannot be both masked and enabled: masking is a refusal to start, so the
-pair is a contradiction rather than a precedence question.
+| Field | Default | |
+|---|---|---|
+| `enabled` | `true` | `true` runs `systemctl enable`, `false` runs `systemctl disable`. It is a state to reach, not a switch for the step: a unit declared `enabled: false` that is enabled is disabled. |
+| `state` | `unchanged` | `started`, `stopped`, or `unchanged`. |
+| `masked` (alias `mask`) | unset | `true` masks the unit instead of enabling or disabling it. `false` unmasks it first. Unset leaves a mask somebody else put there alone — `enable` then fails and says the unit is masked. |
 
-`systemctl is-enabled` is read by its output word rather than its exit code,
-because several non-zero codes mean different things. `static`, `indirect`,
-`generated`, and `alias` units are never passed to `enable` — that is an error
-for a unit with no `[Install]` section, and it is already reachable as a
-dependency. When `systemctl` is absent (containers, image builds) the step is
-skipped rather than failed, so the same profile stays usable in CI.
+A unit cannot be both masked and enabled, or both masked and started: masking
+is a refusal to start, so the pair is a contradiction rather than a precedence
+question. Masking does not stop a unit that is already running; add
+`state: stopped` for that.
+
+The probe reads `systemctl is-enabled` by its output word rather than its exit
+code, because several non-zero codes mean different things, and compares it
+with the declaration in both directions: `status` reports
+`drifted: disabled, want enabled`, `drifted: enabled, want disabled`,
+`drifted: masked, want enabled`, and for the running state
+`drifted: inactive, want started`. `static`, `indirect`, `generated`, and
+`alias` units have no `[Install]` section and are reachable as a dependency, so
+they count as satisfied for `enabled: true`.
+
+**Where systemd is not running.** A container, a chroot and an image build
+ship `systemctl` while something else is PID 1 (Fluxion checks
+`/run/systemd/system`, as `sd_booted(3)` does; for `scope: user`, the user
+manager's socket). There `enable`, `disable` and `mask` still work — they are
+only symlinks — so Fluxion does them, and reports the part it cannot do:
+
+```text
+▸ docker.service ... ○ skipped: enabled, but not started: systemd is not running here
+```
+
+The phase does not fail, `status` judges such a unit by its enablement alone,
+and the next apply on a booted machine starts it. When `systemctl` is absent
+altogether the item is skipped.
 
 ### `system-setting`
 
@@ -1668,22 +1753,30 @@ skipped rather than failed, so the same profile stays usable in CI.
 - name: clock-and-locale
   kind: system-setting
   spec:
-    localRtc: false
-    ntp: true
-    timezone: Europe/Warsaw
-    hostname: workstation
+    localRtc: false          # timedatectl set-local-rtc 0
+    ntp: true                # timedatectl set-ntp true
+    timezone: Europe/Warsaw  # timedatectl set-timezone
+    hostname: workstation    # hostnamectl set-hostname
     locale:
-      LANG: en_US.UTF-8
+      LANG: en_US.UTF-8      # localectl set-locale LANG=...
 ```
 
 At least one setting must be present; a step that declares none is a
 configuration mistake, not a no-op. Every setting has a built-in probe that
 reads the current value back — `timedatectl show -p NTP|LocalRTC|Timezone`,
 `hostnamectl --static`, and `localectl status` for each locale variable — so
-only what actually differs is applied, and `status` shows each setting as installed or missing rather than
-unknown. No `probeCommand` is needed; a typed probe takes precedence over one.
-Where the tools cannot answer (a container without systemd), the setting is
-reported unknown and applied.
+`status` shows each setting as installed or, with both values,
+`drifted: is UTC, want Europe/Warsaw`. No `probeCommand` is needed; one that is
+declared takes precedence over the typed probe.
+
+All three tools talk to services systemd starts on demand. Where systemd is
+not running (a container, an image build) each setting is skipped with that
+reason rather than failed, and `status` reports it unknown.
+
+Two things a container cannot do even with systemd as PID 1, which is why the
+end-to-end scenarios do not cover them: `ntp: true` (systemd-timesyncd refuses
+to run in a container, so `NTP` stays `no`), and `hostname` under Docker (it
+bind-mounts `/etc/hostname`).
 
 ### `system-update`
 
@@ -1875,13 +1968,26 @@ mutable tag — anything that can move would make the digest meaningless.
 - name: zsh-default
   kind: default-shell
   spec:
-    shell: /bin/zsh             # `shellPath` is accepted as an alias
-    probeCommand: "getent passwd $USER | cut -d: -f7 | grep -q zsh"
+    shell: /usr/bin/zsh         # `shellPath` is accepted as an alias
 ```
 
-The shell must be an absolute path to an executable. Live execution runs
-`sudo chsh -s <shell> <target-user>` through the same authenticated runner as
-every other privileged effect.
+The shell must be an absolute path to an executable that `/etc/shells` lists.
+`chsh` run by root only warns about an unlisted shell and changes it anyway,
+which leaves an account that display managers and `su` may refuse, so Fluxion
+checks first and fails the item without touching the account. Installing a
+shell's package is what lists it; on Arch `zsh` lists both `/bin/zsh` and
+`/usr/bin/zsh`.
+
+Live execution runs `sudo chsh -s <shell> <target-user>` — through sudo and
+naming the user, because plain `chsh` asks for the user's password on the
+terminal. The target user is resolved as for [`user-groups`](#user-groups).
+
+The built-in probe reads the account's shell with `getent passwd`, so
+`status` reports `drifted: is /bin/bash, want /usr/bin/zsh`, and a
+`probeCommand` is not needed. The same file reached through a symlinked
+directory counts as the same shell (`/bin/zsh` and `/usr/bin/zsh` where `/bin`
+links to `/usr/bin`); a different name does not, even when one is a link to
+the other, as `sh` is to `bash`.
 
 ### Repository kinds
 

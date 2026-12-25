@@ -1,0 +1,37 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-git-repo-pinned
+spec:
+  target:
+    os:
+      distribution: arch
+  vars:
+    tpm: https://github.com/tmux-plugins/tpm.git
+    v310: 7bdb7ca33c9cc6440a600202b50142f401b6fe21
+  phases:
+    - name: plugins
+      steps:
+        - name: checkouts
+          kind: git-repo
+          spec:
+            repos:
+              # Nothing there, and ~/.tmux/plugins does not exist either.
+              - url: ${tpm}
+                dest: ~/.tmux/plugins/tpm
+                ref: ${v310}
+                depth: 1
+              # A clean checkout of an older commit, as an earlier run or the
+              # owner's shell scripts would have left it.
+              - url: ${tpm}
+                dest: ~/e2e-repos/older
+                ref: ${v310}
+              # `git init` and nothing fetched: a clone cut off by Ctrl-C.
+              - url: ${tpm}
+                dest: ~/e2e-repos/interrupted
+                ref: ${v310}
+                depth: 1
+              - url: ${tpm}
+                dest: ~/e2e-repos/empty-dir
+                ref: ${v310}
+                depth: 1

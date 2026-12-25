@@ -1,0 +1,37 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-systemd-not-booted
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: system
+      steps:
+        - name: services
+          kind: systemd-unit
+          spec:
+            units:
+              - { name: e2e-offline, enabled: true, state: started }
+        - name: user-services
+          kind: systemd-unit
+          spec:
+            scope: user
+            units:
+              - { name: e2e-offline-user, enabled: true, state: started }
+        - name: clock
+          kind: system-setting
+          spec:
+            timezone: Europe/Warsaw
+            ntp: true
+            localRtc: false
+    - name: after
+      dependsOn: [system]
+      steps:
+        - name: marker
+          kind: file-writes
+          spec:
+            files:
+              - destination: ${HOME}/.e2e-after-systemd
+                content: reached

@@ -397,6 +397,24 @@ describe Fluxion::Executor::GitConfigProbe do
     status.as(Fluxion::InstallationStatus::InstalledByProbe).detected_version
       .should eq("me@example.test")
   end
+
+  it "reports another value as drift, with both" do
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("git")
+      .on("git config", 0, "old@example.test\n")
+
+    Fluxion::Executor::GitConfigProbe.new
+      .probe(git_config_item("user.email", "me@example.test"), runner)
+      .to_s.should eq("drifted: is old@example.test, want me@example.test")
+  end
+
+  it "asks from / for the global scope" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("git").on("git config", 1, "")
+
+    Fluxion::Executor::GitConfigProbe.new.probe(git_config_item("user.email", "me@example.test"), runner)
+
+    runner.commands.first.working_dir.should eq("/")
+  end
 end
 
 describe Fluxion::Executor::SystemdUnitProbe do
@@ -469,6 +487,78 @@ describe Fluxion::Executor::SystemdUnitProbe do
 
     Fluxion::Executor::SystemdUnitProbe.new.probe(systemd_item(stopped), runner)
       .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+  end
+
+  it "reports an enabled unit that was declared enabled: false" do
+    # The probe only ever looked at enablement when the profile wanted it on,
+    # so a unit that should be off and was on read as converged.
+    off = Fluxion::SystemdUnit.new("bluetooth", enabled: false)
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("systemctl")
+      .on("is-enabled", 0, "enabled\n")
+
+    Fluxion::Executor::SystemdUnitProbe.new.probe(systemd_item(off), runner)
+      .to_s.should eq("drifted: enabled, want disabled")
+  end
+
+  it "accepts disabled, static and masked alike for enabled: false" do
+    off = Fluxion::SystemdUnit.new("bluetooth", enabled: false)
+
+    %w[disabled static masked not-found].each do |word|
+      runner = Fluxion::Executor::FakeShellRunner.new
+        .available("systemctl")
+        .on("is-enabled", 1, "#{word}\n")
+
+      Fluxion::Executor::SystemdUnitProbe.new.probe(systemd_item(off), runner)
+        .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    end
+  end
+
+  it "reports a mask the profile asked to be lifted" do
+    unmasked = Fluxion::SystemdUnit.new("sshd", enabled: false, masked: false)
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("systemctl")
+      .on("is-enabled", 1, "masked\n")
+
+    Fluxion::Executor::SystemdUnitProbe.new.probe(systemd_item(unmasked), runner)
+      .to_s.should eq("drifted: masked, want unmasked")
+  end
+
+  it "reports a unit that should be masked and is not" do
+    masked = Fluxion::SystemdUnit.new("sshd", enabled: false, masked: true)
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("systemctl")
+      .on("is-enabled", 0, "enabled\n")
+
+    Fluxion::Executor::SystemdUnitProbe.new.probe(systemd_item(masked), runner)
+      .to_s.should eq("drifted: enabled, want masked")
+  end
+
+  it "says what state a unit is in when it should be running" do
+    started = Fluxion::SystemdUnit.new("docker", enabled: true,
+      state: Fluxion::SystemdState::Started)
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("systemctl")
+      .on("is-enabled", 0, "enabled\n")
+      .on("is-active", 3, "failed\n")
+
+    Fluxion::Executor::SystemdUnitProbe.new.probe(systemd_item(started), runner)
+      .to_s.should eq("drifted: failed, want started")
+  end
+
+  it "answers from enablement alone where no manager is running" do
+    # `is-enabled` reads symlinks and works anywhere; `is-active` in a
+    # container only says "System has not been booted with systemd".
+    Fluxion::Executor::SystemdManager.assumed = false
+    started = Fluxion::SystemdUnit.new("docker", enabled: true,
+      state: Fluxion::SystemdState::Started)
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("systemctl")
+      .on("is-enabled", 0, "enabled\n")
+
+    Fluxion::Executor::SystemdUnitProbe.new.probe(systemd_item(started), runner)
+      .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    runner.ran?("is-active").should be_false
   end
 end
 

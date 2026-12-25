@@ -167,11 +167,14 @@ module Fluxion::Config
       state = context.optional_enum(entry["state"], "state", SystemdState::Unchanged)
 
       enabled = context.bool(entry["enabled"], true)
-      masked = context.bool(entry["mask", "masked"], false)
+      masked = context.bool?(entry["mask", "masked"])
       if masked && enabled && entry["enabled"].present?
         # Masking is a refusal to start, so the pair is a contradiction rather
         # than a precedence question.
         context.error(entry.path, "cannot both mask and enable '#{unit}'")
+      end
+      if masked && state.started?
+        context.error(entry.path, "cannot both mask and start '#{unit}'")
       end
 
       SystemdUnit.new(unit, masked ? false : enabled, state, masked)
@@ -261,12 +264,14 @@ module Fluxion::Config
         name: context.optional_string(entry["name"]) || fallback_name,
         destination: destination,
         content: content,
-        # Relative to the profile, like every other local path: a profile kept
-        # in a repository refers to the files shipped beside it.
+        # Relative to the profile, like `script`, `workingDir` and every other
+        # local path: a profile kept in a repository beside its files has no
+        # absolute path that is right on two machines.
         source: source_node.present? ? context.local_path(source_node) : nil,
         owner: context.optional_string(entry["owner"]),
         group: context.optional_string(entry["group"]),
         mode: context.file_mode(entry["mode"]),
+        backup: context.bool(entry["backup"], false),
         condition: ConditionParser.parse(context, entry["when"]),
       )
     end

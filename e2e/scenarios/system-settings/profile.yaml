@@ -1,0 +1,21 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-system-settings
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: system
+      steps:
+        # What the owner's shell scripts do by hand:
+        #   timedatectl set-local-rtc 0; timedatectl set-ntp ...
+        - name: clock
+          kind: system-setting
+          spec:
+            localRtc: false
+            ntp: false
+            timezone: Europe/Warsaw
+            locale:
+              LANG: en_US.UTF-8

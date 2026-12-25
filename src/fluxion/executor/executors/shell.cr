@@ -9,9 +9,17 @@ module Fluxion::Executor
       step.is_a?(DefaultShellStep)
     end
 
+    SHELLS_FILE = "/etc/shells"
+
+    def initialize(@shells_file : String = SHELLS_FILE)
+    end
+
+    # Through sudo, naming the user: `chsh` run as the user asks for their
+    # password on the terminal, and a bootstrap that stops to ask is one that
+    # hangs. Root changing someone's shell is never asked.
     def commands(step : Step, item : StepItem) : Array(Command)
       shell = step.as(DefaultShellStep).shell_path
-      [Command.new(["sudo", "chsh", "-s", shell, Host.target_user], timeout: TIMEOUT)]
+      [Command.new(["sudo", "chsh", "-s", shell, Host.require_target_user], timeout: TIMEOUT)]
     end
 
     # Setting a login shell that does not exist locks the user out of their own
@@ -22,7 +30,25 @@ module Fluxion::Executor
       unless info && info.file? && info.permissions.owner_execute?
         return StepResult::Failure.new(item.key, "shell is not an executable file: #{shell}", 1)
       end
+      unless listed?(shell)
+        return StepResult::Failure.new(item.key,
+          "#{shell} is not listed in #{@shells_file}, so it is not a login shell this system accepts; " \
+          "installing the shell's package normally lists it — use one of the paths in that file", 1)
+      end
       run_commands(step, item, runner) { |line| sink.call(line) }
+    end
+
+    # chsh run by root only warns about an unlisted shell and changes it
+    # anyway; display managers, su and ftp daemons then refuse the account.
+    # Exact lines, as getusershell(3) reads them — /bin/zsh and /usr/bin/zsh
+    # are separate entries on purpose. A host with no such file accepts
+    # anything, which is also what libc does.
+    private def listed?(shell : String) : Bool
+      return true unless File.file?(@shells_file)
+
+      File.read_lines(@shells_file).any? { |line| line.strip == shell }
+    rescue File::Error
+      true
     end
   end
 

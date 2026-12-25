@@ -285,6 +285,7 @@ module Fluxion::Config
       "owner"       => text,
       "group"       => text,
       "mode"        => text,
+      "backup"      => flag,
     })
 
     FILE_WRITES = COMMON.with("file-writes spec", {"files" => items(FILE_WRITE)},

@@ -1,0 +1,36 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-git-repo-refuses
+spec:
+  target:
+    os:
+      distribution: arch
+  vars:
+    tpm: https://github.com/tmux-plugins/tpm.git
+    v310: 7bdb7ca33c9cc6440a600202b50142f401b6fe21
+  phases:
+    - name: plugins
+      steps:
+        - name: checkouts
+          kind: git-repo
+          spec:
+            continueOnError: true
+            repos:
+              - url: ${tpm}
+                dest: ~/e2e-repos/not-a-repo
+                ref: ${v310}
+                depth: 1
+              - url: ${tpm}
+                dest: ~/e2e-repos/dirty
+                ref: ${v310}
+                depth: 1
+              - url: ${tpm}
+                dest: ~/e2e-repos/other-origin
+                ref: ${v310}
+                depth: 1
+              # An unreachable commit: the fetch fails after the clone started.
+              - url: ${tpm}
+                dest: ~/e2e-repos/bad-ref
+                ref: 0123456789abcdef0123456789abcdef01234567
+                depth: 1

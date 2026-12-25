@@ -1,0 +1,62 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-file-writes-drift
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: files
+      steps:
+        - name: managed
+          kind: file-writes
+          spec:
+            files:
+              - name: user-conf
+                destination: ${HOME}/.config/e2e-drift/app.conf
+                content: |
+                  colour=blue
+                mode: "0644"
+              - name: system-conf
+                destination: /etc/e2e-drift/app.conf
+                content: |
+                  level=info
+                owner: root
+                group: root
+                mode: "0644"
+              # A secret only root may read: Fluxion has to compare it without
+              # being able to open it.
+              - name: root-secret
+                destination: /etc/e2e-drift/secret.key
+                content: |
+                  token=s3cr3t
+                owner: root
+                group: root
+                mode: "0600"
+              # No mode declared: an existing file keeps the one it has.
+              - name: keeps-mode
+                destination: ${HOME}/.e2e-drift-private
+                content: |
+                  private=yes
+              - name: keeps-root-mode
+                destination: /etc/e2e-drift-keeps.conf
+                content: |
+                  keeps=yes
+              # Relative to the profile, like every other local path.
+              - name: from-source
+                destination: /etc/e2e-drift/motd
+                source: files/motd
+                mode: "0644"
+              - name: backed-up
+                destination: /etc/e2e-drift-backup.conf
+                content: |
+                  generation=new
+                backup: true
+              - name: group-owned
+                destination: /etc/e2e-drift/group.conf
+                content: |
+                  shared=yes
+                owner: root
+                group: wheel
+                mode: "0640"

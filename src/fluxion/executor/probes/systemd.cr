@@ -23,16 +23,15 @@ module Fluxion::Executor
     end
 
     def probe(item : StepItem, runner : ShellRunner) : InstallationStatus
-      # In a container or an image build there is no systemd, and a profile
-      # that mentions units should still be usable there.
       return InstallationStatus::Unknown.new(item.key, "systemctl is not available") unless runner.command_exists?("systemctl")
 
       step = item.step.as?(SystemdUnitStep)
       unit = step.try(&.units.find { |candidate| candidate.qualified_name == item.key })
       scope = step.try(&.scope) || SystemdScope::System
 
-      enabled = runner.run(Command.new(
-        ["systemctl", scope.flag, "is-enabled", item.key], timeout: PROBE_TIMEOUT))
+      # `is-enabled` reads unit files and symlinks, so it answers with or
+      # without a running manager.
+      enabled = runner.run(systemctl(scope, "is-enabled", item.key))
       word = enabled.stdout.lines.first?.try(&.strip) || ""
       unless IS_ENABLED_WORDS.includes?(word)
         # The rejected text, not the exit code, is why this probe gave up —
@@ -45,21 +44,43 @@ module Fluxion::Executor
 
       return InstallationStatus::InstalledByProbe.new(item.key, word) if unit.nil?
 
-      if unit.masked?
-        return word == "masked" ? InstallationStatus::InstalledByProbe.new(item.key, word) : InstallationStatus::NotInstalled.new(item.key)
+      if complaint = boot_drift(unit, word)
+        return InstallationStatus::NotInstalled.new(item.key, "drifted: #{complaint}")
       end
-
-      if unit.enabled? && !SystemdUnit::ALREADY_ENABLED.includes?(word)
-        # Units with no [Install] section cannot be enabled and are reachable
-        # as a dependency, so requiring `enabled` of them would never pass.
-        return InstallationStatus::InstalledByProbe.new(item.key, word) if SystemdUnit::NOT_ENABLEABLE.includes?(word)
-        return InstallationStatus::NotInstalled.new(item.key)
-      end
-
       return InstallationStatus::InstalledByProbe.new(item.key, word) if unit.state.unchanged?
 
-      active = runner.run(Command.new(
-        ["systemctl", scope.flag, "is-active", item.key], timeout: PROBE_TIMEOUT))
+      # Whether a unit is running is a question for a manager. Where there is
+      # none — a container, an image build — nothing can start it and nothing
+      # can say, and the unit is as converged as that host allows: it is set
+      # up to do the right thing at the next real boot.
+      return InstallationStatus::InstalledByProbe.new(item.key, word) unless SystemdManager.running?(scope)
+
+      runtime_status(item, unit, scope, word, runner)
+    end
+
+    # What is wrong with how the unit is set up for boot, or nil.
+    private def boot_drift(unit : SystemdUnit, word : String) : String?
+      masked = word.starts_with?("masked")
+      return masked ? nil : "#{word}, want masked" if unit.masked?
+
+      if masked
+        return "masked, want enabled" if unit.enabled?
+        # Masked is disabled and then some, so only an explicit
+        # `masked: false` makes it something to undo.
+        return unit.unmask? ? "masked, want unmasked" : nil
+      end
+
+      enabled = SystemdUnit::ALREADY_ENABLED.includes?(word)
+      return enabled ? "#{word}, want disabled" : nil unless unit.enabled?
+      # Units with no [Install] section cannot be enabled and are reachable
+      # as a dependency, so requiring `enabled` of them would never pass.
+      return if enabled || SystemdUnit::NOT_ENABLEABLE.includes?(word)
+      "#{word}, want enabled"
+    end
+
+    private def runtime_status(item : StepItem, unit : SystemdUnit, scope : SystemdScope, word : String,
+                               runner : ShellRunner) : InstallationStatus
+      active = runner.run(systemctl(scope, "is-active", item.key))
       state = active.stdout.lines.first?.try(&.strip) || ""
       unless IS_ACTIVE_WORDS.includes?(state)
         return InstallationStatus::Unknown.new(item.key,
@@ -72,8 +93,13 @@ module Fluxion::Executor
       # reading, and it is what this probe did before the allowlist existed.
       running = state == "active"
 
-      satisfied = unit.state.started? ? running : !running
-      satisfied ? InstallationStatus::InstalledByProbe.new(item.key, word) : InstallationStatus::NotInstalled.new(item.key)
+      return InstallationStatus::InstalledByProbe.new(item.key, word) if unit.state.started? == running
+      InstallationStatus::NotInstalled.new(item.key, "drifted: #{state}, want #{unit.state}")
+    end
+
+    private def systemctl(scope : SystemdScope, verb : String, unit : String) : Command
+      environment = scope.user? ? SystemdManager.user_environment : {} of String => String
+      Command.new(["systemctl", verb, unit, scope.flag], env: environment, timeout: PROBE_TIMEOUT)
     end
   end
 end

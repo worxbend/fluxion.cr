@@ -1,0 +1,15 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-default-shell-unlisted
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: account
+      steps:
+        - name: login-shell
+          kind: default-shell
+          spec:
+            shell: /usr/bin/sleep

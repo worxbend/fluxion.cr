@@ -45,6 +45,13 @@ module Fluxion
         ENV[SYSFS_ROOT_VARIABLE]?.presence || "/sys"
       end
 
+      # Where the CPU flags are read. A tree that stands in for /sys stands in
+      # for the processor too — its own `cpuinfo`, if it has one — or a
+      # bare-metal fixture tried inside a VM would be reported as a VM.
+      def cpuinfo_path : String
+        ENV[SYSFS_ROOT_VARIABLE]?.presence.try { |root| File.join(root, "cpuinfo") } || CPUINFO
+      end
+
       # Vendors of the PCI display-class devices, or nil when there is no PCI
       # bus to read — which is "could not tell", not "no GPU".
       def gpus(sysfs : String = sysfs_root) : Array(String)?
@@ -113,7 +120,7 @@ module Fluxion
       # Nil when there was nothing to read, which matches no guard — `none`
       # is a claim, and bare-metal-only steps act on it.
       def virtualization(sysfs : String = sysfs_root, markers : Array(String) = CONTAINER_MARKERS,
-                         cpuinfo : String = CPUINFO) : String?
+                         cpuinfo : String = cpuinfo_path) : String?
         return "container" if markers.any? { |marker| File.exists?(marker) }
         return "vm" if File.exists?(File.join(sysfs, "hypervisor/type"))
 

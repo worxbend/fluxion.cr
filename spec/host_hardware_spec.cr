@@ -140,6 +140,23 @@ describe Fluxion::Host::Hardware do
       end
     end
 
+    it "reads the processor from the tree that stands in for /sys" do
+      # FLUXION_SYSFS_ROOT is for trying hardware guards on another machine:
+      # this one's own CPU flags must not leak into the answer.
+      with_sysfs({"class/dmi/id/sys_vendor" => "LENOVO"}) do |root|
+        ENV[Fluxion::Host::Hardware::SYSFS_ROOT_VARIABLE] = root
+        begin
+          Fluxion::Host::Hardware.cpuinfo_path.should eq(File.join(root, "cpuinfo"))
+          Fluxion::Host::Hardware.virtualization(markers: NO_MARKERS).should eq("none")
+          bare_cpuinfo(root, "fpu hypervisor")
+          Fluxion::Host::Hardware.virtualization(markers: NO_MARKERS).should eq("vm")
+        ensure
+          ENV.delete(Fluxion::Host::Hardware::SYSFS_ROOT_VARIABLE)
+        end
+      end
+      Fluxion::Host::Hardware.cpuinfo_path.should eq("/proc/cpuinfo")
+    end
+
     it "prefers the container boundary over the hypervisor around it" do
       with_sysfs({"class/dmi/id/sys_vendor" => "QEMU", "marker" => "docker"}) do |root|
         Fluxion::Host::Hardware.virtualization(root, [File.join(root, "marker")]).should eq("container")

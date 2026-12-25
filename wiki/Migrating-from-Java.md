@@ -43,7 +43,7 @@ phases:
 After:
 
 ```yaml
-apiVersion: initkit.io/v1alpha1
+apiVersion: fluxion.dev/v1alpha1   # initkit.io/v1alpha1 is still read
 kind: WorkstationProfile
 metadata:
   name: workstation
@@ -97,6 +97,10 @@ fluxion dry-run  -c your-profile.yaml
 ```
 
 ## What else changed
+
+**`policy.statePath` is ignored.** State is kept per profile name under
+`~/.local/share/fluxion`, and `validate` warns about the field so that it is
+not mistaken for a setting. Remove it.
 
 **`import` produces a complete profile.** The Java version emitted a bare
 fragment that could not be validated or previewed without hand-editing a header

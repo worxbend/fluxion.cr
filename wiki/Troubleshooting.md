@@ -75,10 +75,11 @@ warranted it.
 ## "unknown field"
 
 Fluxion rejects any key it does not read, at every level of the profile, and
-names the path and the likely intended spelling:
+names the path, the line and the likely intended spelling:
 
 ```text
 error spec.phases[1].dependson: unknown field 'dependson'
+        at line 24, column 7
         did you mean 'dependsOn'?
 ```
 
@@ -87,6 +88,12 @@ ignored all along. Either it is a typo — in which case the profile has been
 doing something other than what it says — or it sits at the wrong level, such
 as a `timeoutSeconds` on a `commands` step's `spec` rather than on the item.
 `docs/config-schema.md` lists what each mapping accepts.
+
+The same goes for a field that is known but cannot apply where it is written.
+`args` beside `argv` or `run`, a second spelling of the command on one
+`commands` item, and `sudo`, `timeout` or `when` on a `shell-scripts` spec
+that lists `scripts` were all read by nothing; each is now an error that says
+where the field belongs.
 
 ## "Refusing to apply: this profile targets ..."
 
@@ -184,7 +191,7 @@ state, and a `probeCommand` makes it answerable:
     probeCommand: "command -v eza"
 ```
 
-`fluxion lint` flags steps that need one.
+`fluxion lint` notes the steps that have none.
 
 For `dotfiles-apply`, `nerd-fonts` and `binstaller-profile` the reason says
 which it was: the tool could not be downloaded (`could not ask dotbot: Could
@@ -281,6 +288,12 @@ State is one file per profile, named for the profile's `metadata.name`;
 `fluxion state path` prints it. Resetting it does not uninstall anything. It
 only forgets: the next run still asks the machine about everything it can
 check, and runs once more the commands it cannot.
+
+A package you deleted from the profile stays installed and shows up in
+`status` and `diff` as **state-only**: a record of something Fluxion applied
+once and is no longer asked for. It does not count as a difference. Declare
+the package again with `state: absent` to have it removed, or drop the record
+with `fluxion state forget --item NAME`.
 
 ## "\<name\> has not been synced yet"
 

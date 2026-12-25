@@ -76,11 +76,13 @@ not understand is an error, never something it skips over.
 
 - **Unknown fields are errors**, at every level — the top level, `metadata`,
   `spec`, a phase, a step, a step's `spec`, an item inside it, a `when` block.
-  The diagnostic names the exact path and, when the key is close to a real
-  one, the spelling that was probably meant:
+  The diagnostic names the exact path, the line and column of the file it is
+  written at and, when the key is close to a real one, the spelling that was
+  probably meant:
 
   ```text
   error spec.phases[1].dependson: unknown field 'dependson'
+          at line 24, column 7
           did you mean 'dependsOn'?
   ```
 
@@ -96,8 +98,23 @@ not understand is an error, never something it skips over.
   date fields, so `version: 1.20` is the string `1.20` (not the number `1.2`),
   `mode: 0644` is the mode `0644` (not YAML's octal `420`), and
   `release: 2024-01-01` is a label. Quoting them is allowed and changes
-  nothing. `true`/`false` — and YAML's `yes`/`no`/`on`/`off` — are booleans;
-  quote them where a string is meant.
+  nothing. The same goes for the words YAML 1.1 reads as booleans and for
+  numbers written with a sign or an underscore: in `argv: [nmcli, radio, wifi,
+  off]` the last word is `off`, `[tail, -n, +3]` passes `+3`, and a step may be
+  named `on`. A flag field — `sudo`, `enabled`, `optional` — still reads
+  `true`/`false`, `yes`/`no`, `on`/`off` and `y`/`n`, in any case; nowhere
+  else is one of those words a boolean.
+- **A key is the text that was written.** `env: {ON: "1"}` sets a variable
+  called `ON`, and `NO`, `1` and `~` are names like any other. A key that is
+  not a single name (`? [a, b]`) is an error.
+- **A null is not a word.** An unquoted `~` or `null` among the words of a
+  command (`argv: [ls, -la, ~]`) is an error, not an argument that is left
+  out. Quote it: `"~"`.
+- **A field is accepted only where it is read.** Where two spellings of one
+  thing exist and only one can apply — `args` beside `argv`, two of `run`,
+  `argv`, `command` and `shellCommand` on one item, an item's options on a
+  `shell-scripts` spec that lists `scripts` — the one that would be ignored is
+  an error.
 
 The accepted fields are declared once, in `src/fluxion/config/schema.cr`; the
 tables in this document describe the same set, and so does the JSON Schema
@@ -130,7 +147,9 @@ the base's `metadata.name`.
 Every YAML file in a directory given to `-c` must be a Fluxion document; a
 file that is something else is an error, not something skipped. Keep scripts
 and other tools' configuration in a subdirectory. A file reached twice — listed
-in `spec.include` and also sitting in the directory — is read once.
+in `spec.include` and also sitting in the directory — is read once, and
+applied where the include lists it: included overlays come first, in the
+order written, then the rest of the directory in name order.
 
 ```yaml
 apiVersion: fluxion.dev/v1alpha1
@@ -257,7 +276,12 @@ Skipped entries:
 
 It is still validated: Fluxion merges it into a scratch copy of the profile and
 reports what that breaks, so a mistake in the laptop overlay is found on the
-desktop where it was written.
+desktop where it was written. The scratch copy is tried twice, with the
+overlays that carry no `when` and with every overlay, and only what breaks
+both ways is reported — so two overlays for different machines that could
+never be merged together (`gpu-amd.yaml` and `gpu-nvidia.yaml`, each adding
+its own driver step) do not fail each other, and an overlay may patch a step
+that another guarded overlay adds.
 
 An overlay is selected when the profile is loaded, before any step has run, so
 its `when` may not use `commands` / `commandExists` — a tool installed by the
@@ -285,7 +309,8 @@ read two ways is an error naming both sides:
 
 When a profile is composed from more than one document, every diagnostic is
 prefixed with the document it came from — the file, and `#2` for the second
-document in it — followed by the path as written in that document.
+document in it — followed by the path as written in that document, and its
+line is a line of that file.
 
 ### Paths and names
 
@@ -443,7 +468,6 @@ spec:
     dryRun: false
     continueOnError: true
     requireSudo: true
-    statePath: ~/.local/share/fluxion/state/developer-workstation.json
 ```
 
 | Field | Description |
@@ -451,7 +475,7 @@ spec:
 | `dryRun` | Config-level dry-run default. The CLI dry-run modes still force non-mutating execution regardless. |
 | `continueOnError` | Default for steps that set neither `execution.continueOnError` nor `spec.continueOnError`. |
 | `requireSudo` | Unset, Fluxion decides from the selected steps whether the run needs root, and gets a sudo session up front when it does. `true` asks for one even when no step visibly needs root; `false` never asks, and leaves each `sudo -n` to your sudoers rules. Dry runs never authenticate. See [privileges.md](privileges.md). |
-| `statePath` | Compatibility field: accepted, must not be blank, and otherwise ignored. Runtime state uses Fluxion's profile state directory. |
+| `statePath` | Read by the Java implementation and ignored here, with a warning: state is kept per profile name under `~/.local/share/fluxion`, and `fluxion state path` prints the file. Remove it from a migrated profile. |
 
 ---
 
@@ -504,6 +528,9 @@ content: |
 
 Without the escape the first line would be written with the `HOME` and `PATH`
 of the bootstrap run, and the second would be an "unresolved variable" error.
+The escape exists only where Fluxion substitutes. In the shell fields listed
+next nothing is substituted, so nothing is unescaped either: `$${x}` there
+reaches the shell as `$${x}`.
 
 **Shell syntax is left to the shell.** Only braced `${name}` is interpreted;
 `$(...)`, backticks, globs and unbraced `$VAR` stay literal everywhere. And in
@@ -735,6 +762,7 @@ Three things feed it:
          source: ["~/.go/env.sh"]         # files to source, as a shell would
    ```
 
+   `path` and `source` each take a list, or one string for a single entry.
    `path` entries are added once the directory exists. `env` is set from the
    start of the run. Each `source` file is sourced by bash once it exists, and
    again whenever it changes; whatever it sets — exported or not — is exported
@@ -776,10 +804,10 @@ field are alternatives (ORed).
 | `version` | The host `VERSION_ID`. Compared as written; there is no alias table. |
 | `codename` | The host `VERSION_CODENAME`. Compared as written. |
 | `architecture`, `architectures` | `amd64` (also written `x86_64`, `x64`) or `arm64` (`aarch64`). |
-| `hostname` | The short host name, compared case-insensitively. |
-| `gpu` | The vendor of a display adapter present: `amd`, `intel`, `nvidia`, `other`, or `none` for a machine that has no display adapter. A machine with an Intel iGPU and an NVIDIA card matches both. |
-| `chassis` | `laptop`, `desktop`, `server` or `other`, from the SMBIOS chassis type; a machine with a battery counts as a laptop when SMBIOS does not say. |
-| `virtualization` | `none` (bare metal), `vm` or `container`. |
+| `hostname` | The short host name, compared case-insensitively. A matcher written with a domain (`tower.lan`) is cut at the first dot too, so it matches the host `tower`. |
+| `gpu` | The vendor of a display adapter present: `amd`, `intel`, `nvidia`, `other`, or `none` for a machine that has no display adapter. A machine with an Intel iGPU and an NVIDIA card matches both. A machine whose GPU is not a PCI device (Apple Silicon, a Raspberry Pi) has no vendor Fluxion can read, and the fact is undetected rather than `none`. |
+| `chassis` | `laptop`, `desktop`, `server` or `other`, from the SMBIOS chassis type; a machine with a battery of its own counts as a laptop when SMBIOS does not say. The battery of a wireless mouse or keyboard does not count. |
+| `virtualization` | `none` (bare metal), `vm` or `container`. A guest is recognised by the `hypervisor` CPU flag or by the hypervisor's name in the DMI strings; where neither can be read the fact is undetected rather than `none`. |
 | `env` | Environment variables. `env: NAME` or `env: [A, B]` requires each to be set and non-empty; `env: {NAME: value}` requires a value, which may be a list of alternatives. |
 | `commands` | Every listed command must exist on `PATH`. |
 | `commandExists` | At least one listed command must exist on `PATH`. |
@@ -806,8 +834,8 @@ A matcher may be a string, a list of strings, or an object with `oneOf`,
 `fluxion facts` prints the value of every one of these on the current machine;
 see [commands.md](commands.md#facts). The hardware facts are read from sysfs
 and need no extra package: `gpu` from the PCI display-class devices,
-`chassis` from DMI and the power supplies, `virtualization` from DMI and the
-marker files container runtimes leave.
+`chassis` from DMI and the power supplies, `virtualization` from the CPU
+flags, DMI and the marker files container runtimes leave.
 
 **`when` fails closed.** A guard Fluxion cannot evaluate is a validation
 error, not a guard that is dropped:
@@ -1506,7 +1534,12 @@ Items with `confirm` require `fluxion apply --yes`. Neither plain nor TUI
 execution prompts for them; dry-run, plan, and probe-only need no approval.
 
 A step that runs a single script may put the item's fields directly in `spec`
-instead of using a one-element `scripts` list.
+instead of using a one-element `scripts` list. With a `scripts` list, the
+spec itself takes only the step's own fields — `shell` and `workingDir` as
+defaults for every item, `exports`, `continueOnError`, `probeCommand` — and an
+item field beside the list (`sudo`, `timeout`, `when`, `confirm`, …) is an
+error: it would apply to none of the scripts. Guard the whole step with the
+step's `when`, one level up.
 
 ### `commands`
 
@@ -1529,6 +1562,10 @@ an object with `argv`, an array `run`, or `command` plus `args`, stays a direct
 argv command. An object with a string `run` or `shellCommand` is a shell
 command. The two stay distinct all the way down, so previews and redaction
 reflect the real execution boundary.
+
+An item says what to run once: two of `run`, `argv`, `command` and
+`shellCommand` on one item are an error, and so is `args` beside anything but
+`command` — append the arguments to the `argv` or `run` list instead.
 
 An object item takes the same option fields as a `shell-scripts` item —
 `name`, `shell`, `cwd` or `workingDir`, `env`, `sudo`, `allowedExitCodes`,
@@ -2661,8 +2698,9 @@ can never be marked complete.
 
 ## Validation rules
 
-Every diagnostic names the config path that caused it, and all of them are
-reported at once, so a profile with five mistakes takes one run to fix.
+Every diagnostic names the config path that caused it and the line and column
+it is written at, and all of them are reported at once, so a profile with
+five mistakes takes one run to fix.
 
 - A field Fluxion does not know is an error, at every level, as is a value of
   the wrong type or a key declared twice. See [Strictness](#strictness).
@@ -2765,7 +2803,7 @@ source-setup work without mutating anything:
 ## Full example
 
 ```yaml
-apiVersion: initkit.io/v1alpha1
+apiVersion: fluxion.dev/v1alpha1
 kind: WorkstationProfile
 metadata:
   name: fedora-workstation

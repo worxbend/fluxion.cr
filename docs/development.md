@@ -130,7 +130,7 @@ spec states the YAML it means rather than referring to a fixture file:
 
 ```crystal
 result = ProfileHelpers.parse(<<-YAML)
-  apiVersion: initkit.io/v1alpha1
+  apiVersion: fluxion.dev/v1alpha1
   kind: WorkstationProfile
   metadata:
     name: p
@@ -197,13 +197,17 @@ Three stages, each in its own file, all before anything is validated:
 
 1. `Config::Sources` reads what `-c` named — files, directories, several
    `---` documents — through `Config::Document`, a YAML parser that keeps
-   scalars as written (`0644`, `1.20`) and rejects duplicate keys.
+   scalars and keys as written (`0644`, `1.20`, `off`, `+3`), rejects
+   duplicate keys, and notes the line and column of every key and list
+   element by its path.
 2. `Config::Composer` turns those documents into one. `Config::Sugar` expands
    the shorthand of each (`spec.steps`, a kind as a key, unnamed steps), and
    `Config::Overlay` merges every `ProfileOverlay` the host selects into the
    one `WorkstationProfile`, by name. `Config::Origins` remembers which
    document each piece came from, so a diagnostic raised against the merged
-   document is reported at the path its author wrote.
+   document is reported at the path its author wrote, with the line it is
+   on. A parser never deals in lines: it reports a path, and `Origins`
+   places it.
 3. `Config::Manifest` parses the result, which is an ordinary long-form
    profile. `fluxion render` prints exactly this document.
 
@@ -218,6 +222,14 @@ there, once, for every level — and only after that do the parsers read the
 fields they know. A `when` block and a step's `spec` are checked where they
 are parsed (`ConditionParser`, `Manifest`), because their fields depend on
 context.
+
+The tables and the parsers are held to each other by
+`spec/config/schema_reads_spec.cr`: it loads every shipped example and every
+example in the schema reference with `Config::ReadAudit` switched on, and
+fails when a parser looks up a key its mapping's table does not declare, or
+when a declared key is never looked up — a field that would validate and do
+nothing. A new field therefore needs an example that uses it, in
+`docs/config-schema.md` or in that spec.
 
 `Schema` is plain data: a `Fields` per mapping, each key with a `Shape` and,
 where it nests, the `Fields` below it. `Config::JsonSchema` generates the

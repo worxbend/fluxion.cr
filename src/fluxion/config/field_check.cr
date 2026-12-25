@@ -16,6 +16,7 @@ module Fluxion::Config
     def check(node : Node, fields : Fields) : Nil
       return unless node.mapping?
 
+      ReadAudit.current.try(&.checked.[]=(node.path, fields))
       named_keys(node)
       node.each_entry do |key, value|
         if field = fields[key]

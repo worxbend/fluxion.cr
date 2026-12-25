@@ -1,6 +1,35 @@
 require "yaml"
 
 module Fluxion::Config
+  # A record of which keys the parsers looked up and which mappings the
+  # schema was held against, for the spec that compares the two.
+  #
+  # The schema tables say what a profile may contain and the parsers say what
+  # is read, and nothing else ties them together: a parser that reads a key
+  # the tables omit makes every profile using it fail with "unknown field",
+  # and a key the tables accept and no parser reads is a setting that
+  # validates and does nothing. `current` is nil outside that spec, so a
+  # lookup costs one nil check.
+  class ReadAudit
+    class_property current : ReadAudit?
+
+    # Mapping path and key of every lookup.
+    getter reads = Set({String, String}).new
+    # The fields each mapping was checked against, by its path.
+    getter checked = {} of String => Fields
+
+    def self.record(& : ReadAudit ->) : ReadAudit
+      audit = new
+      @@current = audit
+      begin
+        yield audit
+      ensure
+        @@current = nil
+      end
+      audit
+    end
+  end
+
   # A YAML value together with the dotted path that reached it.
   #
   # Every diagnostic Fluxion prints names the exact config location that caused
@@ -53,6 +82,7 @@ module Fluxion::Config
     # Child lookup. Accepts the first key that is present, so schema aliases
     # read as `node["shell", "shellPath"]` and report the canonical name.
     def [](*keys : String) : Node
+      ReadAudit.current.try { |audit| keys.each { |key| audit.reads << {@path, key} } }
       mapping = @raw.try(&.as_h?)
       return Node.new(nil, child_path(keys.first)) unless mapping
 
@@ -69,6 +99,7 @@ module Fluxion::Config
     end
 
     def has_key?(key : String) : Bool
+      ReadAudit.current.try(&.reads.<<({@path, key}))
       mapping = @raw.try(&.as_h?)
       return false unless mapping
       mapping.has_key?(YAML::Any.new(key))

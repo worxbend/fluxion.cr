@@ -570,8 +570,14 @@ spec:
 | `execution.continueOnError` | no | Default `true`. |
 | `steps` | yes | At least one step. |
 
-Phases are topologically sorted by `dependsOn`, so declaration order is a
-convenience rather than the contract.
+Phases run in the order they are declared, except that a phase waits for
+every phase it `dependsOn`: at each turn the first declared phase whose
+dependencies have run is the next one. A phase with no `dependsOn` therefore
+stays where it was written — a closing phase declared last runs last — and
+`dependsOn` is what to declare when the order is a requirement rather than a
+habit, because it is also what blocks a phase when the one before it failed.
+`plan` prints the order, and `--from-phase NAME` means "NAME and everything
+after it in that order".
 
 What a failure stops depends on what failed:
 

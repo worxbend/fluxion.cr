@@ -155,23 +155,29 @@ module Fluxion
       @phases.find { |phase| phase.name == name }
     end
 
-    # Phases in dependency order. Ties break on declaration order so the same
-    # profile always plans identically.
+    # Phases in run order: declaration order, except that a phase waits for
+    # the phases it depends on.
+    #
+    # Each turn takes the first declared phase whose dependencies have all
+    # been placed. It used to take every such phase per round, which sorted
+    # by depth instead: declared `base`, `desktop` (dependsOn base),
+    # `finalize`, the profile ran base, finalize, desktop — a closing phase
+    # with no `dependsOn` of its own jumped ahead of the work it was written
+    # to follow, its `when: commandExists` guards were asked before the tool
+    # was installed, and `--from-phase desktop` left it out.
     def ordered_phases : Array(Phase)
       remaining = @phases.dup
       resolved = [] of Phase
       resolved_names = Set(String).new
 
       until remaining.empty?
-        ready = remaining.select { |phase| phase.depends_on.all? { |dep| resolved_names.includes?(dep) } }
-        if ready.empty?
+        ready = remaining.find { |phase| phase.depends_on.all? { |dep| resolved_names.includes?(dep) } }
+        unless ready
           raise ConfigError.new("Circular dependency detected among phases: #{remaining.map(&.name).sort!.join(", ")}")
         end
-        ready.each do |phase|
-          resolved << phase
-          resolved_names << phase.name
-        end
-        remaining.reject! { |phase| resolved_names.includes?(phase.name) }
+        resolved << ready
+        resolved_names << ready.name
+        remaining.delete(ready)
       end
 
       resolved

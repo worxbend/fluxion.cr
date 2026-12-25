@@ -34,7 +34,17 @@ describe Fluxion::Profile do
 
     it "keeps a phase nothing depends on, in its declared position" do
       subject = profile([phase("desktop", ["base"]), phase("base"), phase("loose")])
-      subject.ordered_phases.map(&.name).should eq(%w[base loose desktop])
+      subject.ordered_phases.map(&.name).should eq(%w[base desktop loose])
+    end
+
+    it "does not move a later phase with no dependencies ahead of an earlier one that has some" do
+      subject = profile([phase("base"), phase("desktop", ["base"]), phase("finalize")])
+      subject.ordered_phases.map(&.name).should eq(%w[base desktop finalize])
+    end
+
+    it "moves a phase only as far back as its dependencies need" do
+      subject = profile([phase("dev", ["tools"]), phase("base"), phase("tools", ["base"]), phase("last")])
+      subject.ordered_phases.map(&.name).should eq(%w[base tools dev last])
     end
 
     it "reports a cycle with the phases involved" do

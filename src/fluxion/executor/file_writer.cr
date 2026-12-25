@@ -296,6 +296,7 @@ module Fluxion::Executor
       group = request.group || state.try(&.group_id) || "root"
 
       with_private_copy(request.content) do |temporary|
+        validate_sudoers(temporary, destination) if FileWriter.sudoers?(destination)
         staged = staging_path(destination)
         begin
           # Beside the destination rather than straight onto it: `install`
@@ -309,6 +310,29 @@ module Fluxion::Executor
           raise error
         end
       end
+    end
+
+    SUDOERS         = "/etc/sudoers"
+    SUDOERS_DROP_IN = "/etc/sudoers.d/"
+
+    # Whether sudo reads the file at `destination` as policy.
+    def self.sudoers?(destination : String) : Bool
+      path = Path[destination].normalize.to_s
+      path == SUDOERS || path.starts_with?(SUDOERS_DROP_IN)
+    end
+
+    # sudo refuses to run at all while any file of its policy has a syntax
+    # error — for everyone, the user who would fix it included. So what is
+    # about to become such a file is parsed by `visudo` first, the way
+    # `visudo` itself guards an edit, and content it rejects is not written.
+    # (The staged copy is no risk: sudo skips names with a dot in them.)
+    private def validate_sudoers(candidate : String, destination : String) : Nil
+      result = run([Sudo.resolve("visudo"), "-cf", candidate])
+      return if result.success?
+
+      raise ExecutionError.new(
+        "#{destination} was not written: visudo rejects its content, and a sudoers file with an error " \
+        "stops sudo from working at all: #{describe(result)}")
     end
 
     # The content on its way to `sudo install`, in a file only this user can

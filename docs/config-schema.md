@@ -1662,6 +1662,12 @@ it `0644` — and a new file is created `0644`, owned by you where you can write
 and by `root:root` under a root-owned directory. The `0644` default does not
 depend on the umask, so the same profile writes the same file from any shell.
 
+A file sudo reads as policy — `/etc/sudoers`, or anything in
+`/etc/sudoers.d/` — is parsed by `visudo -cf` before it is written. Content
+visudo rejects fails the item and nothing is written: one syntax error in any
+of those files stops sudo from working at all, for you too. Give such a file
+`mode: "0440"`.
+
 Applying is a comparison first. A destination that already has the declared
 content, and the declared mode and ownership where they are named, is not
 opened for writing: same inode, same mtime. When only the mode or ownership is

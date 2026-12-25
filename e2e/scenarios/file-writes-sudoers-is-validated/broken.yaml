@@ -1,0 +1,15 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-file-writes-sudoers-broken
+spec:
+  steps:
+    - name: sudo-policy
+      file-writes:
+        files:
+          # A typo. Written as it is, this file stops sudo for everyone.
+          - name: typo
+            destination: /etc/sudoers.d/91-e2e-typo
+            content: |
+              tester ALL=(ALL NOPASSWD ALL
+            mode: "0440"

@@ -1,0 +1,14 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-file-writes-sudoers-is-validated
+spec:
+  steps:
+    - name: sudo-policy
+      file-writes:
+        files:
+          - name: no-lecture
+            destination: /etc/sudoers.d/90-e2e-no-lecture
+            content: |
+              Defaults:tester !lecture
+            mode: "0440"

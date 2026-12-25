@@ -64,7 +64,7 @@ module Fluxion::Config
         codename: matcher(context, node["codename"]),
         architecture: matcher(context, node["architecture", "architectures"],
           Architecture.values.map(&.config_name), ->Architecture.canonicalise(String)),
-        hostname: matcher(context, node["hostname"]),
+        hostname: matcher(context, node["hostname"], nil, ->short_hostname(String)),
         gpu: matcher(context, node["gpu"], GPU_VENDORS),
         chassis: matcher(context, node["chassis"], CHASSIS),
         virtualization: matcher(context, node["virtualization"], VIRTUALIZATION),
@@ -96,6 +96,13 @@ module Fluxion::Config
       when "archlinux", "arch-linux" then "arch"
       else                                value
       end
+    end
+
+    # The host fact is the short name (`Host.hostname`), so that is what a
+    # matcher is held to: `tower.lan`, copied from `hostname` on a machine
+    # that reports its FQDN, could otherwise never match anything.
+    private def short_hostname(name : String) : String
+      name.split('.').first
     end
 
     # Accepts the three shapes the schema allows for one matcher: a scalar, a

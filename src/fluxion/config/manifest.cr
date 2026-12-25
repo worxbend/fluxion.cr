@@ -149,9 +149,14 @@ module Fluxion::Config
     private def parse_policy(context : Context, node : Node) : Policy
       return Policy.empty unless node.present?
 
+      # Read by the Java implementation and by nothing here. Accepted so that
+      # a migrated profile still loads, but not in silence: someone who sets
+      # it to keep state with their dotfiles would get a clean validate and
+      # the state somewhere else.
       state_path = node["statePath"]
-      if state_path.present? && context.optional_string(state_path).nil?
-        context.error(state_path.path, "must not be blank")
+      if state_path.present?
+        context.warning(state_path.path, "is ignored: state is kept per profile name under #{Paths.data_root}",
+          "remove it; fluxion state path prints the file")
       end
 
       Policy.new(

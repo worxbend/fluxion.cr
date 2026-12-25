@@ -1598,3 +1598,25 @@ describe Fluxion::Config::Loader do
     end
   end
 end
+
+describe "spec.policy.statePath" do
+  it "is accepted for a migrated profile, and said to be ignored" do
+    result = ProfileHelpers.parse(<<-YAML)
+      apiVersion: fluxion.dev/v1alpha1
+      kind: WorkstationProfile
+      metadata:
+        name: migrated
+      spec:
+        target:
+          os:
+            distribution: fedora
+        policy:
+          statePath: ~/dotfiles/state.json
+        steps:
+          - commands: ["true"]
+      YAML
+
+    result.errors.should be_empty
+    result.warnings.map(&.to_s).join.should contain("spec.policy.statePath: is ignored: state is kept per profile name under")
+  end
+end

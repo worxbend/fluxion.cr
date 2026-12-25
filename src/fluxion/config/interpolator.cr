@@ -163,8 +163,13 @@ module Fluxion::Config
     # is refused is a name only Fluxion could resolve — a `spec.vars` entry or
     # a dotted built-in — because the shell would expand it to nothing and the
     # command would run with a hole in it.
+    #
+    # Nothing else is touched, the escape included: `$${x}` is bash for the
+    # process id followed by `{x}`, and an inline script that writes a literal
+    # `$${HOME}` for some other tool means exactly that. Unescaping it here
+    # changed a script on its way to the interpreter.
     private def shell_text(text : String, path : String, step : StepContext?) : String
-      replace(text) do |token, name|
+      replace(text, unescape: false) do |token, name|
         if profile_only?(name)
           @diagnostics.error(
             describe(path, step),
@@ -191,17 +196,22 @@ module Fluxion::Config
     end
 
     # Rewrites every `${name}` in `text`, yielding the whole token and the
-    # trimmed name. An escaped `$${name}` is rendered as `${name}` without
-    # being yielded. Written against `MatchData` rather than `gsub` plus `$1`
-    # because Crystal scopes `$~` to the enclosing method, so a block passed to
-    # `gsub` never sees the match.
-    private def replace(text : String, & : String, String -> String) : String
+    # trimmed name. An escaped `$${name}` is never yielded: it is rendered as
+    # `${name}`, or left exactly as written when `unescape` is false. Written
+    # against `MatchData` rather than `gsub` plus `$1` because Crystal scopes
+    # `$~` to the enclosing method, so a block passed to `gsub` never sees the
+    # match.
+    private def replace(text : String, unescape : Bool = true, & : String, String -> String) : String
       String.build do |io|
         cursor = 0
         text.scan(VARIABLE) do |match|
           io << text[cursor...match.begin(0)]
           token = match[0]
-          io << (token.starts_with?("$$") ? token[1..] : yield token, (match[1]? || "").strip)
+          io << if token.starts_with?("$$")
+            unescape ? token[1..] : token
+          else
+            yield token, (match[1]? || "").strip
+          end
           cursor = match.end(0)
         end
         io << text[cursor..]

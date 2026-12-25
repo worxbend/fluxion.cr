@@ -244,6 +244,16 @@ describe Fluxion::Config::ConditionParser do
   end
 
   describe "host and hardware matchers" do
+    it "holds a hostname written with its domain to the short name the host reports" do
+      # `tower.lan`, copied from `hostname`, was compared with `tower` and
+      # matched on no machine at all.
+      condition, diagnostics = parse("hostname: [tower.lan, box]")
+
+      diagnostics.empty?.should be_true
+      condition.not_nil!.hostname.not_nil!.values.should eq(%w[tower box])
+      condition.not_nil!.matches?(Fluxion::HostFacts.new(hostname: "tower")) { false }.should be_true
+    end
+
     it "parses hostname, gpu, chassis and virtualization" do
       condition, diagnostics = parse(<<-YAML)
         hostname: [thinkpad, framework]

@@ -132,4 +132,21 @@ describe Fluxion::Executor::SystemSudo do
     Fluxion::Executor::SystemSudo::TIMESTAMP_TIMEOUT.match!("timestamp_timeout=-1")[1].should eq("-1")
     Fluxion::Executor::SystemSudo::TIMESTAMP_TIMEOUT.match("secure_path=/usr/bin").should be_nil
   end
+
+  it "takes the shortest lifetime listed, not the first" do
+    # A global 15 minutes with a stricter entry for the user after it: the
+    # last one wins in sudo, the first one used to win here, and the
+    # credential was renewed too late to still be there.
+    listing = "Matching Defaults entries for alice on host:\n" \
+              "    timestamp_timeout=15, secure_path=/usr/bin, timestamp_timeout=0.5\n"
+    Fluxion::Executor::SystemSudo.timestamp_timeout_in(listing).should eq(30.seconds)
+
+    Fluxion::Executor::SystemSudo.timestamp_timeout_in("timestamp_timeout=0.5, timestamp_timeout=15").should eq(30.seconds)
+  end
+
+  it "reads `never expires` only when nothing shorter is listed" do
+    Fluxion::Executor::SystemSudo.timestamp_timeout_in("timestamp_timeout=-1").should eq(-1.minutes)
+    Fluxion::Executor::SystemSudo.timestamp_timeout_in("timestamp_timeout=-1, timestamp_timeout=5").should eq(5.minutes)
+    Fluxion::Executor::SystemSudo.timestamp_timeout_in("secure_path=/usr/bin").should be_nil
+  end
 end

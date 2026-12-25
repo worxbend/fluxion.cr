@@ -70,13 +70,51 @@ module Fluxion::Executor
       quiet("-n", "-v") || ready?
     end
 
+    # A sudoers source that is slow to answer — LDAP, SSSD — must not hold
+    # the run up before its first step; sudo's default is assumed instead.
+    LISTING_TIMEOUT = 10.seconds
+
     def timestamp_timeout : Time::Span?
       output = IO::Memory.new
-      Process.run(Sudo.executable, ["-n", "-l"], input: Process::Redirect::Close,
+      process = Process.new(Sudo.executable, ["-n", "-l"], input: Process::Redirect::Close,
         output: output, error: Process::Redirect::Close)
-      TIMESTAMP_TIMEOUT.match(output.to_s).try(&.[1].to_f.minutes)
+      finished = Channel(Nil).new(1)
+      spawn do
+        process.wait
+        finished.send(nil)
+      end
+
+      select
+      when finished.receive
+        SystemSudo.timestamp_timeout_in(output.to_s)
+      when timeout(LISTING_TIMEOUT)
+        process.terminate rescue nil
+        nil
+      end
     rescue Error | File::Error | RuntimeError
       nil
+    end
+
+    # The shortest lifetime `sudo -l` lists.
+    #
+    # It prints every matching `Defaults` entry, in sudoers order, and the
+    # last one that applies wins — `Defaults timestamp_timeout=15` followed
+    # by a stricter `Defaults:alice timestamp_timeout=1` lists both. The
+    # first used to be taken, so that account's credential was renewed once a
+    # minute against a lifetime of one minute, lapsed, and every privileged
+    # step after it failed.
+    #
+    # The shortest rather than the last, because which entry applies to a
+    # given command is sudo's to decide (a `Defaults!` for one command is
+    # listed too): renewing more often than needed costs nothing, and less
+    # often loses the session. "Never expires" (negative) only counts when
+    # nothing listed is shorter.
+    def self.timestamp_timeout_in(listing : String) : Time::Span?
+      values = listing.scan(TIMESTAMP_TIMEOUT).map(&.[1].to_f)
+      return if values.empty?
+
+      finite = values.reject(&.negative?)
+      (finite.min? || values.first).minutes
     end
 
     # sudo's own messages — the prompt, "Sorry, try again" — go wherever sudo

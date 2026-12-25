@@ -101,7 +101,9 @@ command can ever stop to ask; it relies on the credential sudo cached when
 you typed the password. sudo forgets that after `timestamp_timeout` (five
 minutes by default), so Fluxion renews it in the background for the whole
 run — three times per timeout, at most a minute apart — and stops when the
-run ends, however it ends. A forty-minute download cannot lose it, and an
+run ends, however it ends. The timeout is read from `sudo -n -l`; where
+sudoers lists more than one (a global `Defaults` and a stricter one for your
+account), the shortest is the one renewed against. A forty-minute download cannot lose it, and an
 AUR helper that calls `sudo` at the end of a long build finds it valid.
 
 The credential is not revoked afterwards. It expires by sudo's own clock, as
@@ -124,8 +126,11 @@ it would after any `sudo` you typed yourself.
   "would a command run", and such an account answers no. On a terminal you
   are asked for the password as usual; without one, set
   `policy.requireSudo: false`.
-- If the session is lost anyway mid-run, the affected items fail with sudo's
-  own `a password is required`; nothing prompts in the middle of a run.
+- If the session is lost anyway mid-run — `sudo -k` from another shell, a
+  policy that refuses the renewal — the affected items fail with sudo's own
+  `a password is required`, and the run's closing lines say the session
+  ended and that running again finishes them. Nothing prompts in the middle
+  of a run.
 
 ## Stopping a privileged command
 

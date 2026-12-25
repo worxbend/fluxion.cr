@@ -123,6 +123,7 @@ module Fluxion::CLI
       ensure
         session.try(&.stop)
       end
+      explain_lost_session(session, summary)
 
       code = exit_code_for(summary, cancellation, options.read_only?)
       conclude(observation, summary, code)
@@ -270,6 +271,18 @@ module Fluxion::CLI
       Executor::RootRequirement.of(steps, orchestrator.executors) { |item| pending.call(item) }
     end
 
+    # sudo's own "a password is required" on a step in the middle of a run
+    # that asked for the password at the start reads like Fluxion never
+    # asked. When the session was lost on the way, the run says that.
+    private def explain_lost_session(session : Executor::SudoSession?, summary : Executor::RunSummary) : Nil
+      return if session.nil? || !session.lost? || summary.ok?
+
+      summary.warn("The sudo session ended during the run: sudo refused to renew the credential " \
+                   "(a sudoers policy, `sudo -k` from another shell, or the machine was suspended). " \
+                   "Steps that needed root after that failed with \"a password is required\"; " \
+                   "run again to finish them.")
+    end
+
     # On stderr: it has to be read by the person at the terminal even when
     # stdout is going to a file.
     private def announce_prompt(requirement : Executor::RootRequirement) : Nil
@@ -330,6 +343,7 @@ module Fluxion::CLI
         return ExitCode::Success
       end
 
+      explain_lost_session(session, outcome.summary)
       code = exit_code_for(outcome.summary, cancellation, options.read_only?)
       # The alternate screen has just closed and taken everything with it.
       # What failed, where the full output is and what to do next go on the

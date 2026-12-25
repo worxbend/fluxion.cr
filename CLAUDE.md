@@ -77,7 +77,7 @@ change — a stale entry turns the scenario XPASS, which fails the run.
 - `e2e/` — the real-system harness: `image/`, `lib/`, `scenarios/`.
 - `examples/` — shipped profiles; `docs/` — reference documentation.
 
-Adding a step kind touches six places; `docs/development.md` lists them.
+Adding a step kind touches seven places; `docs/development.md` lists them.
 
 ## Conventions
 

@@ -97,8 +97,7 @@ Scripts branch on these, so they are fixed:
 
 75 is only ever reported for a run in which nothing failed. A run that reaches
 a checkpoint after a failure exits 5: a wrapper that treats 75 as "log out and
-carry on" must not be told that over a broken step. `status --exit-code` and
-`diff --exit-code` exit 1 when the host does not match the profile.
+carry on" must not be told that over a broken step.
 
 ---
 

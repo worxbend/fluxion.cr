@@ -83,7 +83,8 @@ if [[ -f "$SCENARIO_DIR/scenario.conf" ]]; then
 fi
 
 if [[ -z "$STAGES" ]]; then
-  if [[ ! -f "$SCENARIO_DIR/$PROFILE" && "$PROFILE" != /* ]]; then
+  # -e, not -f: PROFILE may be a directory, read as one composed profile.
+  if [[ ! -e "$SCENARIO_DIR/$PROFILE" && "$PROFILE" != /* ]]; then
     # No profile of its own: the scenario is a transcript and nothing else.
     STAGES="transcript"
   elif [[ "$EXPECT_VALIDATE_EXIT" != 0 ]]; then

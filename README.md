@@ -129,9 +129,15 @@ spec:
 one profile: a base plus `ProfileOverlay` documents that add packages, switch
 steps off or change variables on the machines their `when` selects —
 `chassis: laptop`, `gpu: nvidia`, `hostname: tower`.
-[`examples/composed/`](examples/composed) is a working example,
+[`examples/composed/`](examples/composed) is a small working example,
 `fluxion render` prints what a composition comes to, and `fluxion schema`
 gives your editor completion for all of it.
+
+[`examples/cachyos-workstation/`](examples/cachyos-workstation) is the whole
+of a real workstation written that way — a hundred packages, seven toolchain
+installers, Flatpak applications, dotfiles, fonts — with a README on running
+it on a fresh install. It is applied start to finish in a container by the
+test suite, and it is the one to start from.
 
 ## Commands
 
@@ -247,7 +253,11 @@ These are deliberate, and each has a reason:
 - [Architecture](docs/architecture.md)
 - [Development](docs/development.md)
 
-Example profiles live in [`examples/`](examples).
+Example profiles live in [`examples/`](examples). Start with
+[`examples/cachyos-workstation/`](examples/cachyos-workstation): a complete
+workstation, split into short files, with its own README. The single-file
+`workstation-*.yaml` profiles show the same kinds for Fedora, Ubuntu and
+openSUSE.
 
 ## Relationship to the Java implementation
 

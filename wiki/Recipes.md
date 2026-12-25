@@ -144,6 +144,15 @@ To use it without `-c`, make `~/.config/fluxion/default.yaml` a symlink to
 on the directory. `examples/composed/` in the repository is this layout,
 working.
 
+`examples/cachyos-workstation/` is the other way to lay it out, and the one a
+profile of any size wants: one `workstation.yaml` whose `spec.include` lists
+the parts in order — packages, shell, toolchains, applications, dotfiles —
+and ends with the per-host file. The order is written down rather than taken
+from file names, and the host file, being last, can change a step that any
+part declared. An include is merged before the other files of a directory, so
+a host file cannot patch a step that a sibling `20-*.yaml` overlay adds;
+listing the parts is what makes that work.
+
 ## Removing what a distribution ships
 
 Deleting a package from a profile never uninstalls it. Say that it should be

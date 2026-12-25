@@ -111,6 +111,88 @@ describe "delegated configs in the shipped examples" do
     missing.should be_empty
   end
 
+  # The whole-workstation example is one profile across a dozen files, and
+  # what it comes to depends on the machine: these are the three machines its
+  # files talk about.
+  describe "cachyos-workstation/" do
+    directory = File.join(root, "cachyos-workstation")
+    workstation = Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch, family: Fluxion::OsFamily::Arch,
+      distribution_id: "cachyos", hostname: "tower", chassis: "desktop", gpus: ["amd"], virtualization: "none")
+    step = ->(profile : Fluxion::Profile, name : String) { profile.steps.find! { |candidate| candidate.name == name } }
+
+    it "is the Justfile's whole recipe on the owner's workstation" do
+      loaded = Fluxion::Config::Loader.load_composed([directory], workstation)
+
+      loaded.diagnostics.select(&.error?).map(&.to_s).should be_empty
+      loaded.profile.ordered_phases.map(&.name).should eq(
+        %w[system packages shell apps aur toolchains binaries fonts dotfiles dev-tools tmux session])
+      # Everything that only a new login shows is the last thing that happens.
+      loaded.profile.ordered_phases.last.restart_policy.should be_a(Fluxion::RestartPolicy::PromptLogout)
+
+      names = loaded.profile.steps.map(&.name)
+      names.should contain("gpu-amd")
+      names.should_not contain("gpu-intel")
+      names.should contain("system-monitor")
+      # Off, as the scripts leave them: the AUR packages and `just install-obs`.
+      names.should_not contain("obs-studio")
+      names.should_not contain("aur-packages")
+      loaded.profile.skipped_plan_entries.map(&.name).should contain("container")
+      loaded.profile.skipped_plan_entries.map(&.name).should contain("./hosts/tower.yaml")
+
+      clock = step.call(loaded.profile, "clock").as(Fluxion::SystemSettingStep)
+      clock.local_rtc?.should be_false
+      clock.ntp?.should be_true
+      step.call(loaded.profile, "daemons").as(Fluxion::SystemdUnitStep).units.map(&.state)
+        .should eq([Fluxion::SystemdState::Started, Fluxion::SystemdState::Started])
+    end
+
+    it "picks the other GPU's driver, and leaves out what only CachyOS packages" do
+      host = Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch, family: Fluxion::OsFamily::Arch,
+        distribution_id: "arch", hostname: "thinkpad", chassis: "laptop", gpus: ["intel"], virtualization: "none")
+      names = Fluxion::Config::Loader.load_composed([directory], host).profile.steps.map(&.name)
+
+      names.should contain("gpu-intel")
+      names.should_not contain("gpu-amd")
+      names.should_not contain("system-monitor")
+    end
+
+    it "takes out what a container cannot do, and what the suite's container has no disk for" do
+      host = Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch, family: Fluxion::OsFamily::Arch,
+        distribution_id: "cachyos", hostname: "e2e", chassis: "desktop", gpus: ["amd"], virtualization: "container")
+      loaded = Fluxion::Config::Loader.load_composed([directory], host)
+
+      loaded.diagnostics.select(&.error?).map(&.to_s).should be_empty
+      names = loaded.profile.steps.map(&.name)
+      clock = step.call(loaded.profile, "clock").as(Fluxion::SystemSettingStep)
+      clock.local_rtc?.should be_false
+      clock.ntp?.should be_nil
+      names.should_not contain("daemons")
+      enabled_only = step.call(loaded.profile, "daemons-enabled-only").as(Fluxion::SystemdUnitStep).units
+      enabled_only.map(&.unit).should eq(%w[libvirtd.service docker.service])
+      enabled_only.map(&.state).uniq!.should eq([Fluxion::SystemdState::Unchanged])
+      # hosts/e2e.yaml, in both directions.
+      names.should_not contain("browsers")
+      names.should contain("productivity")
+      names.should contain("obs-studio")
+    end
+
+    it "carries every package and application the scripts name, once" do
+      profile = Fluxion::Config::Loader.load_composed([directory], workstation).profile
+      pacman = profile.steps.compact_map(&.as?(Fluxion::PackagesStep))
+        .select(&.package_manager.pacman?).flat_map(&.packages)
+      flatpak = profile.steps.compact_map(&.as?(Fluxion::FlatpakStep)).flat_map(&.app_ids)
+
+      pacman.should eq(pacman.uniq)
+      flatpak.should eq(flatpak.uniq)
+      # 00-system-update.sh and 02-base-packages.sh name 105 packages; three
+      # no longer exist, this machine gets one of the two GPU packages, and
+      # eight more replace installers of cli-tools.sh and install_golang.sh.
+      pacman.size.should eq(105 - 3 - 1 + 8)
+      # flatpak.sh has 58 lines: Dosage is there twice and Stacer has left Flathub.
+      flatpak.size.should eq(58 - 2)
+    end
+  end
+
   # The directory example is one profile in four files, so it is loaded the
   # way `-c examples/composed/` loads it rather than file by file.
   describe "composed/" do

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# What a container cannot do, taken out where the profile is applied in one —
+# Docker, Podman, distrobox, and the end-to-end suite that proves this
+# profile. `fluxion plan` lists this overlay as skipped everywhere else.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: container
+spec:
+  when:
+    virtualization: container
+  phases:
+    - name: system
+      steps:
+        # systemd-timesyncd refuses to start in a container: the clock is the
+        # host's. The RTC setting stays.
+        - name: clock
+          spec:
+            ntp: null
+
+    - name: packages
+      steps:
+        # dockerd needs the host's netfilter, which a container is not given.
+        # Both daemons are still enabled, as they would be at the next boot.
+        - name: daemons
+          enabled: false
+        - name: daemons-enabled-only
+          systemd-unit: [libvirtd.service, docker.service]

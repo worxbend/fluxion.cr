@@ -309,6 +309,8 @@ file and `-c` that file to get the same plan. Variables are left as written.
 
 `examples/composed/` is a working directory profile: a base, an overlay per
 distribution and chassis, and a per-host include.
+`examples/cachyos-workstation/` is a complete workstation: a profile that
+includes its parts in order, an overlay for containers, and a host file.
 
 ---
 

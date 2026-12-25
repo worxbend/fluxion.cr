@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# A host file: read only on the machine whose hostname is `e2e`, through the
+# last entry of the profile's `spec.include`. That machine is the container
+# the end-to-end suite applies this profile in
+# (e2e/scenarios/cachyos-workstation-apply), and this file is what that run
+# leaves out for want of disk, not because a container cannot do it: the
+# application groups switched off below are some 20 GB with their runtimes.
+#
+# Copy it to hosts/<your hostname>.yaml for a machine of your own.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: host-e2e
+spec:
+  phases:
+    - name: apps
+      steps:
+        - {name: browsers, enabled: false}
+        - {name: communication, enabled: false}
+        - {name: media-and-audio, enabled: false}
+        - {name: video-and-graphics, enabled: false}
+        - {name: writing, enabled: false}
+        - {name: terminals, enabled: false}
+        - {name: system-utilities, enabled: false}
+        - {name: development, enabled: false}
+
+        # The other direction: a step the profile leaves off, wanted here.
+        - {name: obs-studio, enabled: true}

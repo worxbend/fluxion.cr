@@ -1,0 +1,97 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# The workstation `just arch-full-install` builds, as one profile.
+#
+#   fluxion validate -c examples/cachyos-workstation/
+#   fluxion plan     -c examples/cachyos-workstation/
+#   fluxion apply    -c examples/cachyos-workstation/
+#
+# This file is the profile: the settings, the first phase, and the list of
+# the files that add the rest. README.md maps the Justfile's recipes to them.
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: cachyos-workstation
+spec:
+  target:
+    os:
+      distribution: arch
+
+  vars:
+    # The system-bootstrap checkout: the binstaller profile, the font list
+    # and the dotfiles are read from it, never copied into this profile.
+    # A host file may point it somewhere else.
+    bootstrap: ${HOME}/.system-bootstrap
+    gitName: w0rxbend
+    gitEmail: balyszyn@gmail.com
+
+  # Merged in this order, each into what the ones before it made — which is
+  # why the host file is last: it may change anything.
+  include:
+    - ./parts/packages.yaml
+    - ./parts/shell.yaml
+    - ./parts/toolchains.yaml
+    - ./parts/binaries-and-fonts.yaml
+    - ./parts/flatpak.yaml
+    - ./parts/dotfiles.yaml
+    - ./parts/session.yaml
+    # Applies itself only where the profile runs in a container.
+    - ./parts/container.yaml
+    # What one machine has and the others do not. Most need no file.
+    - path: ./hosts/${host.hostname}.yaml
+      optional: true
+
+  sources:
+    flatpak:
+      # CachyOS's flatpak package configures no remote.
+      - name: flathub
+        spec:
+          remote: flathub
+          url: https://dl.flathub.org/repo/flathub.flatpakrepo
+          checksum:
+            algorithm: sha256
+            value: 3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a
+
+  phases:
+    # scripts/arch/00-system-update.sh and scripts/configurations.sh
+    - name: system
+      description: Upgrade, the base packages, and the settings everything else assumes
+      steps:
+        - name: upgrade
+          system-update:
+            packageManager: pacman
+
+        - name: base
+          pacman-packages:
+            - ca-certificates
+            - curl
+            - gnupg
+            - wget
+            - git
+            - fuse3
+            - util-linux
+            - zsh
+            - fzf
+            - flatpak
+            - power-profiles-daemon
+            - upower
+
+        - name: audio
+          pacman-packages: [pipewire, pipewire-alsa, pipewire-pulse, wireplumber, easyeffects]
+
+        - name: network
+          systemd-unit: [NetworkManager.service]
+
+        - name: clock
+          system-setting:
+            localRtc: false
+            ntp: true
+
+        - name: git-identity
+          git-config:
+            entries:
+              user.name: ${gitName}
+              user.email: ${gitEmail}
+              pull.rebase: "true"
+              init.defaultBranch: main
+              core.autocrlf: input

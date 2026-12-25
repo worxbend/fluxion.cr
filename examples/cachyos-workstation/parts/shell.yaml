@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# Oh My Zsh (scripts/arch/00-system-update.sh) and its three custom plugins
+# (scripts/oh-my-zsh-plugins.sh).
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: shell
+spec:
+  phases:
+    - name: shell
+      description: Oh My Zsh and its plugins
+      dependsOn: [system]
+      steps:
+        # The script cloned whatever each plugin's default branch held that
+        # day. Here each is a commit, moved on purpose:
+        #   fluxion pin -c examples/cachyos-workstation/ --upgrade --write
+        - name: oh-my-zsh
+          oh-my-zsh:
+            revision: 85eb471f60886ff4344dc7ede65b247640ccb287
+            sha256: 3f9f1b6269deddc51cdcab2a689f54821e6e62c24401f970de4bfafad328b2ef
+            plugins:
+              - url: https://github.com/zsh-users/zsh-syntax-highlighting
+                ref: 0c549153c86faeac6078497c9c34a4abb11da001
+              - url: https://github.com/zsh-users/zsh-autosuggestions
+                ref: 85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5
+              - url: https://github.com/zsh-users/zsh-history-substring-search
+                ref: a0bdb0d47dbaba31dba2db7af8c48a5d9c74049a

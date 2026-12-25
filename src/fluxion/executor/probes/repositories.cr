@@ -62,6 +62,10 @@ module Fluxion::Executor
       if step.enabled? && key && !PacmanKeyring.trusted?(runner, key.fingerprint)
         return InstallationStatus::NotInstalled.new(item.key)
       end
+      if step.enabled? && !PacmanRepositoryState.synchronised?(step, text)
+        return InstallationStatus::NotInstalled.new(item.key,
+          "drifted: configured, but pacman has no database for it yet")
+      end
       InstallationStatus::InstalledByProbe.new(item.key)
     end
 

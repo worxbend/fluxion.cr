@@ -23,3 +23,19 @@ equals "the package runs" "$(fluxion-e2e-hello)" "fluxion-e2e-hello 1"
 
 # Synchronising without upgrading is how a partial upgrade starts.
 file_lacks /var/log/pacman.log "Running '[^ ]*pacman -Sy( --noconfirm)?'"
+
+if [[ "$E2E_STAGE" == final ]]; then
+  # The section without its database: what a run leaves behind when it is
+  # stopped, or its upgrade fails, between writing pacman.conf and the end
+  # of the synchronisation. pacman can install nothing from the repository
+  # until it is synchronised, so the text of pacman.conf is not the answer.
+  as_root find /var/lib/pacman/sync -name 'fluxion-e2e.db*' -delete
+  fluxion_run status-unsynchronised status -c "$E2E_PROFILE"
+  output_contains status-unsynchronised 'fluxion-e2e.*no database'
+  fluxion_run resynchronise apply -c "$E2E_PROFILE"
+  exit_is resynchronise 0
+  file_exists /var/lib/pacman/sync/fluxion-e2e.db
+  # And pacman.conf was not written again to get there.
+  equals "the repository is still configured once" \
+    "$(pacman-conf --repo-list | grep -cx fluxion-e2e)" "1"
+fi

@@ -2582,6 +2582,14 @@ and only the upgrade after it fails, the repository stays, the step fails
 with pacman's output, and later pacman installs in the run are refused until
 the upgrade goes through. A step that had nothing to change runs no pacman at all.
 
+A section is not the whole of it: pacman can install nothing from a repository
+until it has fetched its database. A repository whose section is in place but
+which has no `<name>.db` under pacman's `sync` directory (`DBPath`, by default
+`/var/lib/pacman`) — a run was stopped, or its upgrade failed, between the two —
+shows in `status` as `drifted: configured, but pacman has no database for it
+yet`, and the next apply synchronises (`pacman -Syu`) without writing
+`pacman.conf` again.
+
 **`signingKey`** makes pacman trust the key the repository signs with, before
 the section is written. The 40-hex `fingerprint` is required. With `url`
 (`https://`, or `file:` for a key on this machine) the file is read without

@@ -113,6 +113,44 @@ describe Fluxion::Executor::PacmanRepositoryExecutor do
     end
   end
 
+  # A run stopped between writing the section and the end of the sync: the
+  # text says done, and pacman can install nothing from the repository.
+  it "synchronises a repository that is configured but has no database, without rewriting the file" do
+    with_config(nil) do |config|
+      databases = File.join(File.dirname(config), "db")
+      Dir.mkdir_p(File.join(databases, "sync"))
+      original = "[options]\nDBPath = #{databases}\n\n#{SECTION}"
+      File.write(config, original)
+      runner = ConfigRunner.new
+
+      execute(repository(config), runner).should be_a(Fluxion::StepResult::Success)
+
+      File.read(config).should eq(original)
+      runner.argv.reject { |argv| argv[1]? == "-Qqn" }.should eq([["sudo", "pacman", "-Syu", "--noconfirm"]])
+
+      # With the database there, nothing is left to do.
+      File.touch(File.join(databases, "sync", "chaotic-aur.db"))
+      again = ConfigRunner.new
+      execute(repository(config), again).should be_a(Fluxion::StepResult::Success)
+      again.commands.should be_empty
+    end
+  end
+
+  it "says so, and takes nothing back, when that synchronisation fails" do
+    with_config(nil) do |config|
+      databases = File.join(File.dirname(config), "db")
+      Dir.mkdir_p(File.join(databases, "sync"))
+      original = "[options]\nDBPath = #{databases}\n\n#{SECTION}"
+      File.write(config, original)
+      runner = ConfigRunner.new.on("pacman -Syu", 1, "error: failed to synchronize all databases (unable to connect)\n")
+
+      result = execute(repository(config), runner)
+
+      result.as(Fluxion::StepResult::Failure).error_message.should contain("already configures")
+      File.read(config).should eq(original)
+    end
+  end
+
   it "rewrites a section whose server has changed, in place" do
     with_config("[options]\n\n[chaotic-aur] \nServer = https://old.example/$repo\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n") do |config|
       execute(repository(config), ConfigRunner.new).should be_a(Fluxion::StepResult::Success)
@@ -293,6 +331,21 @@ describe "pacman-repository probe" do
       step = repository(config)
       item = Fluxion::Executor::PacmanRepositoryExecutor.new.items(step).first
 
+      probe.probe(item, Fluxion::Executor::FakeShellRunner.new).should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    end
+  end
+
+  it "reports a configured repository pacman has no database for as not done yet" do
+    with_config(nil) do |config|
+      databases = File.join(File.dirname(config), "db")
+      Dir.mkdir_p(File.join(databases, "sync"))
+      File.write(config, "[options]\nDBPath = #{databases}\n\n#{SECTION}")
+      step = repository(config)
+      item = Fluxion::Executor::PacmanRepositoryExecutor.new.items(step).first
+
+      probe.probe(item, Fluxion::Executor::FakeShellRunner.new).to_s.should contain("no database for it yet")
+
+      File.touch(File.join(databases, "sync", "chaotic-aur.db"))
       probe.probe(item, Fluxion::Executor::FakeShellRunner.new).should be_a(Fluxion::InstallationStatus::InstalledByProbe)
     end
   end

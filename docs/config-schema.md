@@ -1418,9 +1418,10 @@ before `sudo pacman -Sy`. Optional includes are normalized direct children of
 rather than a set — later tokens override earlier ones, and `Package`/`Database`
 prefixes scope an override to one side — so an enabled repository must end up
 requiring signed, trusted packages *and* databases. `Required TrustedOnly`
-satisfies both. Validation fails when the target OS is not Arch, when the server
-is not HTTPS or contains user-info, or when an enabled repository omits or
-weakens `sigLevel`.
+satisfies both. Validation fails when the server is not HTTPS or contains
+user-info, or when an enabled repository omits or weakens `sigLevel`. The step
+is not checked against `spec.target`; guard it with `when: {distribution: arch}`
+in a profile that also serves other distributions.
 
 #### `flatpak-remote`
 

@@ -197,8 +197,15 @@ module Fluxion
 
     SAFE_USERNAME = /\A[a-z_][a-z0-9_-]{0,31}\z/
 
+    # HOME when it says something, otherwise the passwd entry. An empty HOME
+    # is treated as unset: it would turn `~/bin` into `/bin`.
     def home : String
-      ENV["HOME"]? || Path.home.to_s
+      ENV["HOME"]?.presence || Path.home.to_s
+    rescue RuntimeError
+      # `Path.home` raises a bare "getpwuid_r" error for a UID with no passwd
+      # entry — a container started with an arbitrary `--user`.
+      raise ConfigError.new("Cannot determine the home directory: HOME is not set " \
+                            "and the current user has no passwd entry")
     end
 
     def root? : Bool

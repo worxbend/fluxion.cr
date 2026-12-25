@@ -1,0 +1,23 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-aur-packages-yay
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: aur
+      steps:
+        - name: helper
+          kind: aur-helper
+          spec:
+            helper: yay
+
+        - name: aur-tools
+          kind: aur-packages
+          spec:
+            packageManager: yay
+            timeout: 20m
+            packages:
+              - tty-clock-git

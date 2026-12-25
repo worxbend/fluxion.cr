@@ -42,6 +42,8 @@ TIMEOUT=900
 # shellcheck disable=SC2034  # read by e2e/run.sh on the host
 SUDO=nopasswd
 PROFILE=profile.yaml
+# shellcheck disable=SC2034  # read by e2e/run.sh on the host
+HEAVY=0
 STAGES=""
 APPLY_ARGS=""
 # 1 runs every apply on a terminal of its own and types the test user's

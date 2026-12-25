@@ -220,16 +220,24 @@ module Fluxion::Executor
 
     def commands(step : Step, item : StepItem) : Array(Command)
       remote = step.as(FlatpakRemoteStep)
-      preview = ["download", PublicUrl.from(remote.url), "verify", remote.checksum.value,
-                 "then", "flatpak"]
-      preview << "--user" unless remote.system?
-      preview.concat(["remote-add", "--if-not-exists", remote.remote, "<verified descriptor>"])
+      preview = ["download", PublicUrl.from(remote.url), "verify", remote.checksum.value, "then"]
+      preview.concat(remote_add_argv(remote, "<verified descriptor>"))
       [Command.new(preview)]
+    end
+
+    # A system remote is added through sudo. Unprivileged, flatpak hands the
+    # change to its system helper over the system bus and polkit asks for
+    # authorisation — a prompt on a desktop session, and "Unable to connect to
+    # system bus" over ssh, on a console or in a container.
+    private def remote_add_argv(remote : FlatpakRemoteStep, descriptor : String) : Array(String)
+      remote.scope.mutating_argv(
+        ["remote-add", remote.scope.flag, "--if-not-exists", remote.remote, descriptor])
     end
 
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
       remote = step.as(FlatpakRemoteStep)
       started = Time.instant
+      return FlatpakCommand.missing(item) unless runner.command_exists?(FlatpakCommand::NAME)
 
       with_workspace do |workspace|
         descriptor = File.join(workspace, "remote.flatpakrepo")
@@ -238,10 +246,7 @@ module Fluxion::Executor
 
         # The verified local path is handed to flatpak, never the URL — so
         # flatpak cannot fetch a different document than the one checked.
-        argv = ["flatpak"]
-        argv << "--user" unless remote.system?
-        argv.concat(["remote-add", "--if-not-exists", remote.remote, descriptor])
-
+        argv = remote_add_argv(remote, descriptor)
         result = runner.run(Command.new(argv, timeout: 5.minutes)) { |line| sink.call(line) }
         outcome(item, result, started, "flatpak remote-add")
       end

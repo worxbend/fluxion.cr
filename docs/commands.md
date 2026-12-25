@@ -506,7 +506,9 @@ to ask for it. `doctor` itself never prompts.
 
 A delegated config that is missing is a warning rather than a failure: one is
 routinely produced by an earlier phase of the same run, and this is the command
-you run before any of that has happened.
+you run before any of that has happened. A required command is a warning for
+the same reason when a step of the profile installs it — `paru` with an
+`aur-helper` step, `flatpak` with a package step that lists `flatpak`.
 
 Answering before a run rather than during one matters: a missing `flatpak`
 found halfway through an apply has already left the machine half-configured.
@@ -738,6 +740,11 @@ immediately — and the phase inside it lifts straight into an existing profile.
 
 Review it before applying. On Arch it lists explicitly installed packages only,
 because a fragment enumerating every transitive dependency is unusable.
+
+`import flatpaks` reads the system-wide and the per-user installation
+separately and writes a `flatpak-packages` step for each one that has
+applications, with its `scope` and a remote of that installation, so applying
+the result puts every application back where it was.
 
 ## `registry`
 

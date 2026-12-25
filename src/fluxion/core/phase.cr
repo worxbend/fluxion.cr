@@ -87,8 +87,9 @@ module Fluxion
   # A repository or remote declared under `spec.sources`, paired with the
   # package manager it belongs to.
   #
-  # Source setups run as a prelude before the package entries that need them,
-  # and are reported as skipped work when no selected entry uses that manager.
+  # A source setup runs just before the first step that installs with its
+  # manager (executor/source_setups.cr), and is reported as skipped work when
+  # no selected entry uses that manager.
   struct SourceSetup
     getter step : Step
     getter package_manager : PackageManager

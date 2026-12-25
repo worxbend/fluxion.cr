@@ -1,0 +1,39 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-flatpak-sources-lazy
+spec:
+  target:
+    os:
+      distribution: arch
+  sources:
+    flatpak:
+      - name: flathub
+        kind: flatpak-remote
+        spec:
+          remote: flathub
+          url: https://flathub.org/repo/flathub.flatpakrepo
+          scope: user
+          checksum:
+            algorithm: sha256
+            value: 3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a
+  phases:
+    - name: packages
+      steps:
+        - name: flatpak-itself
+          kind: pacman-packages
+          spec:
+            packages:
+              - flatpak
+    - name: desktop
+      dependsOn: [packages]
+      steps:
+        - name: themes
+          kind: flatpak-packages
+          spec:
+            remote: flathub
+            scope: user
+            apps:
+              # A runtime extension, not an app: a few kilobytes, and the kind
+              # of ref `flatpak list --app` never shows.
+              - org.gtk.Gtk3theme.Adwaita-dark

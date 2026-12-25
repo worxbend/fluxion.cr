@@ -342,7 +342,7 @@ describe Fluxion::Executor::PackageProbe do
 
       Fluxion::Executor::FlatpakProbe.new.probe(item, runner)
         .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
-      runner.argv.should eq([["flatpak", "list", "--columns=application"]])
+      runner.argv.should eq([["flatpak", "list", "--columns=application,arch,branch"]])
 
       Fluxion::Executor::PackageProbe.new.probe(
         package_item("com.obsproject.Studio.Plugin.DroidCam", Fluxion::PackageManager::Flatpak), runner)

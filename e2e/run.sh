@@ -53,8 +53,10 @@ if $list; then
   exit 0
 fi
 
+everything=false
 if ((${#names[@]} == 0)) && ! $shell; then
   mapfile -t names < <(all_scenarios)
+  everything=true
 fi
 for name in "${names[@]}"; do
   name="${name##*/}"
@@ -76,6 +78,21 @@ conf_value() {
     printf '%s' "${!key}"
   )
 }
+
+# A scenario that sets HEAVY=1 downloads gigabytes. It runs when it is named,
+# or when FLUXION_E2E_HEAVY=1; a plain `./dev e2e` leaves it out and says so.
+if $everything && [[ "${FLUXION_E2E_HEAVY:-0}" != 1 ]]; then
+  light=() heavy=()
+  for name in "${names[@]}"; do
+    if [[ "$(conf_value "$name" HEAVY 0)" == 1 ]]; then
+      heavy+=("$name")
+    else
+      light+=("$name")
+    fi
+  done
+  names=("${light[@]}")
+  ((${#heavy[@]})) && echo "e2e: leaving out ${heavy[*]} (HEAVY=1; name it, or set FLUXION_E2E_HEAVY=1)" >&2
+fi
 
 # --- containers --------------------------------------------------------------
 

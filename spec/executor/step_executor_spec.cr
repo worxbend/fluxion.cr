@@ -381,7 +381,8 @@ end
 describe "flatpak" do
   it "installs from the declared remote" do
     step = Fluxion::FlatpakStep.new("apps", ["com.spotify.Client"], "flathub")
-    argv_for(step).should eq([["flatpak", "install", "-y", "flathub", "com.spotify.Client"]])
+    argv_for(step).should eq([["sudo", "flatpak", "install", "--system", "--noninteractive", "-y",
+                               "flathub", "com.spotify.Client"]])
   end
 end
 

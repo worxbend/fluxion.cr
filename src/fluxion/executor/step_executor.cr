@@ -136,6 +136,7 @@ module Fluxion::Executor
         PackagesExecutor.new,
         PackageRemovalExecutor.new,
         FlatpakExecutor.new,
+        AurHelperExecutor.new,
         ToolPackagesExecutor.new,
         SdkmanExecutor.new,
         SystemUpdateExecutor.new,

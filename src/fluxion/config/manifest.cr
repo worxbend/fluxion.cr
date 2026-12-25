@@ -43,6 +43,7 @@ module Fluxion::Config
       RemovalConflicts.check(context, phases)
 
       sources, skipped_sources = parse_sources(context, spec["sources"], phases.flat_map(&.steps))
+      FlatpakScopes.report(context, sources.map(&.step) + phases.flat_map(&.steps))
 
       Profile.new(
         name,

@@ -772,6 +772,7 @@
           "enum": [
             "apt-packages",
             "aur-packages",
+            "aur-helper",
             "cargo-packages",
             "dnf-packages",
             "pacman-packages",
@@ -891,6 +892,17 @@
                 "boolean",
                 "array"
               ]
+            }
+          ]
+        },
+        "aur-helper": {
+          "description": "Make sure an AUR helper (paru or yay) is installed.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/spec.aur-helper"
             }
           ]
         },
@@ -1387,6 +1399,25 @@
             "properties": {
               "spec": {
                 "$ref": "#/definitions/spec.aur-packages"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "aur-helper"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/definitions/spec.aur-helper"
               }
             }
           }
@@ -3243,6 +3274,47 @@
       },
       "additionalProperties": false
     },
+    "spec.aur-helper": {
+      "type": "object",
+      "properties": {
+        "probeCommand": {
+          "$ref": "#/definitions/scalar"
+        },
+        "continueOnError": {
+          "anyOf": [
+            {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            {
+              "enum": [
+                "true",
+                "false",
+                "yes",
+                "no",
+                "on",
+                "off"
+              ]
+            }
+          ]
+        },
+        "helper": {
+          "$ref": "#/definitions/scalar"
+        },
+        "package": {
+          "$ref": "#/definitions/scalar"
+        },
+        "commit": {
+          "$ref": "#/definitions/scalar"
+        },
+        "timeout": {
+          "$ref": "#/definitions/scalar"
+        }
+      },
+      "additionalProperties": false
+    },
     "spec.sdkman-packages": {
       "type": "object",
       "properties": {
@@ -3334,6 +3406,12 @@
           ]
         },
         "remote": {
+          "$ref": "#/definitions/scalar"
+        },
+        "scope": {
+          "$ref": "#/definitions/scalar"
+        },
+        "timeout": {
           "$ref": "#/definitions/scalar"
         },
         "state": {
@@ -5184,6 +5262,9 @@
           "$ref": "#/definitions/scalar"
         },
         "url": {
+          "$ref": "#/definitions/scalar"
+        },
+        "scope": {
           "$ref": "#/definitions/scalar"
         },
         "system": {

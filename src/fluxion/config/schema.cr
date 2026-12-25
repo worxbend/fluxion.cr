@@ -208,10 +208,19 @@ module Fluxion::Config
     AUR_PACKAGES = REMOVABLE_PACKAGES.with("aur-packages spec", {"packageManager" => text})
 
     FLATPAK_PACKAGES = COMMON.with("flatpak-packages spec", {
-      "apps"   => text_list,
-      "remote" => text,
-      "state"  => text,
+      "apps"    => text_list,
+      "remote"  => text,
+      "scope"   => text,
+      "timeout" => text,
+      "state"   => text,
     }, aliases: {"appIds" => "apps"})
+
+    AUR_HELPER = COMMON.with("aur-helper spec", {
+      "helper"  => text,
+      "package" => text,
+      "commit"  => text,
+      "timeout" => text,
+    })
 
     SDKMAN_PACKAGES = COMMON.with("sdkman-packages spec", {
       "packages" => items(Fields.new("candidate", {"candidate" => text, "version" => text})),
@@ -398,6 +407,7 @@ module Fluxion::Config
     FLATPAK_REMOTE = COMMON.with("flatpak-remote spec", {
       "remote"   => text,
       "url"      => text,
+      "scope"    => text,
       "system"   => flag,
       "checksum" => object(CHECKSUM),
     })
@@ -429,6 +439,7 @@ module Fluxion::Config
       "zypper-packages"    => PACKAGES,
       "cargo-packages"     => PACKAGES,
       "aur-packages"       => AUR_PACKAGES,
+      "aur-helper"         => AUR_HELPER,
       "sdkman-packages"    => SDKMAN_PACKAGES,
       "flatpak-packages"   => FLATPAK_PACKAGES,
       "shell-scripts"      => SHELL_SCRIPTS,

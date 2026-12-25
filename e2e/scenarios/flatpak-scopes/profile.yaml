@@ -1,0 +1,43 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-flatpak-scopes
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: flatpak
+      steps:
+        # The real Flathub descriptor, added system-wide: through sudo, since
+        # there is no polkit agent to ask here — or over ssh, or on a console.
+        - name: flathub-system
+          kind: flatpak-remote
+          spec:
+            remote: e2e-flathub
+            url: https://flathub.org/repo/flathub.flatpakrepo
+            scope: system
+            checksum:
+              algorithm: sha256
+              value: 3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a
+
+        - name: user-apps
+          kind: flatpak-packages
+          spec:
+            remote: e2e-local
+            scope: user
+            apps:
+              - org.fluxion.e2e.Hello
+
+        # The same application again, for everyone. It being installed for
+        # the user must not count as it being installed here.
+        - name: system-apps
+          kind: flatpak-packages
+          spec:
+            remote: e2e-local
+            scope: system
+            apps:
+              - org.fluxion.e2e.Hello
+              # A runtime, and one branch of it: nothing depends on branch 2,
+              # so it is only there if this line installed it.
+              - org.fluxion.e2e.Platform//2

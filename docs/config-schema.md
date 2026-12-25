@@ -47,7 +47,7 @@ For completion and validation in an editor, see
 | `spec.target` | no | Declared target OS. Inferred from the host when left out. |
 | `spec.policy` | no | Profile-level execution defaults. |
 | `spec.vars` | no | String variables available to `${...}` interpolation. |
-| `spec.sources` | no | Repository and Flatpak remote declarations run as a prelude. |
+| `spec.sources` | no | Repository and Flatpak remote declarations, set up just before the first step that needs them. |
 | `spec.phases` | yes¹ | The phase DAG. At least one phase, each with at least one step. |
 | `spec.steps` | no | Shorthand for a phase named `default`; see [Shorthand](#shorthand). |
 | `spec.include` | no | Overlay files to merge in; see [Composition](#composition-several-files-one-profile). |
@@ -784,11 +784,21 @@ Skipped work is reported with its reason — `when.distribution is cachyos
 
 ## `spec.sources`
 
-`spec.sources` declares package repositories and Flatpak remotes that run as a
-prelude, before any selected step needs that package manager. Sections for a
-manager no selected step uses are reported as skipped rather than applied:
-adding a Debian repository on a Fedora host is work the user asked for but the
-machine cannot use.
+`spec.sources` declares the package repositories and Flatpak remotes the
+profile's packages come from. Each entry is set up **immediately before the
+first step that installs with its package manager** — not before the run
+starts. A profile can therefore install a manager and declare its sources in
+one file: on Arch, `flatpak` comes from a `pacman-packages` step, and the
+`flatpak` section below is applied after that step and before the first
+`flatpak-packages` step. Entries of one section run in declaration order.
+
+If a source cannot be set up, every step that installs with that manager is
+reported as failed without running, and the rest of the run carries on under
+the usual `continueOnError` rules.
+
+Sections for a manager no selected step uses are reported as skipped rather
+than applied: adding a Debian repository on a Fedora host is work the user
+asked for but the machine cannot use.
 
 ```yaml
 spec:
@@ -833,7 +843,7 @@ spec:
         spec:
           remote: flathub
           url: https://flathub.org/repo/flathub.flatpakrepo
-          system: true
+          scope: system
           checksum:
             algorithm: sha256
             value: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -865,9 +875,10 @@ this host will use them, and a section name outside this list is an "unknown
 field" error rather than something silently ignored.
 
 The repository and remote kinds these sections use are also available as
-ordinary phase steps. Use `sources` when the repository should exist before
-anything that needs it, and a phase step when the prelude runs too early — for
-example when the repository itself depends on a package installed earlier.
+ordinary phase steps. Use `sources` to say "these packages come from here" once,
+and a phase step when the repository has to be added at one particular point of
+the run — for example before a `commands` step that calls the package manager
+itself, which `sources` cannot see.
 
 ---
 
@@ -881,6 +892,7 @@ same order.
 |---|---|---|
 | `apt-packages` | Packages | Install packages with apt. |
 | `aur-packages` | Packages | Install AUR packages with paru or yay. |
+| `aur-helper` | Installer | Make sure an AUR helper (paru or yay) is installed. |
 | `cargo-packages` | Packages | Install crates with cargo. |
 | `dnf-packages` | Packages | Install packages with dnf. |
 | `pacman-packages` | Packages | Install packages with pacman. |
@@ -926,8 +938,8 @@ transaction**, and when that fails, each item in a **separate process**, so one
 bad name never costs the rest of the list. A single transaction of twenty
 packages fails entirely on the first typo and leaves you with nothing, including
 the nineteen that were fine; the fallback is what gets you those nineteen.
-`cargo-packages`, `flatpak` and `tool-packages` always install one item per
-process.
+`cargo-packages`, `flatpak-packages` and `tool-packages` always install one
+item per process.
 
 ```yaml
 - name: core-cli-tools
@@ -1083,13 +1095,95 @@ and time are shown against the first package in it.
   kind: aur-packages
   spec:
     packageManager: paru        # required: paru | yay
-    packages: [visual-studio-code-bin]
+    timeout: 2h                 # per package; default 2h
+    packages:
+      - visual-studio-code-bin
+      - tty-clock-git
 ```
 
 This is the one package kind whose manager is a choice rather than a property of
 the kind, because paru and yay are interchangeable. AUR helpers refuse to run as
 root and escalate themselves for the pacman steps that need it, so Fluxion never
 wraps them in `sudo`.
+
+The helper has to be installed before this step runs. Put an
+[`aur-helper`](#aur-helper) step ahead of it; without the helper every package
+of the step fails at once with a message that says so.
+
+**What runs.** The whole list in one helper invocation, and one per package if
+that fails:
+
+```text
+paru -S --needed --noconfirm --skipreview --sudoloop --sudoflags -n PACKAGES…
+yay  -S --needed --noconfirm --answerclean None --answerdiff None --answeredit None --sudoflags -n PACKAGES…
+```
+
+- `--needed`: a package that is installed and current is not rebuilt.
+- A name the helper finds in a pacman repository is installed from there — on
+  CachyOS many AUR packages are in the `cachyos` repository — so a list written
+  for plain Arch works unchanged.
+- A package counts as installed when `pacman -Q NAME` knows it, whichever way
+  it got there. That includes `-git` packages: Fluxion does not rebuild one
+  because its upstream moved. Upgrading is the helper's job (`paru -Syu`).
+
+**PKGBUILD review.** There is none during a run. Fluxion runs the helper
+unattended, with its input closed, so the review, diff and edit prompts are
+switched off rather than left to hang. A PKGBUILD is a shell script that runs
+as you; listing a package under `aur-packages` is the statement that you have
+read it or trust its maintainer. Review a new package once by hand
+(`paru -G NAME`, or `paru -S NAME` interactively) before adding it.
+
+**sudo.** The helper calls `sudo pacman` itself: once for repository
+dependencies before the build and once to install the result. Fluxion passes
+`--sudoflags -n`, so those calls never prompt. They succeed when sudo needs no
+password or a credential is cached for the terminal the run was started from,
+and otherwise fail immediately with `sudo: a password is required` — where,
+without `-n`, the helper would stop in the background waiting for a password
+nobody can type. paru keeps the credential fresh during a long build
+(`--sudoloop`); yay's equivalent ignores `--sudoflags` and would prompt, so
+with yay a build longer than sudo's timestamp timeout relies on the run's own
+sudo session.
+
+**Timeout.** An AUR package is a build. Each package gets `timeout` (default
+two hours; the batch gets that per member).
+
+### `aur-helper`
+
+```yaml
+- name: aur-helper
+  kind: aur-helper
+  spec:
+    helper: paru                # paru | yay; default paru
+    package: paru-bin           # AUR package to build; default <helper>-bin
+    commit: 0123456789abcdef0123456789abcdef01234567   # optional pin
+    timeout: 30m                # for the build; default 30m
+```
+
+Makes sure the helper is on `PATH`, by the cheapest means that works:
+
+1. It already is: nothing happens.
+2. A configured pacman repository has a package of that name — the `cachyos`
+   repository has both paru and yay, and a third-party repository you added
+   may: `pacman -S --needed --noconfirm HELPER`.
+3. Otherwise it is built from the AUR, as the Arch wiki describes:
+   `pacman -S --needed base-devel git`, `git clone
+   https://aur.archlinux.org/PACKAGE.git` into a scratch directory, the
+   dependencies its `.SRCINFO` lists that pacman reports missing, `makepkg`,
+   and `pacman -U` on the result.
+
+makepkg runs as the invoking user — it refuses root, and Fluxion refuses to
+`apply` as root for the same reason. Only the pacman calls around the build are
+privileged, and they go through Fluxion's own non-interactive sudo; makepkg is
+never asked to install dependencies or the package itself, because it would
+call sudo on its own to do so.
+
+The default `-bin` package repacks the upstream release binary, so the
+bootstrap needs no compiler. Set `package: paru` to compile from source. The
+build runs the PKGBUILD that is current in the AUR; `commit` pins it to one
+commit of `https://aur.archlinux.org/PACKAGE.git` that you have read.
+
+`status` and `diff` report the step by whether the command exists, so a helper
+you installed by hand satisfies it.
 
 ### `cargo-packages`
 
@@ -1137,19 +1231,53 @@ No `probeCommand` is needed.
   kind: flatpak-packages
   spec:
     remote: flathub             # default: flathub
+    scope: system               # system | user; default system
+    timeout: 1h                 # per application; default 1h
     apps:                       # `appIds` is accepted as an alias
       - com.spotify.Client
       - org.telegram.desktop
+      - org.freedesktop.Platform//24.08
 ```
 
-Each id is installed with `flatpak install -y REMOTE ID`, so an id may name an
-extension or runtime as well as an app, for example an OBS Studio plugin
-(`com.obsproject.Studio.Plugin.DroidCam`). The probe lists every installed ref
-(`flatpak list --columns=application`), so such an item reads as installed once
-it is, and no `probeCommand` is needed.
+**Scope.** Flatpak has two installations with separate remotes and separate
+applications: the system-wide one (`/var/lib/flatpak`) and one per user
+(`~/.local/share/flatpak`). Every command Fluxion runs names one, so flatpak
+never has to guess or ask:
 
-Declare the remote itself with `flatpak-remote`, or under `spec.sources`, rather
-than hiding it in a shell command where nothing verifies it.
+| `scope` | Command |
+|---|---|
+| `system` | `sudo flatpak install --system --noninteractive -y REMOTE ID` |
+| `user` | `flatpak install --user --noninteractive -y REMOTE ID` |
+
+System scope goes through sudo rather than through polkit. Without sudo,
+flatpak asks its system helper over D-Bus and polkit decides — a dialog on a
+desktop session, and a failure (`Unable to connect to system bus`) over ssh, on
+a console or in a container. `user` needs no privilege at all.
+
+The remote must exist in the same installation: an application cannot be
+installed for the user from a remote that was only added system-wide.
+`validate` warns when the profile itself declares the remote in the other
+scope only.
+
+**Ids.** Each id is handed to `flatpak install` as written, so it may name an
+extension or runtime as well as an application — an OBS Studio plugin
+(`com.obsproject.Studio.Plugin.DroidCam`), a GTK theme — and may carry an
+architecture and branch (`ID//BRANCH`, `ID/ARCH/BRANCH`, with an optional
+leading `app/` or `runtime/`) to pick one of several. The runtime an
+application needs is installed with it; you do not list it.
+
+**Probe.** `flatpak list --system|--user --columns=application,arch,branch`:
+every installed ref of that installation, runtimes included, matched on the
+parts the id gives. An application installed for the user does not satisfy a
+step that declares it system-wide. No `probeCommand` is needed.
+
+**Timeout.** Per application, one hour by default: the first application of a
+run usually brings a platform runtime of more than a gigabyte with it.
+
+Flatpak itself has to be installed first — on Arch, with a `pacman-packages`
+step. Until it is, each item fails at once and says so. Declare the remote
+with `flatpak-remote`, or under `spec.sources`, rather than hiding it in a
+shell command where nothing verifies it.
 
 ---
 
@@ -1948,17 +2076,35 @@ distribution, and when the repository is named `options`.
   spec:
     remote: flathub               # required
     url: https://flathub.org/repo/flathub.flatpakrepo  # required
-    system: true                  # default: true; false adds the user remote
+    scope: system                 # system | user; default system
     checksum:
       algorithm: sha256
       value: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
 The descriptor is verified and only its local path is passed to
-`flatpak remote-add --if-not-exists`; the URL never reaches Flatpak. With
-`system: false`, Fluxion adds `--user`. The checksum is not optional here,
-unlike the other repository kinds, because the descriptor is what tells Flatpak
-which keys to trust. The remote name is the item key.
+`flatpak remote-add --if-not-exists`; the URL never reaches Flatpak. The
+checksum is not optional here, unlike the other repository kinds, because the
+descriptor is what tells Flatpak which keys to trust. The remote name is the
+item key.
+
+`scope` chooses the installation, as it does for
+[`flatpak-packages`](#flatpak-packages), and the two have to agree for a step
+to install from the remote:
+
+| `scope` | Command |
+|---|---|
+| `system` | `sudo flatpak remote-add --system --if-not-exists NAME FILE` |
+| `user` | `flatpak remote-add --user --if-not-exists NAME FILE` |
+
+`system: true | false` is the old spelling of the same field and is still read;
+`scope` wins, and the two contradicting each other is an error.
+
+The probe looks for the name in that installation only
+(`flatpak remotes --system|--user`). A remote that already exists under the
+name is left as it is, whatever it points at. On Arch and CachyOS the `flatpak`
+package preconfigures Flathub system-wide, so a system-scope `flathub` entry is
+usually satisfied the moment flatpak is installed.
 
 ---
 
@@ -2147,8 +2293,9 @@ source-setup work without mutating anything:
   or repositories, save interrupt state, or run shell commands.
 - Package, Flatpak, Cargo, and SDKMAN items are attempted independently within a
   step.
-- Source setup runs before the package steps that need it and fails before them
-  unless policy allows continuation.
+- A source setup runs just before the first package step that needs it; when
+  it fails, the steps that install from it are reported as failed without
+  running.
 - Sensitive environment values, sudo input, bearer tokens, URL credentials, and
   password-like text are redacted from rendered commands, events, failure text,
   and TUI state.

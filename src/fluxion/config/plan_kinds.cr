@@ -55,6 +55,7 @@ module Fluxion::Config
     ALL = [
       Kind.new("apt-packages", "Install packages with apt.", Category::Packages, PackageManager::Apt),
       Kind.new("aur-packages", "Install AUR packages with paru or yay.", Category::Packages),
+      Kind.new("aur-helper", "Make sure an AUR helper (paru or yay) is installed.", Category::Installer),
       Kind.new("cargo-packages", "Install crates with cargo.", Category::Packages, package_manager: PackageManager::Cargo),
       Kind.new("dnf-packages", "Install packages with dnf.", Category::Packages, PackageManager::Dnf),
       Kind.new("pacman-packages", "Install packages with pacman.", Category::Packages, PackageManager::Pacman),
@@ -78,9 +79,10 @@ module Fluxion::Config
       Kind.new("toolchain", "Install a language toolchain from its official installer script.", Category::Installer),
       Kind.new("oh-my-zsh", "Install Oh My Zsh at a pinned commit.", Category::Installer),
       Kind.new("default-shell", "Change the user's login shell.", Category::Installer),
-      # The repository kinds are also reachable through `spec.sources`. Having
-      # them as step kinds too lets a profile place a repository exactly where
-      # it is needed when the sources prelude runs too early.
+      # The repository kinds are also reachable through `spec.sources`, which
+      # sets each up before the first step that uses its manager. Having them
+      # as step kinds too lets a profile place a repository at one exact point
+      # of the run.
       Kind.new("apt-repository", "Add an apt repository, with its signing key.", Category::Installer),
       Kind.new("rpm-repository", "Add a dnf/yum repository, with its signing key.", Category::Installer),
       Kind.new("zypper-repository", "Add an openSUSE repository, with its signing key.", Category::Installer),
@@ -180,6 +182,7 @@ module Fluxion::Config
       "zypper-repository"  => "zypper-repository",
       "pacman-repository"  => "pacman-repository",
       "flatpak-remote"     => "flatpak-remote",
+      "aur-helper"         => "aur-helper",
       "shell-reload"       => "shell-reload",
       "assert"             => "assert",
       "manual"             => "manual",

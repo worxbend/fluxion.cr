@@ -41,6 +41,7 @@ module Fluxion
     SystemUpdate
     GpgKey
     ToolPackage
+    AurHelper
     # A package declared `state: absent`. Last, like every later addition:
     # the names are what state files hold, but the order is not worth
     # disturbing either.

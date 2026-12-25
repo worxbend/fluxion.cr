@@ -1,0 +1,25 @@
+# One name the AUR does not have, next to one it does. The typo is reported in
+# the helper's own words and the good package is still installed.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-aur-package-not-found
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: aur
+      steps:
+        - name: helper
+          kind: aur-helper
+          spec:
+            helper: paru
+
+        - name: aur-tools
+          kind: aur-packages
+          spec:
+            packageManager: paru
+            packages:
+              - fluxion-e2e-no-such-aur-package
+              - shellcheck-bin

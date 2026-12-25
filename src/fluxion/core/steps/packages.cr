@@ -46,19 +46,26 @@ module Fluxion
     getter packages : Array(String)
     getter actions : Array(PackageAction)
 
-    # How long one install command may run, when the profile says. Nil leaves
-    # it to the executor, whose default depends on the manager.
+    # How long one install command may run, when the profile says
+    # (`spec.timeout`). Nil leaves it to `#install_timeout`'s default for the
+    # manager.
     getter timeout : Time::Span?
+
+    # A repository package is a download and an unpack. An AUR package is a
+    # build: a Rust or C++ program from source, or a `-git` package that
+    # clones first, routinely takes longer than ten minutes, and the item
+    # was then killed and reported failed with most of the work done.
+    AUR_TIMEOUT = 2.hours
 
     def initialize(
       name : String,
       @package_manager : PackageManager,
       @packages : Array(String),
       @actions : Array(PackageAction) = [] of PackageAction,
-      @timeout : Time::Span? = nil,
       description : String? = nil,
       continue_on_error : Bool = true,
       probe_command : String? = nil,
+      @timeout : Time::Span? = nil,
     )
       super(name, description, continue_on_error, probe_command)
     end
@@ -69,16 +76,25 @@ module Fluxion
 
     # How long a command that installs one package may run.
     def install_timeout : Time::Span
-      @timeout || (@package_manager.pacman? ? PACMAN_TIMEOUT : DEFAULT_TIMEOUT)
+      @timeout || default_install_timeout
+    end
+
+    private def default_install_timeout : Time::Span
+      return AUR_TIMEOUT if @package_manager.aur?
+      @package_manager.pacman? ? PACMAN_TIMEOUT : DEFAULT_TIMEOUT
     end
 
     # How long a command that installs `count` packages together may run.
     #
-    # The batch does the work the per-package commands would have done, so
-    # without a declared timeout it gets their allowances added up — but
+    # An AUR helper builds its packages one after another, so the batch gets
+    # one package's time per member, declared or not.
+    #
+    # For a repository manager the batch is one transaction. Without a
+    # declared timeout it gets the per-package allowances added up — but
     # never less than a single package would have had. A declared timeout is
     # the profile's word on how long a transaction may take, and is used as is.
     def batch_timeout(count : Int32) : Time::Span
+      return install_timeout * count if @package_manager.aur?
       @timeout || {install_timeout, DEFAULT_TIMEOUT * count}.max
     end
 
@@ -98,6 +114,12 @@ module Fluxion
 
     def item_package_manager : PackageManager?
       @package_manager
+    end
+
+    # A guess, and a good one for the commands other kinds ask for: the
+    # `flatpak`, `paru` and `git` packages install the commands of those names.
+    def provided_commands : Array(String)
+      @packages
     end
 
     def items : Array(ItemRef)
@@ -123,12 +145,93 @@ module Fluxion
     end
   end
 
+  # Which Flatpak installation a remote or an application belongs to.
+  #
+  # Flatpak keeps two, with separate remotes and separate applications: the
+  # system-wide one under /var/lib/flatpak and one per user under
+  # ~/.local/share/flatpak. Left to itself the CLI picks the system one, asks
+  # which is meant when a remote of the same name exists in both, and changes
+  # the system one through a polkit prompt — none of which an unattended run
+  # can rely on. So every flatpak command Fluxion builds names its scope, and
+  # a system-scope change runs through sudo like any other privileged command.
+  enum FlatpakScope
+    System
+    User
+
+    def self.from_config?(value : String?) : self?
+      return unless value
+      case value.strip.downcase
+      when "system" then System
+      when "user"   then User
+      end
+    end
+
+    def config_name : String
+      to_s.downcase
+    end
+
+    # The option that selects this installation: `--system` or `--user`.
+    def flag : String
+      "--#{config_name}"
+    end
+
+    # Argv for a flatpak subcommand that changes this installation. The leading
+    # "sudo" is the usual marker the shell runner rewrites.
+    def mutating_argv(arguments : Array(String)) : Array(String)
+      prefix = system? ? ["sudo", "flatpak"] : ["flatpak"]
+      prefix + arguments
+    end
+
+    def to_s(io : IO) : Nil
+      io << config_name
+    end
+  end
+
+  # One ref a `flatpak-packages` step installs, as the profile wrote it.
+  #
+  # Usually a bare id (`org.mozilla.firefox`). Flatpak also accepts a branch
+  # (`org.freedesktop.Platform//24.08`), an architecture, and a leading `app/`
+  # or `runtime/`; those are needed to pick one of several branches of a
+  # runtime. Install is handed the reference untouched, but the installed list
+  # prints the id and the branch in separate columns, so asking it for the
+  # whole string never matched and such an item read as missing for ever.
+  struct FlatpakRef
+    getter id : String
+    getter arch : String?
+    getter branch : String?
+
+    def initialize(@id : String, @arch : String? = nil, @branch : String? = nil)
+    end
+
+    def self.parse(reference : String) : self
+      parts = reference.split('/')
+      parts.shift if parts.size > 1 && parts.first.in?("app", "runtime")
+      new(parts[0], parts[1]?.presence, parts[2]?.presence)
+    end
+
+    # Whether an installed ref with this id, architecture and branch is the
+    # one the profile asked for. A part the profile left out matches any.
+    def matches?(id : String, arch : String?, branch : String?) : Bool
+      return false unless id == @id
+      return false if @arch && arch != @arch
+      return false if @branch && branch != @branch
+      true
+    end
+  end
+
   # `type: flatpak` — install Flatpak applications from a remote.
   class FlatpakStep < Step
     DEFAULT_REMOTE = "flathub"
 
+    # Per application. The first one of a run usually brings its runtime
+    # along — the GNOME or KDE platform plus GL drivers, well over a gigabyte —
+    # which a slow link does not finish in the fifteen minutes this used to be.
+    DEFAULT_TIMEOUT = 1.hour
+
     getter remote : String
     getter app_ids : Array(String)
+    getter scope : FlatpakScope
+    getter timeout : Time::Span
 
     def initialize(
       name : String,
@@ -137,6 +240,8 @@ module Fluxion
       description : String? = nil,
       continue_on_error : Bool = true,
       probe_command : String? = nil,
+      @scope : FlatpakScope = FlatpakScope::System,
+      @timeout : Time::Span = DEFAULT_TIMEOUT,
     )
       super(name, description, continue_on_error, probe_command)
     end
@@ -157,12 +262,17 @@ module Fluxion
       PackageManager::Flatpak
     end
 
+    # The scope is part of the tag so that moving a step from one installation
+    # to the other changes the phase fingerprint and the phase runs again. The
+    # system tag stays the bare word it was before scopes existed, so a profile
+    # that never mentions one fingerprints as it always did.
     def items : Array(ItemRef)
-      @app_ids.map { |app_id| item(app_id, "flatpak") }
+      tag = @scope.system? ? "flatpak" : "flatpak-#{@scope}"
+      @app_ids.map { |app_id| item(app_id, tag) }
     end
 
     def summary : String
-      "#{Text.pluralize(@app_ids.size, "flatpak app")} from #{@remote}"
+      "#{Text.pluralize(@app_ids.size, "flatpak app")} from #{@remote} (#{@scope})"
     end
   end
 

@@ -1,0 +1,20 @@
+# An aur-packages step on a machine with no helper, and no aur-helper step to
+# provide one: the run has to say what is missing and how to fix it.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-aur-helper-missing
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: aur
+      steps:
+        - name: aur-tools
+          kind: aur-packages
+          spec:
+            packageManager: paru
+            packages:
+              - shellcheck-bin
+              - tty-clock-git

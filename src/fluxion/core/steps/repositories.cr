@@ -313,15 +313,15 @@ module Fluxion
     getter url : String
     getter checksum : Checksum
 
-    # System remote (default) or `--user`.
-    getter? system : Bool
+    # The installation the remote is added to.
+    getter scope : FlatpakScope
 
     def initialize(
       name : String,
       @remote : String,
       @url : String,
       @checksum : Checksum,
-      @system : Bool = true,
+      @scope : FlatpakScope = FlatpakScope::System,
       description : String? = nil,
       continue_on_error : Bool = false,
       probe_command : String? = nil,
@@ -341,12 +341,13 @@ module Fluxion
       ["flatpak"]
     end
 
+    # Scoped like `FlatpakStep#items`, and for the same reason.
     def items : Array(ItemRef)
-      [item(@remote, "flatpak-remote")]
+      [item(@remote, @scope.system? ? "flatpak-remote" : "flatpak-remote-#{@scope}")]
     end
 
     def summary : String
-      "flatpak remote #{@remote}#{" (user)" unless @system}"
+      "flatpak remote #{@remote} (#{@scope})"
     end
   end
 

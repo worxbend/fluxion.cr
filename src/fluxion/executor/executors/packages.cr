@@ -50,6 +50,10 @@ module Fluxion::Executor
     # One package on its own: the path a list of one takes, and the one every
     # package takes after a batch failed.
     def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      if failure = missing_helper(step, item, runner)
+        return failure
+      end
+
       started = Time.instant
       command = commands(step, item).first?
       return StepResult::Success.new(item.key) unless command
@@ -63,6 +67,19 @@ module Fluxion::Executor
       return StepResult::Success.new(item.key, Time.instant - started) if command.success?(result.exit_code)
 
       StepResult::Failure.new(item.key, failure_message(command, result), result.exit_code, Time.instant - started)
+    end
+
+    # An AUR helper is not part of the distribution, so the step that needs it
+    # can run on a machine that does not have it yet. Left to the process
+    # launcher that read as "Failed to start process" with exit 127, once for
+    # the batch and once more per package, and said nothing about the fix.
+    private def missing_helper(step : Step, item : StepItem, runner : ShellRunner) : StepResult::Failure?
+      manager = step.as(PackagesStep).package_manager
+      return if !manager.aur? || runner.command_exists?(manager.command)
+
+      StepResult::Failure.new(item.key,
+        "#{manager.command} is not on PATH; add a step of kind aur-helper " \
+        "(spec.helper: #{manager.command}) before this one", MissingCommand::EXIT_CODE)
     end
 
     # Packages batch; pre-install actions never do, since they have to finish
@@ -107,17 +124,43 @@ module Fluxion::Executor
     end
   end
 
+  # The exit code a shell uses for a command it could not find, reused for a
+  # step that is refused because its tool is not installed.
+  module MissingCommand
+    EXIT_CODE = 127
+  end
+
   # `flatpak` — install applications from a remote.
   class FlatpakExecutor < StepExecutor
-    INSTALL_TIMEOUT = 15.minutes
-
     def supports?(step : Step) : Bool
       step.is_a?(FlatpakStep)
     end
 
+    # `-y` answers flatpak's questions; `--noninteractive` also stops it
+    # drawing a progress table with cursor movement, which is noise in a log
+    # and in the TUI's output pane.
     def commands(step : Step, item : StepItem) : Array(Command)
-      remote = step.as(FlatpakStep).remote
-      [Command.new(["flatpak", "install", "-y", remote, item.key], timeout: INSTALL_TIMEOUT)]
+      flatpak = step.as(FlatpakStep)
+      argv = flatpak.scope.mutating_argv(
+        ["install", flatpak.scope.flag, "--noninteractive", "-y", flatpak.remote, item.key])
+      [Command.new(argv, timeout: flatpak.timeout)]
+    end
+
+    def execute(step : Step, item : StepItem, runner : ShellRunner, &sink : String ->) : StepResult
+      return FlatpakCommand.missing(item) unless runner.command_exists?(FlatpakCommand::NAME)
+      run_commands(step, item, runner) { |line| sink.call(line) }
+    end
+  end
+
+  # What the two flatpak kinds say when flatpak itself is not installed, which
+  # on Arch it is not until the profile installs it.
+  module FlatpakCommand
+    NAME = "flatpak"
+
+    def self.missing(item : StepItem) : StepResult::Failure
+      StepResult::Failure.new(item.key,
+        "flatpak is not on PATH; install it in an earlier step " \
+        "(for example kind: pacman-packages, packages: [flatpak])", MissingCommand::EXIT_CODE)
     end
   end
 

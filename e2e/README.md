@@ -93,6 +93,7 @@ available. Everything is optional:
 | `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply drift`. |
 | `APPLY_ARGS` | empty | Extra arguments for every `apply`, e.g. `--yes` or `--phase base`. |
 | `TIMEOUT` | `900` | Seconds for the whole scenario. |
+| `HEAVY` | `0` | `1` for a scenario that downloads gigabytes. A plain `./dev e2e` leaves it out; it runs when named (`./dev e2e example-arch-apply`) or with `FLUXION_E2E_HEAVY=1`. |
 | `EXPECT_VALIDATE_EXIT` | `0` | |
 | `EXPECT_DRYRUN_EXIT` | `0` | |
 | `EXPECT_APPLY_EXIT` | `0` | |
@@ -254,6 +255,49 @@ Things that will otherwise surprise you:
   present.
 - **The network.** Packages come from the real mirrors. Downloads are cached
   across runs, so only the first run of a new package pays for it.
+
+## The AUR and Flatpak in a container
+
+Both work in the plain container, with some limits worth knowing before
+writing a scenario for them.
+
+**AUR.** The image has no helper. A profile gets one with an `aur-helper`
+step: from the `cachyos` repository on CachyOS, and built from the AUR with
+makepkg under `--os arch`, which exercises the other path. Builds run as
+`tester`, never as root. Use small packages — `shellcheck-bin` (a repacked
+binary) and `tty-clock-git` (cloned and compiled) are in use — and expect a
+scenario to take a minute or two. `sudo` is passwordless here, so what the
+helpers do when a password would be needed is not covered by any scenario; it
+was checked by hand on a pty and is pinned by the argv specs in
+`spec/core/package_manager_spec.cr`.
+
+**Flatpak.** What works without privileges or a system bus:
+
+- `flatpak remote-add`, `install`, `list`, `remotes` and `info` with `--user`;
+- the same with `--system` through `sudo`.
+
+What does not:
+
+- A system-scope change *without* sudo. It needs the system bus and polkit,
+  and fails with "Unable to connect to system bus". That is the reason Fluxion
+  uses sudo for system scope, but the polkit path itself — a prompt on a
+  desktop session — cannot be reproduced here.
+- Running an application: `flatpak run` needs bubblewrap, which needs user
+  namespaces Docker does not grant. Installs print three `bwrap: No
+  permissions to create a new namespace` lines for the same reason — the
+  post-install triggers do not run — and still succeed. Scenarios assert on
+  what is installed, never on running it.
+- A real application from Flathub is too big for the default suite: the
+  smallest one brings a platform runtime of more than a gigabyte.
+  `flatpak-scopes` builds a repository of its own instead (`flatpak
+  build-export`, an application and a runtime of a few hundred bytes), which
+  goes through the same install, dependency and listing code. Real Flathub is
+  used for the remote descriptor and for one tiny runtime extension
+  (`org.gtk.Gtk3theme.Adwaita-dark`); `example-arch-apply` (`HEAVY=1`)
+  installs real applications.
+- On Arch the `flatpak` package preconfigures Flathub system-wide, so a
+  scenario that wants to see a system remote *added* has to name it something
+  else.
 
 ## Where the logs go
 

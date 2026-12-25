@@ -1490,6 +1490,14 @@ unprivileged script directly: the first Ctrl-C lets the current item finish
 and stops before the next, the second stops the running command the way a
 timeout would, and a third exits at once.
 
+It also means the script cannot read the terminal. One that tries — a `sudo`
+of its own with no credential cached, `ssh` asking for a passphrase — is
+stopped by the kernel; Fluxion ends it within seconds and the item fails with
+exit code 149 and that explanation, rather than waiting out its timeout. A
+`sudo` written in the script is seen beforehand and the password asked for
+once, up front; `sudo: true` or `policy.requireSudo: true` covers one that is
+not. See [privileges.md](privileges.md#a-prompt-nobody-saw-coming).
+
 A failed item prints the command, its exit code and the last 20 lines it wrote,
 with a count of what was left out. `apply --show-output` prints every line as it
 arrives.

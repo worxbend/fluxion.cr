@@ -168,13 +168,20 @@ path under a root-owned system directory with no group- or other-writable
 ancestor, because a writable parent means the file can be swapped.
 
 The password is asked for once, before the run, by `Executor::SudoSession`:
-`RootRequirement` reads from the executors' own commands whether any selected
-step needs root, sudo itself does the asking, and a background fiber renews
-the cached credential until the run ends. `ProcessStopper` is the other half:
-a command given up on is interrupted, then terminated, then killed, as a
-whole process tree read from `/proc`, with root-owned members reached through
-`sudo -n kill`. [privileges.md](privileges.md) is the user-facing account of
-both, including why a process group was not the answer.
+`RootRequirement` reads whether any selected step still has work that needs
+root — from the executors' own commands, from the scripts and delegated-tool
+configs a step names, and from the same probe-or-state answer the
+orchestrator skips by (`Orchestrator#pending`) — sudo itself does the asking,
+and a background fiber renews the cached credential until the run ends.
+`ProcessStopper` is the other half: a command given up on is interrupted,
+then terminated, then killed, as a whole process tree read from `/proc`, with
+root-owned members reached through `sudo -n kill`. An unprivileged command
+also leads a process group of its own (`ProcessGroup`), which finds the
+children a walk from the pid no longer can and keeps the terminal's Ctrl-C
+for Fluxion to act on; `sudo` stays in the foreground group. A command the
+kernel stops for reading the terminal from that background group is noticed
+by `SystemShellRunner` and ended with the reason.
+[privileges.md](privileges.md) is the user-facing account of all of it.
 
 **Privileged installs.** Staged under a root-owned anchor, digest re-verified
 *there*, then moved into place. A world-writable temp directory is exactly

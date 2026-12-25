@@ -318,10 +318,10 @@ step: from the `cachyos` repository on CachyOS, and built from the AUR with
 makepkg under `--os arch`, which exercises the other path. Builds run as
 `tester`, never as root. Use small packages — `shellcheck-bin` (a repacked
 binary) and `tty-clock-git` (cloned and compiled) are in use — and expect a
-scenario to take a minute or two. `sudo` is passwordless here, so what the
-helpers do when a password would be needed is not covered by any scenario; it
-was checked by hand on a pty and is pinned by the argv specs in
-`spec/core/package_manager_spec.cr`.
+scenario to take a minute or two. `sudo` is passwordless in those scenarios;
+what a helper does when sudo wants a password — it calls `sudo pacman`
+itself, and has to find the run's session alive — is
+`password-sudo-whole-workstation`.
 
 **Flatpak.** What works without privileges or a system bus:
 

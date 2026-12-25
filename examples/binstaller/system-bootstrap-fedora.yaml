@@ -3,21 +3,44 @@ kind: BinaryDistributionProfile
 
 # The binaries this profile installs. binstaller owns download,
 # verification and install; Fluxion points at this file and runs it.
+# Checked against the real tool: `binstaller plan --config <this file>`.
+
+metadata:
+  name: system-bootstrap-fedora-binaries
 
 spec:
   policy:
-    # strict rejects latest-URLs, missing checksums, sudo symlinks and tar.xz.
+    # strict rejects latest-URLs, missing checksums, sudo symlinks and tar.xz,
+    # and requires every installDir to be inside appsDir.
     mode: strict
     appsDir: "${HOME}/.apps"
     allowSudoSymlinks: false
+
+  # One entry per tool; `${version}` in a URL is the value named here.
+  versions:
+    yazi: "v26.5.6"
+    zig: "0.15.2"
+    helm: "v4.2.3"
+    kubectl: "v1.36.3"
+    kustomize: "v5.8.1"
+    minikube: "v1.38.1"
+    kind: "v0.31.0"
+    zellij: "v0.44.1"
+    neovide: "0.16.2"
+    neovim: "v0.12.4"
+    lazygit: "v0.61.0"
+    jujutsu: "v0.40.0"
+    xplr: "v1.1.0"
 
   plan:
     - name: yazi
       kind: binary-tool
       spec:
-        installDir: "~/.apps/yazi/bin"
+        versionRef: yazi
+        installDir: ${appsDir}/yazi/bin
         download:
-          url: "https://github.com/sxyazi/yazi/releases/download/v26.5.6/yazi-x86_64-unknown-linux-gnu.zip"
+          url: "https://github.com/sxyazi/yazi/releases/download/${version}/yazi-x86_64-unknown-linux-gnu.zip"
+          filename: yazi-x86_64-unknown-linux-gnu.zip
           checksum:
             algorithm: sha256
             value: "1c9096f0a83b8102c194385f644cdeff93cc8269426163c9d033041ebd537bd2"
@@ -29,13 +52,16 @@ spec:
                   to: yazi
         executables:
           - path: yazi
+            mode: "0755"
 
     - name: zig
       kind: binary-tool
       spec:
-        installDir: "~/.apps/zig/bin"
+        versionRef: zig
+        installDir: ${appsDir}/zig/bin
         download:
-          url: "https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz"
+          url: "https://ziglang.org/download/${version}/zig-x86_64-linux-${version}.tar.xz"
+          filename: zig-x86_64-linux.tar.xz
           checksum:
             algorithm: sha256
             value: "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239"
@@ -47,13 +73,16 @@ spec:
                   to: zig
         executables:
           - path: zig
+            mode: "0755"
 
     - name: helm
       kind: binary-tool
       spec:
-        installDir: "~/.apps/helm/bin"
+        versionRef: helm
+        installDir: ${appsDir}/helm/bin
         download:
-          url: "https://get.helm.sh/helm-v4.2.3-linux-amd64.tar.gz"
+          url: "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz"
+          filename: helm-linux-amd64.tar.gz
           checksum:
             algorithm: sha256
             value: "e9b88b4ee95b18c706839c28d3a0220e5bc470e9cd9262410c90793c45ff8b7c"
@@ -65,25 +94,31 @@ spec:
                   to: helm
         executables:
           - path: helm
+            mode: "0755"
 
     - name: kubectl
       kind: binary-tool
       spec:
-        installDir: "~/.apps/kubectl/bin"
+        versionRef: kubectl
+        installDir: ${appsDir}/kubectl/bin
         download:
-          url: "https://dl.k8s.io/release/v1.36.3/bin/linux/amd64/kubectl"
+          url: "https://dl.k8s.io/release/${version}/bin/linux/amd64/kubectl"
+          filename: kubectl
           checksum:
             algorithm: sha256
             value: "ebbd080e7c2e275093b55915722043257eb24004363e20acb3c4d71919f88336"
         executables:
           - path: kubectl
+            mode: "0755"
 
     - name: kustomize
       kind: binary-tool
       spec:
-        installDir: "~/.apps/kustomize/bin"
+        versionRef: kustomize
+        installDir: ${appsDir}/kustomize/bin
         download:
-          url: "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.1/kustomize_v5.8.1_linux_amd64.tar.gz"
+          url: "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${version}/kustomize_${version}_linux_amd64.tar.gz"
+          filename: kustomize_linux_amd64.tar.gz
           checksum:
             algorithm: sha256
             value: "029a7f0f4e1932c52a0476cf02a0fd855c0bb85694b82c338fc648dcb53a819d"
@@ -95,37 +130,46 @@ spec:
                   to: kustomize
         executables:
           - path: kustomize
+            mode: "0755"
 
     - name: minikube
       kind: binary-tool
       spec:
-        installDir: "~/.apps/minikube/bin"
+        versionRef: minikube
+        installDir: ${appsDir}/minikube/bin
         download:
-          url: "https://storage.googleapis.com/minikube/releases/v1.38.1/minikube-linux-amd64"
+          url: "https://storage.googleapis.com/minikube/releases/${version}/minikube-linux-amd64"
+          filename: minikube-linux-amd64
           checksum:
             algorithm: sha256
             value: "099477eaf248bcb5bcea8ce78a2898e93ac01461c35189da1848c3de82ecd22e"
         executables:
           - path: minikube
+            mode: "0755"
 
     - name: kind
       kind: binary-tool
       spec:
-        installDir: "~/.apps/kind/bin"
+        versionRef: kind
+        installDir: ${appsDir}/kind/bin
         download:
-          url: "https://kind.sigs.k8s.io/dl/v0.31.0/kind-linux-amd64"
+          url: "https://kind.sigs.k8s.io/dl/${version}/kind-linux-amd64"
+          filename: kind-linux-amd64
           checksum:
             algorithm: sha256
             value: "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa"
         executables:
           - path: kind
+            mode: "0755"
 
     - name: zellij
       kind: binary-tool
       spec:
-        installDir: "~/.apps/zellij/bin"
+        versionRef: zellij
+        installDir: ${appsDir}/zellij/bin
         download:
-          url: "https://github.com/zellij-org/zellij/releases/download/v0.44.1/zellij-x86_64-unknown-linux-musl.tar.gz"
+          url: "https://github.com/zellij-org/zellij/releases/download/${version}/zellij-x86_64-unknown-linux-musl.tar.gz"
+          filename: zellij-x86_64-unknown-linux-musl.tar.gz
           checksum:
             algorithm: sha256
             value: "669825021d529fca5d939888263c9d2a90762145191fa07581a15250e8af2b49"
@@ -137,25 +181,31 @@ spec:
                   to: zellij
         executables:
           - path: zellij
+            mode: "0755"
 
     - name: neovide
       kind: binary-tool
       spec:
-        installDir: "~/.apps/neovide/bin"
+        versionRef: neovide
+        installDir: ${appsDir}/neovide/bin
         download:
-          url: "https://github.com/neovide/neovide/releases/download/0.16.2/neovide.AppImage"
+          url: "https://github.com/neovide/neovide/releases/download/${version}/neovide.AppImage"
+          filename: neovide.AppImage
           checksum:
             algorithm: sha256
             value: "ef617c743d7425267ac3ae2f1761ac8fc801683bd3e013758eb68247a53c6812"
         executables:
           - path: neovide
+            mode: "0755"
 
     - name: neovim
       kind: binary-tool
       spec:
-        installDir: "~/.apps/neovim/bin"
+        versionRef: neovim
+        installDir: ${appsDir}/neovim/bin
         download:
-          url: "https://github.com/neovim/neovim/releases/download/v0.12.4/nvim-linux-x86_64.tar.gz"
+          url: "https://github.com/neovim/neovim/releases/download/${version}/nvim-linux-x86_64.tar.gz"
+          filename: nvim-linux-x86_64.tar.gz
           checksum:
             algorithm: sha256
             value: "012bf3fcac5ade43914df3f174668bf64d05e049a4f032a388c027b1ebd78628"
@@ -167,13 +217,16 @@ spec:
                   to: nvim
         executables:
           - path: nvim
+            mode: "0755"
 
     - name: lazygit
       kind: binary-tool
       spec:
-        installDir: "~/.apps/lazygit/bin"
+        versionRef: lazygit
+        installDir: ${appsDir}/lazygit/bin
         download:
-          url: "https://github.com/jesseduffield/lazygit/releases/download/v0.61.0/lazygit_0.61.0_linux_x86_64.tar.gz"
+          url: "https://github.com/jesseduffield/lazygit/releases/download/${version}/lazygit_0.61.0_linux_x86_64.tar.gz"
+          filename: lazygit_0.61.0_linux_x86_64.tar.gz
           checksum:
             algorithm: sha256
             value: "4a9702b346283a23a6919c9424617e14788ac00e9cd3c9be266bac48cc6de8eb"
@@ -185,13 +238,16 @@ spec:
                   to: lazygit
         executables:
           - path: lazygit
+            mode: "0755"
 
     - name: jujutsu
       kind: binary-tool
       spec:
-        installDir: "~/.apps/jujutsu/bin"
+        versionRef: jujutsu
+        installDir: ${appsDir}/jujutsu/bin
         download:
-          url: "https://github.com/jj-vcs/jj/releases/download/v0.40.0/jj-v0.40.0-x86_64-unknown-linux-musl.tar.gz"
+          url: "https://github.com/jj-vcs/jj/releases/download/${version}/jj-${version}-x86_64-unknown-linux-musl.tar.gz"
+          filename: jj-x86_64-unknown-linux-musl.tar.gz
           checksum:
             algorithm: sha256
             value: "5c8979f46873e052f59bdd9535636dca6e6f9f70571b73f6d63c3b92acfaa037"
@@ -203,13 +259,16 @@ spec:
                   to: jj
         executables:
           - path: jj
+            mode: "0755"
 
     - name: xplr
       kind: binary-tool
       spec:
-        installDir: "~/.apps/xplr/bin"
+        versionRef: xplr
+        installDir: ${appsDir}/xplr/bin
         download:
-          url: "https://github.com/sayanarijit/xplr/releases/download/v1.1.0/xplr-linux.tar.gz"
+          url: "https://github.com/sayanarijit/xplr/releases/download/${version}/xplr-linux.tar.gz"
+          filename: xplr-linux.tar.gz
           checksum:
             algorithm: sha256
             value: "0ad6f8942ee8b6287945752242fc3f115d8f7aa32f859e8083c4df607f29831a"
@@ -221,3 +280,4 @@ spec:
                   to: xplr
         executables:
           - path: xplr
+            mode: "0755"

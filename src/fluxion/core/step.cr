@@ -110,6 +110,17 @@ module Fluxion
       nil
     end
 
+    # True when this step installs with a distribution's own package manager
+    # and `host` is known to be a different distribution — dnf on Arch. An
+    # unidentified host is never foreign: there is nothing to compare against.
+    def foreign_to?(host : HostFacts) : Bool
+      manager = item_package_manager
+      distribution = host.distribution
+      return false unless manager && distribution
+      return false unless Distribution.values.any?(&.package_managers.includes?(manager))
+      !distribution.package_managers.includes?(manager)
+    end
+
     # Executables this step needs on PATH before it can do anything.
     #
     # Answered by the step because the step is what knows: `doctor` asks every

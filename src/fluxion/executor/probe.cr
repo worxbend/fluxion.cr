@@ -53,6 +53,7 @@ module Fluxion::Executor
     def self.default : self
       new([
         PackageProbe.new,
+        PackageRemovalProbe.new,
         ToolPackageProbe.new,
         SdkmanProbe.new,
         FlatpakProbe.new,

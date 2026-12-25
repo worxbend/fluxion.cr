@@ -1,0 +1,42 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-when-hardware-facts
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: hardware
+      steps:
+        # The owner's shell scripts do this with `lspci | grep -i amd`.
+        - name: amd-gpu-tools
+          kind: pacman-packages
+          when:
+            gpu: amd
+          spec:
+            packages: [radeontop]
+        - name: intel-gpu-tools
+          kind: pacman-packages
+          when:
+            gpu: intel
+          spec:
+            packages: [intel-media-driver]
+        - name: nvidia-gpu-tools
+          kind: pacman-packages
+          when:
+            gpu: nvidia
+          spec:
+            packages: [nvtop]
+        - name: laptop-power
+          kind: pacman-packages
+          when:
+            chassis: laptop
+          spec:
+            packages: [power-profiles-daemon]
+        - name: headless
+          kind: pacman-packages
+          when:
+            gpu: none
+          spec:
+            packages: [tmux]

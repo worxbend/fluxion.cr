@@ -122,4 +122,94 @@ describe Fluxion::Matcher do
     Fluxion::Matcher.of("fedora").to_s.should eq("fedora")
     Fluxion::Matcher.new(%w[a b]).to_s.should eq("one of [a, b]")
   end
+
+  describe "distribution" do
+    cachyos = facts(distribution: Fluxion::Distribution::Arch, family: Fluxion::OsFamily::Arch,
+      distribution_id: "cachyos")
+    arch = facts(distribution: Fluxion::Distribution::Arch, family: Fluxion::OsFamily::Arch,
+      distribution_id: "arch")
+
+    it "matches a derivative by its own os-release ID" do
+      # The ID used to be consulted only for an unmapped distribution, so on
+      # CachyOS the compared value was always `arch` and this never matched.
+      condition = Fluxion::Condition.new(distribution: Fluxion::Matcher.of("cachyos"))
+      condition.matches?(cachyos) { false }.should be_true
+      condition.matches?(arch) { false }.should be_false
+    end
+
+    it "still matches a derivative by the base it maps to" do
+      condition = Fluxion::Condition.new(distribution: Fluxion::Matcher.of("arch"))
+      condition.matches?(cachyos) { false }.should be_true
+      condition.matches?(arch) { false }.should be_true
+    end
+
+    it "names every name the host answers to in the skip reason" do
+      condition = Fluxion::Condition.new(distribution: Fluxion::Matcher.of("fedora"))
+      condition.unmet_reason(cachyos) { false }.should eq("distribution is cachyos (arch), needs fedora")
+      condition.unmet_reason(arch) { false }.should eq("distribution is arch, needs fedora")
+      condition.unmet_reason(facts) { false }.should eq("distribution is unknown, needs fedora")
+    end
+  end
+
+  describe "hardware and host facts" do
+    it "matches a gpu vendor when any adapter is from it" do
+      hybrid = facts(gpus: %w[intel nvidia])
+      Fluxion::Condition.new(gpu: Fluxion::Matcher.of("nvidia")).matches?(hybrid) { false }.should be_true
+      Fluxion::Condition.new(gpu: Fluxion::Matcher.of("amd")).unmet_reason(hybrid) { false }
+        .should eq("gpu is intel (nvidia), needs amd")
+    end
+
+    it "tells a machine with no gpu from one whose gpu is unknown" do
+      none = Fluxion::Condition.new(gpu: Fluxion::Matcher.of("none"))
+      none.matches?(facts(gpus: [] of String)) { false }.should be_true
+      # Undetected is not "none": guessing either way would be wrong on half
+      # the machines, so it matches nothing.
+      none.matches?(facts) { false }.should be_false
+      none.unmet_reason(facts) { false }.should eq("gpu is unknown, needs none")
+    end
+
+    it "matches hostname, chassis and virtualization" do
+      host = facts(hostname: "ThinkPad", chassis: "laptop", virtualization: "none")
+      Fluxion::Condition.new(hostname: Fluxion::Matcher.new(%w[thinkpad framework])).matches?(host) { false }.should be_true
+      Fluxion::Condition.new(chassis: Fluxion::Matcher.of("desktop")).matches?(host) { false }.should be_false
+      Fluxion::Condition.new(virtualization: Fluxion::Matcher.of("none")).matches?(host) { false }.should be_true
+    end
+  end
+
+  describe "environment" do
+    host = facts(environment: {"XDG_SESSION_TYPE" => "wayland", "EMPTY" => ""})
+
+    it "requires a variable to be set, and non-empty" do
+      set = Fluxion::Condition.new(environment: {"XDG_SESSION_TYPE" => nil.as(Fluxion::Matcher?)})
+      set.matches?(host) { false }.should be_true
+
+      Fluxion::Condition.new(environment: {"EMPTY" => nil.as(Fluxion::Matcher?)}).unmet_reason(host) { false }
+        .should eq("environment variable EMPTY is not set")
+      Fluxion::Condition.new(environment: {"NOPE" => nil.as(Fluxion::Matcher?)}).matches?(host) { false }.should be_false
+    end
+
+    it "compares the value when one is given" do
+      wayland = Fluxion::Condition.new(environment: {"XDG_SESSION_TYPE" => Fluxion::Matcher.of("wayland").as(Fluxion::Matcher?)})
+      x11 = Fluxion::Condition.new(environment: {"XDG_SESSION_TYPE" => Fluxion::Matcher.of("x11").as(Fluxion::Matcher?)})
+
+      wayland.matches?(host) { false }.should be_true
+      x11.unmet_reason(host) { false }.should eq("environment variable XDG_SESSION_TYPE is 'wayland', needs x11")
+    end
+
+    it "reads the facts it is handed, never the process environment" do
+      ENV["FLUXION_SPEC_CONDITION_ENV"] = "set"
+      begin
+        condition = Fluxion::Condition.new(environment: {"FLUXION_SPEC_CONDITION_ENV" => nil.as(Fluxion::Matcher?)})
+        condition.matches?(facts) { false }.should be_false
+      ensure
+        ENV.delete("FLUXION_SPEC_CONDITION_ENV")
+      end
+    end
+  end
+
+  it "knows whether its answer can change while a run is in progress" do
+    Fluxion::Condition.new(distribution: Fluxion::Matcher.of("arch")).depends_on_path?.should be_false
+    Fluxion::Condition.new(required_commands: ["paru"]).depends_on_path?.should be_true
+    Fluxion::Condition.new(branches: [Fluxion::Condition.new(any_commands: ["yay"])]).depends_on_path?.should be_true
+  end
 end

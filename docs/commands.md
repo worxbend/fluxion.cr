@@ -17,13 +17,26 @@ fluxion apply                    # do it
 ## Global options
 
 ```text
--c, --config=FILE   Profile path [default: ~/.config/fluxion/default.yaml]
+-c, --config=PATH   Profile file or directory; repeat to add overlays
+                    [default: ~/.config/fluxion/default.yaml]
     --no-tui        Plain stdout instead of the terminal UI
 -v, --verbose       More detail, including backtraces on unexpected errors
     --color         Force colour
     --no-color      Disable colour
 -h, --help          Help for a command
 -V, --version       Version
+```
+
+`-c` takes a file, which may hold several `---` documents, or a directory,
+which stands for every `*.yaml` and `*.yml` file directly inside it in name
+order. Given more than once, all of it is read. However many files that is,
+it is one profile: exactly one `WorkstationProfile`, with every
+`ProfileOverlay` merged into it. [Composition](config-schema.md#composition-several-files-one-profile)
+has the rules, and [`render`](#render) shows the result.
+
+```bash
+fluxion plan -c ~/dotfiles/fluxion/                    # a directory
+fluxion plan -c base.yaml -c work-laptop.yaml          # a base and an overlay
 ```
 
 Colour is decided from whether stdout is a terminal, honouring `NO_COLOR` and
@@ -82,6 +95,7 @@ fluxion apply --from-phase development --skip-already-installed
 --probe-only              Probe and report, install nothing
 --show-output             Echo each command's own output
 --profile=NAME            State profile name [default: default]
+--allow-foreign-steps     Run steps whose package manager this host does not use
 ```
 
 With a real terminal on both ends, `apply` opens the selector first — see
@@ -93,6 +107,13 @@ account for the steps that must not be root-owned.
 
 Items marked `confirm` need `--yes`. Fluxion does not prompt for them in
 either mode — a run that waits for input is a run that hangs unattended.
+
+`apply` also refuses a profile written for another distribution: if a step
+that is selected on this host installs with a distribution package manager the
+host does not have (a `dnf-packages` step on Arch), nothing runs, the steps are
+named, and the exit code is 3. Guard those steps with
+`when: {distribution: ...}`, or pass `--allow-foreign-steps` to run them
+anyway. `dry-run` still previews such a profile.
 
 The first Ctrl-C asks for a clean stop at the next item boundary and records
 where to resume; the second exits immediately.
@@ -220,6 +241,59 @@ fluxion plan --format json | jq '.phases[].name'
 --format=FORMAT   text (default), table, tree, json
 ```
 
+The plan is of the profile as Fluxion reads it: steps written in shorthand
+appear under their generated names, overlays have been merged in, and what a
+`when`, an `enabled: false` or an unmatched overlay left out is listed under
+"Skipped entries" with the reason. A package declared `state: absent` is
+listed as `remove NAME`.
+
+## `render`
+
+The profile as one document: every file read, overlays merged, shorthand
+expanded.
+
+```bash
+fluxion render -c ~/.config/fluxion/
+fluxion render -c base.yaml -c laptop.yaml > merged.yaml
+```
+
+```text
+--no-origins   Leave out the leading comment
+```
+
+The output is a single long-form `WorkstationProfile` and is itself a valid
+profile — `fluxion plan -c merged.yaml` plans the same steps. It starts with a
+comment naming each document that was read, the overlays this machine skipped
+and why, and the document every step came from:
+
+```text
+# Composed by fluxion render from:
+#   base.yaml  WorkstationProfile workstation
+#   laptop.yaml  ProfileOverlay laptop — skipped: when.chassis is desktop, needs laptop
+# Steps:
+#   packages/cli  (base.yaml)
+```
+
+Variables are not substituted: the output is the profile, not one machine's
+reading of it, and a `${NPM_TOKEN}` stays a reference. The document is printed
+even when it has errors — they follow on stderr and the exit code is 3 —
+because seeing what a broken composition came to is the quickest way to find
+out why.
+
+## `schema`
+
+The JSON Schema for profile files, for editor completion and inline
+validation.
+
+```bash
+fluxion schema > ~/.config/fluxion/fluxion.schema.json
+```
+
+Takes no config file. The schema is generated from the tables the strict
+parser enforces, so it accepts and rejects the same keys `validate` does;
+[Editor support](config-schema.md#editor-support) has the modeline that makes
+an editor use it.
+
 ## `status`
 
 What is installed, missing, unknown, or drifted.
@@ -288,6 +362,12 @@ Checks the config, host detection, the state directory, `sudo`, every command
 the profile's steps require, configured shells, and that each delegated
 installer config exists. Any failing check exits 5.
 
+The host checks include the facts `when` rules match against — hostname, GPU
+vendor, chassis, virtualization — as [`fluxion facts`](#facts) prints them.
+`target os` fails when a selected step needs a package manager this host's
+distribution does not have, and warns when the declared target merely differs
+from the host.
+
 A delegated config that is missing is a warning rather than a failure: one is
 routinely produced by an earlier phase of the same run, and this is the command
 you run before any of that has happened.
@@ -322,7 +402,9 @@ fluxion validate --format json
 ```
 
 Every diagnostic names the config path that caused it, and all of them are
-reported at once. `--strict` also fails on warnings.
+reported at once. `--strict` also fails on warnings. For a profile composed
+from several documents, each path is prefixed with the file it was written in,
+and overlays this machine skips are validated as well.
 
 ## `list`
 
@@ -356,6 +438,43 @@ fluxion kinds --format json
 Takes no config file: the answer is a property of the build. It reads the same
 registry `validate` checks against, so the documented list cannot drift from
 the accepted one.
+
+## `facts`
+
+What Fluxion detected about this machine — the values every `when` rule is
+judged against.
+
+```bash
+fluxion facts
+fluxion facts --format json
+```
+
+```text
+WHEN            MATCHES
+distribution    cachyos, arch
+os              arch
+version         (not detected — matches nothing)
+codename        (not detected — matches nothing)
+architecture    amd64
+hostname        thinkpad
+gpu             amd
+chassis         laptop
+virtualization  none
+```
+
+Each row is a `when` field and every value it would match here, so the words in
+the right-hand column are the ones to write in a guard. A fact that could not
+be detected matches nothing. The JSON form is an object of string lists with
+the same keys. `fluxion doctor` prints the same facts among its host checks.
+
+Takes no config file. Setting `FLUXION_SYSFS_ROOT` to a directory makes the
+hardware facts (`gpu`, `chassis`, and the VM half of `virtualization`) come
+from that tree instead of `/sys`, which is how to try a profile's hardware
+guards on a machine that does not have the hardware:
+
+```bash
+FLUXION_SYSFS_ROOT=./fixtures/amd-laptop fluxion plan
+```
 
 ## `spinners`
 

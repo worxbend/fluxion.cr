@@ -45,6 +45,122 @@ accepted even though the target is Fedora. A step with no such guard is still
 checked, which is what catches a genuine mistake like an `apt` step in a profile
 targeting Fedora.
 
+## One profile, several machines
+
+The same `when` rules select by hardware and by host, so a laptop and a desktop
+can share a profile instead of each keeping a copy:
+
+```yaml
+steps:
+  - name: amd-gpu-tools
+    kind: pacman-packages
+    when: {gpu: amd}
+    spec: {packages: [radeontop]}
+
+  - name: intel-media
+    kind: pacman-packages
+    when: {gpu: intel}
+    spec: {packages: [intel-media-driver]}
+
+  - name: laptop-power
+    kind: pacman-packages
+    when: {chassis: laptop}
+    spec: {packages: [power-profiles-daemon]}
+
+  - name: cachyos-extras
+    kind: pacman-packages
+    when: {distribution: cachyos}      # CachyOS only; `arch` would match both
+    spec: {packages: [cachyos-settings]}
+
+  - name: workstation-only
+    kind: pacman-packages
+    when: {hostname: [tower, studio]}
+    spec: {packages: [obs-studio]}
+```
+
+`fluxion facts` prints what each of these is on the machine in front of you, so
+there is no guessing which word to write. A fact Fluxion could not detect
+matches nothing, and a misspelt matcher is a validation error rather than a
+guard that silently lets everything through.
+
+## A base, and a file per machine
+
+When the differences are more than a few guarded steps, keep them out of the
+base altogether. A directory is one profile:
+
+```text
+~/dotfiles/fluxion/
+  10-base.yaml        kind: WorkstationProfile
+  20-cachyos.yaml     kind: ProfileOverlay, when: {distribution: cachyos}
+  30-laptop.yaml      kind: ProfileOverlay, when: {chassis: laptop}
+  hosts/tower.yaml    kind: ProfileOverlay, included by hostname
+```
+
+```yaml
+# 10-base.yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: workstation
+spec:
+  include:
+    - path: ./hosts/${host.hostname}.yaml
+      optional: true
+  phases:
+    - name: packages
+      steps:
+        - name: cli
+          pacman-packages: [git, zsh, fzf]
+        - name: games
+          pacman-packages: [steam]
+```
+
+```yaml
+# 30-laptop.yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: laptop
+spec:
+  when: {chassis: laptop}
+  phases:
+    - name: packages
+      steps:
+        - name: cli                    # the base's step: packages are appended
+          spec: {packages: [powertop]}
+        - name: games                  # not on the laptop
+          enabled: false
+        - name: power                  # a step only laptops get
+          pacman-packages: [tlp]
+```
+
+```bash
+fluxion render -c ~/dotfiles/fluxion/   # the one profile this machine gets
+fluxion apply  -c ~/dotfiles/fluxion/
+```
+
+To use it without `-c`, make `~/.config/fluxion/default.yaml` a symlink to
+`10-base.yaml` and list the overlays in its `spec.include` instead of relying
+on the directory. `examples/composed/` in the repository is this layout,
+working.
+
+## Removing what a distribution ships
+
+Deleting a package from a profile never uninstalls it. Say that it should be
+gone:
+
+```yaml
+- name: debloat
+  kind: pacman-packages
+  spec:
+    state: absent
+    packages: [cachyos-hello, nano]
+```
+
+`fluxion plan` lists these as `remove cachyos-hello`, `dry-run` shows the
+`pacman -Rns` command, and a package that is not installed is simply left
+alone.
+
 ## A binary that is not packaged
 
 Binaries are installed by [binstaller](https://github.com/worxbend/binstaller),
@@ -216,7 +332,9 @@ sensitive without being marked.
 
 `${NPM_TOKEN}` is resolved from the environment when the profile is read, so the
 variable has to be exported before `validate` or `apply` — an unresolved one is
-an error rather than an empty string.
+an error rather than an empty string. A `spec.vars` entry of the same name
+would win over the environment; write `${env.NPM_TOKEN}` to say "the
+environment's, always".
 
 ## Ordering work
 

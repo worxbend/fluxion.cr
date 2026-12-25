@@ -27,15 +27,13 @@ describe Fluxion::Config::ConditionParser do
       context.diagnostics.empty?.should be_true
     end
 
-    it "treats an empty when block as matching every host" do
-      # Distinct from an unrecognised one: `when: {}` declares no constraint
-      # rather than a constraint Fluxion failed to understand, so it selects
-      # everything without complaint.
+    it "rejects an empty when block" do
+      # `when: {}` guards nothing while looking like a restriction — usually
+      # what is left after the matchers under it were commented out.
       condition, diagnostics = parse("{}")
 
-      diagnostics.empty?.should be_true
-      condition.not_nil!.empty?.should be_true
-      condition.not_nil!.matches?(facts(Fluxion::Distribution::Fedora)) { true }.should be_true
+      condition.should be_nil
+      diagnostics.errors.map(&.to_s).join.should contain("declares no condition")
     end
 
     it "rejects a when block that is not an object" do
@@ -164,11 +162,11 @@ describe Fluxion::Config::ConditionParser do
         facts(architecture: Fluxion::Architecture::Arm64)) { true }.should be_true
     end
 
-    it "keeps an unrecognised value as written rather than dropping the guard" do
-      # A word the enum does not know is not an error: it simply matches
-      # nothing, which is a guard that excludes rather than one that vanishes.
-      condition, diagnostics = parse("architecture: sparc64")
-      diagnostics.empty?.should be_true
+    it "rejects a value outside a closed vocabulary instead of never matching" do
+      # `amd46` can match no host, so it is a typo, and a guard that silently
+      # excludes every machine is as wrong as one that excludes none.
+      condition, diagnostics = parse("architecture: amd46")
+      diagnostics.errors.map(&.to_s).join.should contain("when.architecture: can never match: amd46")
       condition.not_nil!.matches?(
         facts(architecture: Fluxion::Architecture::Amd64)) { true }.should be_false
     end
@@ -205,6 +203,88 @@ describe Fluxion::Config::ConditionParser do
 
       subject.matches?(facts(codename: "bookworm")) { true }.should be_true
       subject.matches?(facts(codename: "trixie")) { true }.should be_false
+    end
+  end
+
+  describe "failing closed" do
+    it "rejects a misspelt matcher instead of dropping it" do
+      # `distro: fedora` next to a valid matcher used to leave a condition
+      # holding only the valid one, so a Fedora-only step ran everywhere.
+      condition, diagnostics = parse("{distro: fedora, architecture: amd64}")
+
+      diagnostics.errors.map(&.to_s).should eq(
+        ["error when.distro: unknown field 'distro' (did you mean 'distribution'?)"])
+      condition.should_not be_nil
+    end
+
+    it "rejects a matcher object that names no value" do
+      _, diagnostics = parse("distribution: {anyOf: [fedora]}")
+      messages = diagnostics.errors.map(&.to_s)
+
+      messages.should contain("error when.distribution.anyOf: unknown field 'anyOf' (did you mean 'oneOf'?)")
+      messages.any?(&.starts_with?("error when.distribution: names no value to match")).should be_true
+    end
+
+    it "says once what is wrong with a block whose only matcher is misspelt" do
+      _, diagnostics = parse("distributon: fedora")
+      diagnostics.errors.size.should eq(1)
+    end
+
+    it "explains that os is the distribution family" do
+      _, diagnostics = parse("os: linux")
+      diagnostics.errors.first.to_s.should contain("every host Fluxion runs on is Linux")
+    end
+
+    it "rejects a value outside the gpu, chassis and virtualization vocabularies" do
+      %w[gpu chassis virtualization].each do |fact|
+        _, diagnostics = parse("#{fact}: nonsense")
+        diagnostics.errors.first.to_s.should contain("when.#{fact}: can never match: nonsense")
+      end
+    end
+  end
+
+  describe "host and hardware matchers" do
+    it "parses hostname, gpu, chassis and virtualization" do
+      condition, diagnostics = parse(<<-YAML)
+        hostname: [thinkpad, framework]
+        gpu: amd
+        chassis: laptop
+        virtualization: {oneOf: [none, vm]}
+        YAML
+
+      diagnostics.empty?.should be_true
+      condition = condition.not_nil!
+      condition.hostname.not_nil!.values.should eq(%w[thinkpad framework])
+      condition.gpu.not_nil!.values.should eq(%w[amd])
+      condition.chassis.not_nil!.values.should eq(%w[laptop])
+      condition.virtualization.not_nil!.values.should eq(%w[none vm])
+    end
+
+    it "keeps a derivative's own name instead of folding it into its base" do
+      # Folding `cachyos` into `arch` would make it select plain Arch too.
+      condition, _ = parse("distribution: [cachyos, archlinux]")
+      condition.not_nil!.distribution.not_nil!.values.should eq(%w[cachyos arch])
+    end
+  end
+
+  describe "env" do
+    it "reads a name or a list of names as must-be-set" do
+      condition, diagnostics = parse("env: [WAYLAND_DISPLAY, DISPLAY]")
+
+      diagnostics.empty?.should be_true
+      condition.not_nil!.environment.should eq({"WAYLAND_DISPLAY" => nil, "DISPLAY" => nil})
+    end
+
+    it "reads a mapping as name to expected value" do
+      condition, diagnostics = parse("env: {XDG_SESSION_TYPE: [wayland, x11]}")
+
+      diagnostics.empty?.should be_true
+      condition.not_nil!.environment["XDG_SESSION_TYPE"].not_nil!.values.should eq(%w[wayland x11])
+    end
+
+    it "rejects something that is not a variable name" do
+      _, diagnostics = parse("env: [\"NOT A NAME\"]")
+      diagnostics.errors.first.to_s.should contain("'NOT A NAME' is not an environment variable name")
     end
   end
 end

@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# What CachyOS gets on top of plain Arch. `distribution: cachyos` matches
+# only CachyOS; `distribution: arch` would match both.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: cachyos
+spec:
+  when:
+    distribution: cachyos
+  phases:
+    - name: packages
+      steps:
+        # A step the profile already has is patched: lists append, so `cli`
+        # now installs tree, bc and lsof.
+        - name: cli
+          spec:
+            packages: [lsof]

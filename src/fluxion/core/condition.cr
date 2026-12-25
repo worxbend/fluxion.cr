@@ -29,6 +29,12 @@ module Fluxion
       @values.any? { |value| value == normalized }
     end
 
+    # For the facts a host can hold several of at once: it is both `cachyos`
+    # and `arch`, and may have an Intel and an NVIDIA adapter.
+    def matches_any?(actual : Enumerable(String)) : Bool
+      actual.any? { |value| matches?(value) }
+    end
+
     def to_s(io : IO) : Nil
       if @values.size == 1
         io << @values.first
@@ -38,18 +44,31 @@ module Fluxion
     end
   end
 
-  # A `when` guard on a plan entry or on an item inside `commands`,
+  # A `when` guard on a phase, a step, or an item inside `commands`,
   # `shell-scripts`, or `file-writes`.
   #
   # Every declared field must match — fields are ANDed — while the values
   # inside one field are ORed. `oneOf` nests whole conditions and is ORed
   # against its siblings' AND.
+  #
+  # A condition is a pure function of the `HostFacts` and the PATH lookup it
+  # is handed. It reads nothing ambient, so it can be evaluated at any point
+  # in a run — at load, or just before the step it guards — and against a
+  # host a spec made up.
   class Condition
     getter os_family : Matcher?
     getter distribution : Matcher?
     getter version : Matcher?
     getter codename : Matcher?
     getter architecture : Matcher?
+    getter hostname : Matcher?
+    getter gpu : Matcher?
+    getter chassis : Matcher?
+    getter virtualization : Matcher?
+
+    # `env`: each named variable must be set, and equal one of the matcher's
+    # values when it has one. A nil matcher asks only that it is set.
+    getter environment : Hash(String, Matcher?)
 
     # `commands`: every one of these must be on PATH.
     getter required_commands : Array(String)
@@ -69,12 +88,18 @@ module Fluxion
       @required_commands : Array(String) = [] of String,
       @any_commands : Array(String) = [] of String,
       @branches : Array(Condition) = [] of Condition,
+      @hostname : Matcher? = nil,
+      @gpu : Matcher? = nil,
+      @chassis : Matcher? = nil,
+      @virtualization : Matcher? = nil,
+      @environment : Hash(String, Matcher?) = {} of String => Matcher?,
     )
     end
 
     # A condition that declares nothing always selects its entry.
     def empty? : Bool
-      fact_checks_empty? && @required_commands.empty? && @any_commands.empty? && @branches.empty?
+      matchers.all?(Nil) && @environment.empty? &&
+        @required_commands.empty? && @any_commands.empty? && @branches.empty?
     end
 
     # True when this condition restricts which distribution or family the entry
@@ -86,6 +111,14 @@ module Fluxion
     def narrows_distribution? : Bool
       return true if @distribution || @os_family
       @branches.any?(&.narrows_distribution?)
+    end
+
+    # True when the answer can change while a run is in progress, because it
+    # depends on what is on PATH and an earlier step may install it. A
+    # condition built only from host facts is settled before the run starts.
+    def depends_on_path? : Bool
+      return true unless @required_commands.empty? && @any_commands.empty?
+      @branches.any?(&.depends_on_path?)
     end
 
     # Evaluates against detected host facts. The PATH lookup is injected so
@@ -111,12 +144,37 @@ module Fluxion
     # Takes a `Proc` rather than a block because `oneOf` recurses, and Crystal
     # always inlines yielding calls.
     def unmet_reason(facts : HostFacts, command_exists : Proc(String, Bool)) : String?
+      unmet_fact(facts) || unmet_environment(facts) || unmet_command(command_exists) ||
+        unmet_branch(facts, command_exists)
+    end
+
+    private def unmet_fact(facts : HostFacts) : String?
       fact_checks(facts).each do |label, matcher, actual|
         next unless matcher
-        next if matcher.matches?(actual)
-        return "#{label} is #{actual || "unknown"}, needs #{matcher}"
+        next if matcher.matches_any?(actual)
+        return "#{label} is #{describe(actual)}, needs #{matcher}"
       end
+      nil
+    end
 
+    # `cachyos (arch)`: every name the host answers to, most specific first.
+    private def describe(actual : Array(String)) : String
+      return "unknown" if actual.empty?
+      return actual.first if actual.size == 1
+      "#{actual.first} (#{actual[1..].join(", ")})"
+    end
+
+    private def unmet_environment(facts : HostFacts) : String?
+      @environment.each do |name, matcher|
+        value = facts.environment[name]?
+        return "environment variable #{name} is not set" if value.nil? || value.empty?
+        next if matcher.nil? || matcher.matches?(value)
+        return "environment variable #{name} is '#{value}', needs #{matcher}"
+      end
+      nil
+    end
+
+    private def unmet_command(command_exists : Proc(String, Bool)) : String?
       if missing = @required_commands.find { |command| !command_exists.call(command) }
         return "#{missing} is not on PATH"
       end
@@ -124,36 +182,47 @@ module Fluxion
       unless @any_commands.empty? || @any_commands.any? { |command| command_exists.call(command) }
         return "none of [#{@any_commands.join(", ")}] is on PATH"
       end
-
-      unless @branches.empty? || @branches.any?(&.matches?(facts, command_exists))
-        return "no oneOf branch matched"
-      end
-
       nil
     end
 
+    private def unmet_branch(facts : HostFacts, command_exists : Proc(String, Bool)) : String?
+      return if @branches.empty? || @branches.any?(&.matches?(facts, command_exists))
+      "no oneOf branch matched"
+    end
+
     # The declared fact matchers paired with the host values they check, in the
-    # order the manifest schema documents them.
-    private def fact_checks(facts : HostFacts) : Array({String, Matcher?, String?})
+    # order the manifest schema documents them. A fact is a list because a
+    # host can answer to more than one value; an empty list is "not detected"
+    # and matches nothing.
+    private def fact_checks(facts : HostFacts) : Array({String, Matcher?, Array(String)})
       [
-        {"os family", @os_family, facts.family.try(&.config_name)},
-        {"distribution", @distribution, distribution_value(facts)},
-        {"version", @version, facts.version},
-        {"codename", @codename, facts.codename},
-        {"architecture", @architecture, facts.architecture.try(&.config_name)},
-      ] of {String, Matcher?, String?}
+        {"os family", @os_family, one(facts.family.try(&.config_name))},
+        {"distribution", @distribution, facts.distribution_names},
+        {"version", @version, one(facts.version)},
+        {"codename", @codename, one(facts.codename)},
+        {"architecture", @architecture, one(facts.architecture.try(&.config_name))},
+        {"hostname", @hostname, one(facts.hostname)},
+        {"gpu", @gpu, gpu_values(facts)},
+        {"chassis", @chassis, one(facts.chassis)},
+        {"virtualization", @virtualization, one(facts.virtualization)},
+      ] of {String, Matcher?, Array(String)}
     end
 
-    private def fact_checks_empty? : Bool
-      @os_family.nil? && @distribution.nil? && @version.nil? &&
-        @codename.nil? && @architecture.nil?
+    private def matchers : Array(Matcher?)
+      [@os_family, @distribution, @version, @codename, @architecture,
+       @hostname, @gpu, @chassis, @virtualization] of Matcher?
     end
 
-    # Prefer the mapped distribution so `ubuntu` matches a host whose ID is
-    # `pop`, but fall back to the raw ID so an unmapped distro can still be
-    # matched literally.
-    private def distribution_value(facts : HostFacts) : String?
-      facts.distribution.try(&.config_name) || facts.distribution_id
+    private def one(value : String?) : Array(String)
+      value ? [value] : [] of String
+    end
+
+    # A machine whose PCI bus was read and holds no display adapter is `none`,
+    # so `gpu: none` can select a headless box. An unreadable bus is unknown.
+    private def gpu_values(facts : HostFacts) : Array(String)
+      gpus = facts.gpus
+      return [] of String unless gpus
+      gpus.empty? ? ["none"] : gpus
     end
   end
 end

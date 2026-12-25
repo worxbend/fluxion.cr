@@ -1,0 +1,9 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata: {name: e2e-include-profile}
+spec:
+  include:
+    - ../base.yaml
+  steps:
+    - name: b
+      manual: {message: b}

@@ -158,7 +158,6 @@ spec:
                 run: git config --global init.defaultBranch main
                 allowedExitCodes:
                   - 0
-            timeoutSeconds: 60
 
         - name: relogin-after-shell-change
           kind: interrupt

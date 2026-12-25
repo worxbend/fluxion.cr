@@ -38,6 +38,9 @@ module Fluxion::CLI
         ListCommand.new(@globals, @output, @error_output, @deps),
         GraphCommand.new(@globals, @output, @error_output, @deps),
         KindsCommand.new(@globals, @output, @error_output, @deps),
+        FactsCommand.new(@globals, @output, @error_output, @deps),
+        RenderCommand.new(@globals, @output, @error_output, @deps),
+        SchemaCommand.new(@globals, @output, @error_output, @deps),
         SpinnersCommand.new(@globals, @output, @error_output, @deps),
       ] of Command
     end
@@ -121,7 +124,8 @@ module Fluxion::CLI
 
       io.puts
       io.puts Style.bold("Global options:")
-      io.puts "  -c, --config=FILE  YAML profile path [default: ~/.config/fluxion/default.yaml]"
+      io.puts "  -c, --config=PATH  Profile file or directory; repeat to add overlays\n" \
+              "                     [default: ~/.config/fluxion/default.yaml]"
       io.puts "      --no-tui       Use plain stdout instead of the terminal UI"
       io.puts "  -v, --verbose      More detailed output"
       io.puts "      --color        Force coloured output"

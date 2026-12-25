@@ -98,18 +98,24 @@ describe Fluxion::Config::Interpolator do
       diagnostics.empty?.should be_false
     end
 
-    it "lets the environment win over spec.vars" do
-      # Later sources only fill gaps, so a profile cannot shadow the real
-      # environment by accident.
+    it "lets spec.vars win over the environment, directly and through another var" do
+      # A profile's own declaration means the same thing in a terminal, over
+      # SSH and in a container. The environment used to win for a direct
+      # reference and lose for a nested one.
       with_env("FLUXION_SPEC_PRECEDENCE", "from-env") do
         result, _ = interpolate(<<-YAML)
           spec:
             vars:
               FLUXION_SPEC_PRECEDENCE: from-profile
+              nested: "${FLUXION_SPEC_PRECEDENCE}!"
             value: ${FLUXION_SPEC_PRECEDENCE}
+            nested: ${nested}
+            explicit: ${env.FLUXION_SPEC_PRECEDENCE}
           YAML
 
-        result["spec"]["value"].as_s.should eq("from-env")
+        result["spec"]["value"].as_s.should eq("from-profile")
+        result["spec"]["nested"].as_s.should eq("from-profile!")
+        result["spec"]["explicit"].as_s.should eq("from-env")
       end
     end
   end
@@ -125,11 +131,86 @@ describe Fluxion::Config::Interpolator do
     end
   end
 
+  describe "escaping" do
+    it "renders $${name} as a literal ${name} without looking it up" do
+      result, diagnostics = interpolate(<<-YAML)
+        line: export PATH="$${HOME}/bin:$${PATH}"
+        tail: ${HOME}
+        bash: $${XDG_CONFIG_HOME:-$HOME/.config}
+        YAML
+
+      diagnostics.empty?.should be_true
+      result["line"].as_s.should eq(%(export PATH="${HOME}/bin:${PATH}"))
+      result["tail"].as_s.should eq(Fluxion::Host.home)
+      result["bash"].as_s.should eq("${XDG_CONFIG_HOME:-$HOME/.config}")
+    end
+
+    it "names the escape when a token cannot be resolved" do
+      _, diagnostics = interpolate("value: ${FLUXION_SPEC_NO_SUCH_VARIABLE}")
+
+      diagnostics.errors.first.to_s.should contain("references unresolved variable ${FLUXION_SPEC_NO_SUCH_VARIABLE}")
+      diagnostics.errors.first.to_s.should contain("$${...}")
+    end
+
+    it "suggests the variable a misspelt name is closest to" do
+      _, diagnostics = interpolate(<<-YAML)
+        spec:
+          vars:
+            binDir: /opt/bin
+          value: ${bindir}
+        YAML
+
+      diagnostics.errors.first.to_s.should contain("did you mean ${binDir}?")
+    end
+  end
+
+  describe "built-in variables" do
+    it "exposes the profile directory and name" do
+      subject = Fluxion::Config::Interpolator.new(Fluxion::HostFacts.new, base_dir: "/srv/dotfiles")
+      result = subject.interpolate(Fluxion::Config::Node.root(YAML.parse(<<-YAML)))
+        metadata:
+          name: laptop
+        value: ${profile.dir}/files/${profile.name}.conf
+        YAML
+
+      subject.diagnostics.empty?.should be_true
+      result["value"].as_s.should eq("/srv/dotfiles/files/laptop.conf")
+    end
+
+    it "resolves ${USER} from the account when USER and LOGNAME are unset" do
+      # Unset under `docker exec`, systemd and cron. An empty string here used
+      # to reach argv as an empty argument.
+      saved = {"USER" => ENV["USER"]?, "LOGNAME" => ENV["LOGNAME"]?}
+      ENV.delete("USER")
+      ENV.delete("LOGNAME")
+      begin
+        result, diagnostics = interpolate("value: ${USER}")
+        unless diagnostics.empty?
+          # An account with no passwd entry has no name to offer; that must
+          # be a diagnostic, never an empty string.
+          diagnostics.errors.first.to_s.should contain("unresolved variable ${USER}")
+          next
+        end
+        result["value"].as_s.should_not be_empty
+      ensure
+        saved.each { |name, value| value ? (ENV[name] = value) : ENV.delete(name) }
+      end
+    end
+
+    it "exposes the host's own ID beside the distribution it maps to" do
+      host = Fluxion::HostFacts.new(Fluxion::Distribution::Arch, Fluxion::OsFamily::Arch, "cachyos",
+        hostname: "thinkpad")
+      result, _ = interpolate("value: ${host.os.id}/${host.os.distribution}/${host.hostname}", host)
+
+      result["value"].as_s.should eq("cachyos/arch/thinkpad")
+    end
+  end
+
   describe "shell expressions" do
-    it "refuses to substitute into a command step's commands" do
+    it "never substitutes into a command step's commands" do
       # The whole point: substituting into a field a shell will parse cannot be
-      # made safe without reimplementing every shell grammar, so it is an error
-      # rather than a silent injection point.
+      # made safe without reimplementing every shell grammar. The token is
+      # left for the shell, which expands it as data rather than as syntax.
       with_env("FLUXION_SPEC_INJECT", "; rm -rf /") do
         result, diagnostics = interpolate(<<-YAML)
           spec:
@@ -143,17 +224,19 @@ describe Fluxion::Config::Interpolator do
                         - echo ${FLUXION_SPEC_INJECT}
           YAML
 
-        diagnostics.empty?.should be_false
+        diagnostics.empty?.should be_true
         command = result["spec"]["phases"][0]["steps"][0]["spec"]["commands"][0]
         command.as_s.should eq("echo ${FLUXION_SPEC_INJECT}")
       end
     end
 
-    it "refuses to substitute into unless and probeCommand" do
+    it "refuses a profile variable in unless and probeCommand" do
       %w[unless probeCommand].each do |field|
         with_env("FLUXION_SPEC_INJECT", "x") do
           _, diagnostics = interpolate(<<-YAML)
             spec:
+              vars:
+                FLUXION_SPEC_INJECT: y
               phases:
                 - name: base
                   steps:
@@ -168,10 +251,12 @@ describe Fluxion::Config::Interpolator do
       end
     end
 
-    it "refuses to substitute into an assert step's command" do
+    it "refuses a profile variable in an assert step's command" do
       with_env("FLUXION_SPEC_INJECT", "x") do
         _, diagnostics = interpolate(<<-YAML)
           spec:
+            vars:
+              FLUXION_SPEC_INJECT: y
             phases:
               - name: base
                 steps:

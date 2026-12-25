@@ -110,4 +110,34 @@ describe "delegated configs in the shipped examples" do
 
     missing.should be_empty
   end
+
+  # The directory example is one profile in four files, so it is loaded the
+  # way `-c examples/composed/` loads it rather than file by file.
+  describe "composed/" do
+    directory = File.join(root, "composed")
+
+    it "is the base alone on a machine no overlay selects" do
+      host = Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch, family: Fluxion::OsFamily::Arch,
+        distribution_id: "arch", hostname: "tower", chassis: "desktop")
+      loaded = Fluxion::Config::Loader.load_composed([directory], host)
+
+      loaded.diagnostics.select(&.error?).map(&.to_s).should be_empty
+      loaded.profile.steps.map(&.name).should eq(%w[cli])
+      loaded.profile.steps.first.as(Fluxion::PackagesStep).packages.should eq(%w[tree bc])
+      loaded.profile.skipped_plan_entries.map(&.name).sort!
+        .should eq(%w[./hosts/tower.yaml cachyos laptop packages-flatpak-packages])
+    end
+
+    it "is every overlay and the host file on the laptop they describe" do
+      host = Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch, family: Fluxion::OsFamily::Arch,
+        distribution_id: "cachyos", hostname: "thinkpad", chassis: "laptop")
+      loaded = Fluxion::Config::Loader.load_composed([directory], host)
+
+      loaded.diagnostics.select(&.error?).map(&.to_s).should be_empty
+      loaded.profile.steps.map(&.name)
+        .should eq(%w[cli packages-flatpak-packages firmware power power-management])
+      loaded.profile.steps.first.as(Fluxion::PackagesStep).packages.should eq(%w[tree bc lsof])
+      loaded.profile.skipped_plan_entries.should be_empty
+    end
+  end
 end

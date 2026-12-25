@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# Read only on the machine whose hostname is `thinkpad`, through the
+# profile's `spec.include`. Nothing here needs a `when`: being included is
+# the selection.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: thinkpad
+spec:
+  phases:
+    - name: packages
+      steps:
+        - name: firmware
+          pacman-packages: [fwupd]
+        # The step the profile leaves off is wanted here.
+        - name: packages-flatpak-packages
+          enabled: true

@@ -125,9 +125,9 @@ describe "shell-scripts schema" do
   end
 
   describe "interpolation" do
-    it "refuses a variable inside an inline body" do
-      # The body goes straight to an interpreter, so substituting into it is
-      # the injection point the rule exists to close.
+    it "leaves the shell's own ${...} in an inline body alone" do
+      # The body goes straight to an interpreter, so Fluxion substitutes
+      # nothing into it — and `${1:-x}` is that interpreter's syntax.
       result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEP))
         - name: setup
           kind: shell-scripts
@@ -135,10 +135,28 @@ describe "shell-scripts schema" do
             scripts:
               - name: linger
                 shell: bash
-                content: "echo ${HOME}"
+                content: "echo ${HOME} ${1:-default}"
         STEP
 
-      result.error_messages.any?(&.includes?("cannot interpolate")).should be_true
+      result.error_messages.should be_empty
+      item = result.step("setup").as(Fluxion::ShellScriptStep).scripts.first
+      item.content.should eq("echo ${HOME} ${1:-default}")
+    end
+
+    it "refuses a profile variable inside an inline body" do
+      # The shell would expand a name only Fluxion knows to nothing.
+      yaml = ProfileHelpers.manifest(<<-STEP).sub("  phases:", "  vars:\n    binDir: /opt/bin\n  phases:")
+        - name: setup
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: linger
+                shell: bash
+                content: "echo ${binDir}"
+        STEP
+      result = ProfileHelpers.parse(yaml)
+
+      result.error_messages.any?(&.includes?("cannot interpolate ${binDir}")).should be_true
     end
 
     it "still interpolates args, which cross as separate argv entries" do

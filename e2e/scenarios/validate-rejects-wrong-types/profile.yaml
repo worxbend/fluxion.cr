@@ -1,0 +1,44 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-wrong-types
+spec:
+  target:
+    os:
+      distribution: arch
+  policy:
+    dryRun: nope
+  vars:
+    list: [a, b]
+  phases:
+    - name: base
+      dependsOn:
+        core: true
+      execution:
+        continueOnError: ture
+      steps:
+        - name: typed
+          kind: commands
+          spec:
+            commands:
+              - name: one
+                run: "true"
+                sudo: ture
+                timeoutSeconds: abc
+                allowedExitCodes: 1
+        - name: repos
+          kind: git-repo
+          spec:
+            repos:
+              - url: https://example.com/x.git
+                dest: /tmp/x
+                ref: 0123456789abcdef0123456789abcdef01234567
+                depth: one
+                submodules: 1
+        - name: pause
+          kind: interrupt
+          spec:
+            exitCode: x
+        - name: scalar-spec
+          kind: pacman-packages
+          spec: tree

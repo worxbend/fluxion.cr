@@ -17,6 +17,7 @@ require "./executor/step_executor"
 # repository executors include.
 require "./executor/executors/downloads"
 require "./executor/executors/packages"
+require "./executor/executors/package_removal"
 require "./executor/executors/system"
 require "./executor/executors/shell"
 require "./executor/executors/repositories"

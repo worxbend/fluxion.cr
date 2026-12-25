@@ -44,3 +44,24 @@ describe Fluxion::Architecture do
     Fluxion::Architecture.from_config?("aarch64").should eq(Fluxion::Architecture::Arm64)
   end
 end
+
+describe Fluxion::HostFacts do
+  it "answers to its own ID and to the base distribution it maps to" do
+    cachyos = Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch, distribution_id: "cachyos")
+    cachyos.distribution_names.should eq(%w[cachyos arch])
+
+    Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch, distribution_id: "arch")
+      .distribution_names.should eq(%w[arch])
+    Fluxion::HostFacts.new.distribution_names.should be_empty
+  end
+end
+
+describe Fluxion::TargetOs do
+  it "differs from a host of another distribution, but not from one it cannot identify" do
+    target = Fluxion::TargetOs.new(Fluxion::Distribution::Fedora)
+
+    target.differs_from?(Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch)).should be_true
+    target.differs_from?(Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Fedora)).should be_false
+    target.differs_from?(Fluxion::HostFacts.new).should be_false
+  end
+end

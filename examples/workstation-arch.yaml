@@ -149,4 +149,3 @@ spec:
                   - --global
                   - pull.rebase
                   - "false"
-            timeoutSeconds: 60

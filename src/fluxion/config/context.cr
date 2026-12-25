@@ -17,6 +17,20 @@ module Fluxion::Config
 
     getter host : HostFacts
 
+    # Items dropped by their own `when`, for the plan's skipped list. Collected
+    # here because the item parsers are several calls below the code that
+    # assembles the profile.
+    getter skipped_items : Array(SkippedPlanEntry) = [] of SkippedPlanEntry
+
+    # Maps a path in a composed document back to where it was written. Set
+    # by the loader when the profile came from more than one document; the
+    # parser needs it for the one place it quotes a path inside a message.
+    property origins : Origins? = nil
+
+    def written(path : String) : String
+      @origins.try(&.locate(path)) || path
+    end
+
     def initialize(@base_dir : String, @host : HostFacts = HostFacts.new, @diagnostics : DiagnosticCollector = DiagnosticCollector.new)
     end
 
@@ -26,6 +40,29 @@ module Fluxion::Config
 
     def warning(path : String, message : String, hint : String? = nil) : Nil
       @diagnostics.warning(path, message, hint)
+    end
+
+    # Why `condition` does not select its entry on this host, or nil when it
+    # does. The one place a parse consults PATH.
+    def unmet_reason(condition : Condition) : String?
+      condition.unmet_reason(@host) { |command| Host.command_exists?(command) }
+    end
+
+    # Drops the items whose own `when` is unmet on this host, recording each
+    # as skipped. Items are filtered here, at load, because the executors run
+    # every item a step holds.
+    def select_items(items : Array(T), kind : String) : Array(T) forall T
+      items.select do |item|
+        reason = item.condition.try { |condition| unmet_reason(condition) }
+        @skipped_items << SkippedPlanEntry.new(item.name, kind, "when.#{reason}") if reason
+        reason.nil?
+      end
+    end
+
+    # Rejects keys `fields` does not declare and values of the wrong shape,
+    # for `node` and every mapping nested below it. See `FieldCheck`.
+    def expect_fields(node : Node, fields : Fields) : Nil
+      FieldCheck.new(self).check(node, fields)
     end
 
     # A required string field. Records a diagnostic and returns "" when absent,
@@ -226,12 +263,16 @@ module Fluxion::Config
 
     OCTAL_MODE = /\A[0-7]{3,4}\z/
 
+    # `mode: 0644` and `mode: "0644"` are the same thing here: `Document`
+    # keeps a zero-prefixed number as the text that was written, where the
+    # stock YAML schema reads it as octal 420 — which then passed this very
+    # check and was applied as mode 0420.
     def file_mode(node : Node) : String?
       raw = optional_string(node)
       return unless raw
       value = raw.strip
       unless value.matches?(OCTAL_MODE)
-        error(node.path, "must be a 3 or 4 digit octal mode")
+        error(node.path, "must be a 3 or 4 digit octal mode", "got '#{value}'; for example 0644")
         return
       end
       value

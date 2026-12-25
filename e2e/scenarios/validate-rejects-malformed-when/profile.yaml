@@ -1,0 +1,49 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-malformed-when
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: guards
+      steps:
+        - name: misspelt-matcher
+          kind: commands
+          # 'distro' used to be dropped, leaving only the architecture guard:
+          # a Fedora-only step then ran on every amd64 machine.
+          when:
+            distro: fedora
+            architecture: amd64
+          spec:
+            commands: ["touch /tmp/e2e-should-not-exist"]
+        - name: unknown-matcher-shape
+          kind: commands
+          when:
+            distribution:
+              anyOf: [fedora]
+            architecture: amd64
+          spec:
+            commands: ["true"]
+        - name: impossible-value
+          kind: commands
+          when:
+            architecture: amd46
+            os: linux
+            gpu: radeon
+          spec:
+            commands: ["true"]
+        - name: empty-guard
+          kind: commands
+          when: {}
+          spec:
+            commands: ["true"]
+        - name: item-guard
+          kind: commands
+          spec:
+            commands:
+              - name: fedora-item
+                run: "true"
+                when:
+                  distributon: fedora

@@ -1,0 +1,29 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-foreign-profile
+spec:
+  target:
+    os:
+      distribution: fedora
+      release: "44"
+  phases:
+    - name: base
+      steps:
+        - name: marker
+          kind: commands
+          spec:
+            commands:
+              - name: touch-marker
+                run: "touch $HOME/e2e-foreign-marker"
+            probeCommand: "test -f $HOME/e2e-foreign-marker"
+        - name: fedora-tools
+          kind: dnf-packages
+          spec:
+            packages: [tree]
+        - name: guarded-fedora-tools
+          kind: dnf-packages
+          when:
+            distribution: fedora
+          spec:
+            packages: [bc]

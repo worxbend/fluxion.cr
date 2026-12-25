@@ -128,6 +128,18 @@ module Fluxion
       @phases.flat_map(&.items)
     end
 
+    # The steps that would run here with a package manager this host's
+    # distribution does not have. A step whose own `when` excludes the host
+    # is not one of them, whether it was dropped at load or is still carried
+    # with its condition for evaluation at run time.
+    def steps_foreign_to(host : HostFacts) : Array(Step)
+      steps.select do |step|
+        next false unless step.foreign_to?(host)
+        condition = step.condition
+        condition.nil? || condition.matches?(host) { |command| Host.command_exists?(command) }
+      end
+    end
+
     def phase?(name : String) : Phase?
       @phases.find { |phase| phase.name == name }
     end

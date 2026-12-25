@@ -115,6 +115,7 @@ module Fluxion::Executor
     def self.default : self
       new([
         PackagesExecutor.new,
+        PackageRemovalExecutor.new,
         FlatpakExecutor.new,
         ToolPackagesExecutor.new,
         SdkmanExecutor.new,

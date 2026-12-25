@@ -33,6 +33,7 @@ module Fluxion::Config
         validate_package_name(context, "#{packages_node.path}[#{index}]", package)
       end
       report_duplicates(context, packages_node.path, packages, "package")
+      return package_removal(context, spec, manager, packages, name, description, probe) if removal?(context, spec)
 
       PackagesStep.new(
         name, manager, packages,
@@ -89,6 +90,9 @@ module Fluxion::Config
       # the same rule as a package name.
       app_ids.each_with_index do |app_id, index|
         validate_package_name(context, "#{ids_node.path}[#{index}]", app_id)
+      end
+      if removal?(context, spec)
+        return package_removal(context, spec, PackageManager::Flatpak, app_ids, name, description, probe)
       end
 
       FlatpakStep.new(

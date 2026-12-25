@@ -82,6 +82,15 @@ module Fluxion::Config
       mapping.keys.compact_map(&.as_s?)
     end
 
+    # Keys that are not strings, rendered for a diagnostic. An unquoted `on:`
+    # or `yes:` is a YAML boolean, and `each_entry` — which every parser reads
+    # through — never yields it, so it has to be reported separately.
+    def non_string_keys : Array(String)
+      mapping = @raw.try(&.as_h?)
+      return [] of String unless mapping
+      mapping.keys.reject(&.as_s?).map(&.raw.inspect)
+    end
+
     def each_entry(& : String, Node ->) : Nil
       mapping = @raw.try(&.as_h?)
       return unless mapping
@@ -113,8 +122,8 @@ module Fluxion::Config
       when String then value
       when Int64  then value.to_s
       when Float64
-        # An unquoted version like 8.14 parses as a float; render it back
-        # without the trailing zero YAML round-tripping would add.
+        # Only reachable for an explicitly tagged `!!float`: `Document` keeps
+        # a plain `1.20` as the text that was written.
         value == value.trunc ? value.to_i64.to_s : value.to_s
       when Bool then value.to_s
       end
@@ -151,7 +160,8 @@ module Fluxion::Config
       raw = @raw
       return unless raw
       case value = raw.raw
-      when Int64  then value.to_i32
+      # Out of range is "not an integer this field can hold", not a crash.
+      when Int64  then value.to_i32 if Int32::MIN <= value <= Int32::MAX
       when String then value.strip.to_i32?
       end
     end

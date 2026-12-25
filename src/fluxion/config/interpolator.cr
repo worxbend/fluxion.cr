@@ -4,14 +4,28 @@ module Fluxion::Config
   # Runs on the raw YAML tree before anything is mapped, so a variable can
   # appear in any string field. Only braced syntax is interpreted: `$(...)`,
   # backticks, globs, and bare `$VAR` stay literal, because those belong to
-  # whatever shell eventually sees them.
+  # whatever shell eventually sees them. `$${name}` is the escape: it renders
+  # a literal `${name}` and is never looked up.
+  #
+  # A name resolves, in this order, to:
+  #
+  # 1. a `spec.vars` entry — the profile's own declarations always win, so a
+  #    var called `EDITOR` means the same thing in a terminal, over SSH and in
+  #    a container;
+  # 2. a built-in: `profile.*`, `host.*`, `HOME`, `USER`;
+  # 3. `env.NAME`, the environment variable NAME, stated explicitly;
+  # 4. a bare `NAME` from the environment, which is how `${NPM_TOKEN}` works.
   class Interpolator
-    VARIABLE = /\$\{([^}]*)\}/
+    # The optional leading `$` is the escape marker.
+    VARIABLE = /\$?\$\{([^}]*)\}/
+
+    ENVIRONMENT_PREFIX = "env."
 
     # Fields whose contents are handed to a shell parser. Substituting into
-    # them cannot be made safe without reimplementing every shell grammar, so a
-    # token here is an error rather than a silent injection point. Pass data
-    # through `env`, or use structured `command` plus `args`.
+    # them cannot be made safe without reimplementing every shell grammar, so
+    # Fluxion never does — and `${...}` there is the shell's own syntax, which
+    # is left for the shell. Pass data through `env`, or use structured
+    # `command` plus `args`.
     private SHELL_EXPRESSION_SUFFIXES = %w[.unless .probeCommand]
 
     # The one list whose entries are steps. Matching on the path is what lets
@@ -21,45 +35,57 @@ module Fluxion::Config
 
     getter diagnostics : DiagnosticCollector
 
-    def initialize(@host : HostFacts, @diagnostics : DiagnosticCollector = DiagnosticCollector.new)
-      @variables = {} of String => String
+    # `base_dir` is the directory holding the profile, exposed as
+    # `${profile.dir}` so a profile can name the files shipped beside it.
+    def initialize(@host : HostFacts, @diagnostics : DiagnosticCollector = DiagnosticCollector.new,
+                   @base_dir : String? = nil)
+      @spec_vars = {} of String => String
+      @builtins = {} of String => String
     end
 
     def interpolate(root : Node) : YAML::Any
-      @variables = build_variables(resolve_spec_vars(root))
+      @builtins = builtins(root)
+      @spec_vars = resolve_spec_vars(root)
       raw = root.raw
       return YAML::Any.new(nil) unless raw
       walk(raw, "", nil)
     end
 
-    # Environment first, then `spec.vars`, then host facts. Later sources only
-    # fill gaps, so a profile cannot shadow the real environment by accident.
-    private def build_variables(spec_vars : Hash(String, String)) : Hash(String, String)
-      variables = {} of String => String
-      ENV.each { |key, value| variables[key] = value }
-      variables["HOME"] ||= Host.home
-      variables["USER"] ||= Host.target_user
+    # The value of `name`, or nil when nothing defines it. One function for
+    # the document and for `spec.vars` referencing each other, so the two can
+    # never disagree about precedence.
+    private def lookup(name : String) : String?
+      @spec_vars[name]? || @builtins[name]? || environment(name)
+    end
 
-      spec_vars.each { |key, value| variables[key] ||= value }
-
-      host_variables.each { |key, value| variables[key] ||= value }
-      variables
+    private def environment(name : String) : String?
+      ENV[name.lchop(ENVIRONMENT_PREFIX)]?
     end
 
     # `Host` answers the user and home questions so that `${USER}`, `${HOME}`,
-    # `${host.user}` and `${host.home}` cannot disagree with each other or with
-    # the paths the rest of Fluxion resolves.
-    private def host_variables : Hash(String, String)
+    # `${host.user}` and `${host.home}` agree with each other and with the
+    # paths the rest of Fluxion resolves. A value that could not be determined
+    # is left out rather than set to "": an empty `${USER}` in an argv is a
+    # silent wrong command, an undefined one is a diagnostic.
+    private def builtins(root : Node) : Hash(String, String)
       {
-        "host.os.name" => @host.distribution_id || @host.family.try(&.config_name) || "linux",
-        "host.os.arch" => @host.architecture.try(&.config_name) || "",
-        "host.user"    => Host.target_user,
-        "host.home"    => Host.home,
-      }
+        "HOME"                 => Host.home,
+        "USER"                 => Host.target_user,
+        "host.user"            => Host.target_user,
+        "host.home"            => Host.home,
+        "host.hostname"        => @host.hostname,
+        "host.os.name"         => @host.distribution_id || @host.family.try(&.config_name) || "linux",
+        "host.os.id"           => @host.distribution_id,
+        "host.os.distribution" => @host.distribution.try(&.config_name),
+        "host.os.family"       => @host.family.try(&.config_name),
+        "host.os.arch"         => @host.architecture.try(&.config_name),
+        "profile.dir"          => @base_dir,
+        "profile.name"         => root["metadata"]["name"].string?,
+      }.compact.reject { |_, value| value.empty? }
     end
 
     # Resolves `spec.vars` against each other before the document is walked.
-    # Only string values participate; anything else is not a variable.
+    # Only string values participate; `Schema` reports anything else.
     private def resolve_spec_vars(root : Node) : Hash(String, String)
       declared = root["spec"]["vars"]
       return {} of String => String unless declared.mapping?
@@ -81,11 +107,13 @@ module Fluxion::Config
 
       value = raw[key]? || ""
       stack.push(key)
+      # An unresolved token is left as written: the walk visits `spec.vars`
+      # like any other mapping and reports it there, with its path.
       substituted = replace(value) do |token, name|
         if raw.has_key?(name)
           resolve_var(name, raw, resolved, stack, base_path)
         else
-          ENV[name]? || host_variables[name]? || token
+          @builtins[name]? || environment(name) || token
         end
       end
       stack.pop
@@ -120,33 +148,51 @@ module Fluxion::Config
 
     private def substitute(text : String, path : String, step : StepContext?) : String
       return text unless text.includes?("${")
-
-      if shell_expression?(path, step)
-        text.scan(VARIABLE) do |match|
-          @diagnostics.error(
-            describe(path, step),
-            "cannot interpolate #{match[0]} inside a shell expression",
-            "pass data through env, or use structured command plus args",
-          )
-        end
-        return text
-      end
+      return shell_text(text, path, step) if shell_expression?(path, step)
 
       replace(text) do |token, name|
-        if name.empty?
-          @diagnostics.error(describe(path, step), "references unresolved variable #{token}")
-          token
-        elsif value = @variables[name]?
-          value
-        else
-          @diagnostics.error(describe(path, step), "references unresolved variable ${#{name}}")
-          token
-        end
+        value = lookup(name) unless name.empty?
+        next value if value
+
+        @diagnostics.error(describe(path, step), "references unresolved variable #{token}", unresolved_hint(name))
+        token
       end
     end
 
+    # A shell expression keeps its `${...}` for the shell. The one thing that
+    # is refused is a name only Fluxion could resolve — a `spec.vars` entry or
+    # a dotted built-in — because the shell would expand it to nothing and the
+    # command would run with a hole in it.
+    private def shell_text(text : String, path : String, step : StepContext?) : String
+      replace(text) do |token, name|
+        if profile_only?(name)
+          @diagnostics.error(
+            describe(path, step),
+            "cannot interpolate #{token} inside a shell expression",
+            "pass data through env, or use structured command plus args",
+          )
+        end
+        token
+      end
+    end
+
+    private def profile_only?(name : String) : Bool
+      @spec_vars.has_key?(name) || name.starts_with?("host.") ||
+        name.starts_with?("profile.") || name.starts_with?(ENVIRONMENT_PREFIX)
+    end
+
+    private def unresolved_hint(name : String) : String
+      known = @spec_vars.keys + @builtins.keys
+      close = known.find { |candidate| candidate.downcase == name.downcase } ||
+              known.min_by? { |candidate| Levenshtein.distance(name, candidate) }
+                .try { |candidate| candidate if Levenshtein.distance(name, candidate) <= 2 }
+      hint = "define it under spec.vars or export it; write $${...} for a literal ${...}"
+      close ? "did you mean ${#{close}}? Otherwise #{hint}" : hint
+    end
+
     # Rewrites every `${name}` in `text`, yielding the whole token and the
-    # trimmed name. Written against `MatchData` rather than `gsub` plus `$1`
+    # trimmed name. An escaped `$${name}` is rendered as `${name}` without
+    # being yielded. Written against `MatchData` rather than `gsub` plus `$1`
     # because Crystal scopes `$~` to the enclosing method, so a block passed to
     # `gsub` never sees the match.
     private def replace(text : String, & : String, String -> String) : String
@@ -154,7 +200,8 @@ module Fluxion::Config
         cursor = 0
         text.scan(VARIABLE) do |match|
           io << text[cursor...match.begin(0)]
-          io << yield match[0], (match[1]? || "").strip
+          token = match[0]
+          io << (token.starts_with?("$$") ? token[1..] : yield token, (match[1]? || "").strip)
           cursor = match.end(0)
         end
         io << text[cursor..]

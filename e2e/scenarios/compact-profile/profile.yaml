@@ -1,0 +1,26 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-compact
+spec:
+  steps:
+    - commands:
+        probeCommand: test -f "$HOME/compact/marker"
+        commands:
+          - mkdir -p "$HOME/compact" && { test -f "$HOME/compact/marker" || touch "$HOME/compact/marker"; }
+    - assert:
+        command: test -d "$HOME/compact"
+        message: the first step should have made the directory
+    - name: named
+      when: {distribution: arch}
+      commands:
+        probeCommand: test -f "$HOME/compact/named"
+        commands:
+          - test -f "$HOME/compact/named" || touch "$HOME/compact/named"
+    - name: elsewhere
+      when: {distribution: fedora}
+      dnf-packages: [htop]
+    - name: switched-off
+      enabled: false
+      commands:
+        - touch "$HOME/compact/off"

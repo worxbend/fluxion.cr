@@ -1,0 +1,3 @@
+apiVersion: binstaller.io/v1alpha1
+kind: BinaryDistributionProfile
+metadata: {name: not-ours}

@@ -1,103 +1,128 @@
 module Fluxion::Config
+  # What a profile was loaded as: the profile, every diagnostic, and how it
+  # was put together.
+  record Loaded, profile : Profile, diagnostics : Array(Diagnostic), composition : Composition
+
   # Reads a profile off disk and turns it into a `Profile`.
+  #
+  # Three stages, each in its own file: `Sources` reads the files, `Composer`
+  # merges their documents into one, `Manifest` validates that one and builds
+  # the profile. A profile that is a single plain file passes through the
+  # first two untouched.
   module Loader
     extend self
 
-    # A profile is a hand-written config file. Anything this large is either a
-    # mistake or an attempt to exhaust memory before parsing even starts.
-    MAX_CONFIG_BYTES = 8_i64 * 1024 * 1024
+    MAX_CONFIG_BYTES = Sources::MAX_CONFIG_BYTES
 
     # Loads and validates a profile. Raises `ValidationError` carrying every
     # diagnostic, so the caller can print them all at once.
     def load(path : String, host : HostFacts = HostFacts.new, strict : Bool = false) : Profile
-      document = read(path)
-      context = Context.new(File.dirname(File.expand_path(path)), host)
-      profile = parse(context, document, path)
-      context.diagnostics.raise_if_failed!(strict)
-      profile
+      load([path], host, strict)
+    end
+
+    # Loads one profile from several `-c` arguments, each a file or a
+    # directory.
+    def load(paths : Array(String), host : HostFacts = HostFacts.new, strict : Bool = false) : Profile
+      checked(load_composed(paths, host), strict)
     end
 
     # Loads and validates a profile already held in memory.
     def load_string(body : String, base_dir : String, label : String,
                     host : HostFacts = HostFacts.new, strict : Bool = false) : Profile
-      if body.bytesize > MAX_CONFIG_BYTES
-        refuse(label, "config exceeds maximum size of #{MAX_CONFIG_BYTES} bytes")
-      end
-
-      document = begin
-        YAML.parse(body)
-      rescue error : YAML::ParseException
-        refuse(label, "YAML parse error: #{error.message}")
-      end
-
-      context = Context.new(base_dir, host)
-      profile = parse(context, document, label)
-      context.diagnostics.raise_if_failed!(strict)
-      profile
+      checked(assemble(Sources.parse(body, label, base_dir), Sources.new, host), strict)
     end
 
     # Loads without raising, returning the profile alongside its diagnostics.
     # `validate` and `lint` need the findings even when the profile is usable.
     def load_with_diagnostics(path : String, host : HostFacts = HostFacts.new) : {Profile, Array(Diagnostic)}
-      document = read(path)
-      context = Context.new(File.dirname(File.expand_path(path)), host)
-      profile = parse(context, document, path)
-      {profile, context.diagnostics.diagnostics}
+      load_with_diagnostics([path], host)
     end
 
+    def load_with_diagnostics(paths : Array(String), host : HostFacts = HostFacts.new) : {Profile, Array(Diagnostic)}
+      loaded = load_composed(paths, host)
+      {loaded.profile, loaded.diagnostics}
+    end
+
+    # Everything `load` knows, for the commands that show how a profile was
+    # composed.
+    def load_composed(paths : Array(String), host : HostFacts = HostFacts.new) : Loaded
+      reader = Sources.new
+      assemble(reader.collect(paths), reader, host)
+    end
+
+    # A single document that is already parsed. The diagnostics land in
+    # `context`, as they always have for callers that hold one.
     def parse(context : Context, document : YAML::Any, path : String) : Profile
-      root = Node.root(document)
-      require_header!(root, path)
-      Manifest.parse(context, root, path)
+      sources = [Source.new(path, context.base_dir, document)]
+      build(context, Composer.new(context.host, sources).compose, path)
     end
 
-    # The header is checked before parsing rather than collected as a
-    # diagnostic, because a document without it is not a profile at all and
-    # every field-level complaint that followed would be noise.
-    private def require_header!(root : Node, path : String) : Nil
-      if root.null?
-        refuse(path, "config file is empty")
-      end
-      unless root.mapping?
-        refuse(path, "config root must be a YAML mapping")
-      end
-      return if root.has_key?("apiVersion") || root.has_key?("kind")
-
-      refuse(path, "missing profile header; expected " \
-                   "apiVersion: #{Manifest::SUPPORTED_API_VERSION} with kind: #{Manifest::SUPPORTED_KIND}")
-    end
-
-    private def refuse(path : String, reason : String) : NoReturn
-      raise ConfigError.new("Failed to load config from #{path}: #{reason}")
-    end
-
-    # Reads the file with the checks that have to happen before parsing: a
-    # symlinked or oversized config is refused rather than followed.
+    # The one document in the file at `path`.
     def read(path : String) : YAML::Any
-      info = begin
-        File.info(path, follow_symlinks: false)
-      rescue File::NotFoundError
-        refuse(path, "File does not exist")
-      end
+      sources = Sources.new.read(path)
+      return sources.first.document if sources.size == 1
+      Sources.refuse(path, "holds #{sources.size} YAML documents; load it with Loader.load")
+    end
 
-      unless info.file?
-        refuse(path, "config must be a regular non-symbolic file")
-      end
-      if info.size > MAX_CONFIG_BYTES
-        refuse(path, "config exceeds maximum size of #{MAX_CONFIG_BYTES} bytes")
-      end
+    private def checked(loaded : Loaded, strict : Bool) : Profile
+      failed = loaded.diagnostics.any? { |diagnostic| diagnostic.error? || (strict && diagnostic.warning?) }
+      raise ValidationError.new(loaded.diagnostics) if failed
+      loaded.profile
+    end
 
-      content = begin
-        File.read(path)
-      rescue error : File::Error
-        refuse(path, error.message.to_s)
-      end
+    private def assemble(sources : Array(Source), reader : Sources, host : HostFacts) : Loaded
+      composer = Composer.new(host, sources, reader)
+      composition = composer.compose
+      context = Context.new(composition.base_dir, host)
+      profile = build(context, composition, sources.first.label)
 
-      begin
-        YAML.parse(content)
-      rescue error : YAML::ParseException
-        refuse(path, "YAML parse error: #{error.message}")
+      diagnostics = context.diagnostics.diagnostics
+      diagnostics.concat(skipped_overlay_errors(composer, composition, host)) if diagnostics.none?(&.error?)
+      Loaded.new(profile, diagnostics, composition)
+    end
+
+    # Parses the composed document. The parser reports against that document,
+    # so what it found is moved back to where each piece was written.
+    private def build(context : Context, composition : Composition, label : String, check_target : Bool = true) : Profile
+      found = context.diagnostics.diagnostics
+      found.concat(composition.diagnostics)
+      parsed_from = found.size
+
+      context.origins = composition.origins
+      context.skipped_items.concat(composition.skipped)
+      profile = Manifest.parse(context, Node.root(composition.document), label, check_target)
+
+      (parsed_from...found.size).each { |index| found[index] = composition.origins.locate(found[index]) }
+      profile
+    end
+
+    # An overlay this host leaves out is still part of the profile, and the
+    # machine it is for should not be where its mistakes are first seen. Each
+    # is merged into a throwaway copy and parsed; only what that adds to an
+    # otherwise valid profile is reported, so the errors are the overlay's.
+    private def skipped_overlay_errors(composer : Composer, composition : Composition, host : HostFacts) : Array(Diagnostic)
+      composition.members.select(&.skipped).flat_map do |member|
+        trial = composer.compose(forced: member.name)
+        context = Context.new(trial.base_dir, host)
+        build(context, trial, member.label, check_target: false)
+        context.diagnostics.errors
+          .map { |found| explain_skipped(found, member) }
       end
+    end
+
+    private def explain_skipped(found : Diagnostic, member : Composition::Member) : Diagnostic
+      note = "found in overlay '#{member.name}', which this host skips (#{member.skipped})"
+      Diagnostic.new(found.severity, found.path, found.message, [found.hint, note].compact.join("; "), found.rule)
+    end
+
+    # The directory relative paths in the profile resolve against: the one
+    # holding the real file. A profile symlinked into `~/.config/fluxion` from
+    # a dotfiles checkout refers to the scripts beside it in that checkout,
+    # not to whatever sits next to the link.
+    def profile_dir(path : String) : String
+      File.dirname(File.realpath(path))
+    rescue File::Error
+      File.dirname(File.expand_path(path))
     end
 
     # The default profile location, used when `-c` is not given.

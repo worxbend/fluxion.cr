@@ -154,30 +154,82 @@ business of the scenarios under `e2e/`.
 
 ## Adding a step kind
 
-Six places, in order:
+Seven places, in order:
 
 1. **`core/steps/`** — the validated data. No IO.
 2. **`config/step_parser/`** — YAML in, that type out.
-3. **`config/plan_kinds.cr`** — the kind id, its category, and its entry in
+3. **`config/schema.cr`** — the fields the kind's `spec` accepts, in
+   `Schema::STEP_SPECS`. Validation rejects every key that is not declared
+   there, so a parser that reads a key the schema does not list has added a
+   field nobody can use: every profile that sets it fails with "unknown
+   field". The same goes for a new field on an existing kind.
+4. **`config/plan_kinds.cr`** — the kind id, its category, and its entry in
    `STEP_TYPES`. `fluxion kinds`, `validate`, the did-you-mean suggester, and
    the mapper all read that one table, so they cannot drift apart.
-4. **`core/item_type.cr`** and **`executor/item_types.cr`** — the `ItemType`
+5. **`core/item_type.cr`** and **`executor/item_types.cr`** — the `ItemType`
    member and the arm that maps the step onto it. This is the discriminator
    written to the state file and the key probes dispatch on, so getting it
    wrong misreports the item rather than failing.
-5. **`executor/step_executor.cr`** or **`executor/executors/`** — the commands.
+6. **`executor/step_executor.cr`** or **`executor/executors/`** — the commands.
    Register it in `ExecutorRegistry.default`.
-6. **`executor/probe.cr`** — how to tell whether it is already there, if it has
+7. **`executor/probe.cr`** — how to tell whether it is already there, if it has
    an observable footprint. Register it in `ProbeRegistry.default`.
 
 Then document it in `docs/config-schema.md`, in the same order the table
 declares it.
 
-Steps 3 and 4 are the ones that used to fail silently — a kind missing from
+Steps 4 and 5 are the ones that used to fail silently — a kind missing from
 `STEP_TYPES` vanished from the profile while `validate` still reported success,
 and a kind missing from the `ItemType` table recorded its items under the wrong
 discriminator. Both now fail loudly, and `spec/config/kind_tables_spec.cr`
 checks the tables against each other and against every `Step` subclass.
+`spec/config/schema_spec.cr` holds `STEP_SPECS` to the kind table, and
+`spec/config/docs_examples_spec.cr` runs every YAML example in
+`docs/config-schema.md` through the parser, so the reference and the schema
+cannot quietly disagree.
+
+### How a profile is read
+
+Three stages, each in its own file, all before anything is validated:
+
+1. `Config::Sources` reads what `-c` named — files, directories, several
+   `---` documents — through `Config::Document`, a YAML parser that keeps
+   scalars as written (`0644`, `1.20`) and rejects duplicate keys.
+2. `Config::Composer` turns those documents into one. `Config::Sugar` expands
+   the shorthand of each (`spec.steps`, a kind as a key, unnamed steps), and
+   `Config::Overlay` merges every `ProfileOverlay` the host selects into the
+   one `WorkstationProfile`, by name. `Config::Origins` remembers which
+   document each piece came from, so a diagnostic raised against the merged
+   document is reported at the path its author wrote.
+3. `Config::Manifest` parses the result, which is an ordinary long-form
+   profile. `fluxion render` prints exactly this document.
+
+A profile that is one plain file passes through the first two stages
+untouched, and everything from here on never sees shorthand or an overlay —
+which is why neither can drift from the long form.
+
+`Config::Interpolator` substitutes `${...}` over the merged tree.
+`Manifest` then holds the whole document to `Schema::PROFILE` through
+`Context#expect_fields` — unknown keys and wrongly shaped values are reported
+there, once, for every level — and only after that do the parsers read the
+fields they know. A `when` block and a step's `spec` are checked where they
+are parsed (`ConditionParser`, `Manifest`), because their fields depend on
+context.
+
+`Schema` is plain data: a `Fields` per mapping, each key with a `Shape` and,
+where it nests, the `Fields` below it. `Config::JsonSchema` generates the
+editor schema from it (`fluxion schema`), and `spec/config/json_schema_spec.cr`
+fails when the committed copy under `schema/` no longer matches. After
+changing a field table, regenerate it:
+
+```bash
+./dev build && ./dev fluxion schema > schema/fluxion.v1alpha1.schema.json
+```
+
+A field that only exists in a written file — `spec.steps`, `spec.include`, an
+overlay's `spec.when` — is declared in the "what a profile may be written as"
+tables at the end of the envelope section, which the JSON Schema reads and the
+parser never sees.
 
 ## Adding a command
 

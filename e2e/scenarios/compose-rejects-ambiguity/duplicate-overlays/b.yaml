@@ -1,0 +1,5 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata: {name: same}
+spec:
+  vars: {from: b}

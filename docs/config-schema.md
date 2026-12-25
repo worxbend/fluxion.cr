@@ -1,11 +1,15 @@
 # Config schema reference
 
-A Fluxion profile is a single YAML document: a `WorkstationProfile` manifest
-with an `apiVersion`/`kind` header, a target, and a list of phases. Place it in
-`~/.config/fluxion/` or pass it with `-c`.
+A Fluxion profile is a `WorkstationProfile` manifest: a YAML document with an
+`apiVersion`/`kind` header and a list of phases. Save it as
+`~/.config/fluxion/default.yaml`, which is what every command reads when `-c`
+is not given, or pass any other path with `-c`. A profile can also be spread
+over several files and patched per machine — see
+[Composition](#composition-several-files-one-profile) — and written far more
+briefly than the long form shown here — see [Shorthand](#shorthand).
 
 ```yaml
-apiVersion: initkit.io/v1alpha1
+apiVersion: fluxion.dev/v1alpha1
 kind: WorkstationProfile
 metadata:
   name: developer-workstation
@@ -23,9 +27,12 @@ spec:
             packages: [git, curl, ripgrep]
 ```
 
-The accepted `apiVersion` is `initkit.io/v1alpha1`, kept as a compatibility
-identifier. Fluxion is the product and the command name: `fluxion validate`,
-`fluxion plan`, `fluxion dry-run`, and `fluxion apply` all read this document.
+`apiVersion` is `fluxion.dev/v1alpha1`. `initkit.io/v1alpha1`, the name the
+schema was born under, is accepted as well and means exactly the same;
+existing profiles do not need to change.
+
+For completion and validation in an editor, see
+[Editor support](#editor-support).
 
 ---
 
@@ -33,22 +40,348 @@ identifier. Fluxion is the product and the command name: `fluxion validate`,
 
 | Field | Required | Description |
 |---|---:|---|
-| `apiVersion` | yes | Must be `initkit.io/v1alpha1`. |
-| `kind` | yes | Must be `WorkstationProfile`. |
+| `apiVersion` | yes | `fluxion.dev/v1alpha1`, or the older `initkit.io/v1alpha1`. |
+| `kind` | yes | `WorkstationProfile`. (`ProfileOverlay` documents patch one; see [Composition](#composition-several-files-one-profile).) |
 | `metadata.name` | yes | Profile identity, used for state, reporting, and resume checks. Must not be blank or contain spaces. |
-| `metadata.labels` | no | Free-form string map, carried but not interpreted. |
-| `spec.target` | yes | Declared target OS. |
+| `metadata.labels` | no | Free-form string map. Accepted for your own bookkeeping; Fluxion does not read it. |
+| `spec.target` | no | Declared target OS. Inferred from the host when left out. |
 | `spec.policy` | no | Profile-level execution defaults. |
 | `spec.vars` | no | String variables available to `${...}` interpolation. |
 | `spec.sources` | no | Repository and Flatpak remote declarations run as a prelude. |
-| `spec.phases` | yes | The phase DAG. At least one phase, each with at least one step. |
+| `spec.phases` | yes¹ | The phase DAG. At least one phase, each with at least one step. |
+| `spec.steps` | no | Shorthand for a phase named `default`; see [Shorthand](#shorthand). |
+| `spec.include` | no | Overlay files to merge in; see [Composition](#composition-several-files-one-profile). |
+
+¹ unless `spec.steps` is given.
 
 The header is the only version signal, and it is checked before anything else. A
 document that is empty, is not a mapping, or carries neither `apiVersion` nor
 `kind` is refused with a single message naming the header it expected: it is not
 a profile at all, and every field-level complaint after that would be noise.
 
-A profile is also refused if it is a symlink or larger than 8 MiB.
+A file is also refused if it is larger than 8 MiB or is not a regular file. A
+file may hold several documents separated by `---`; every one of them is read,
+and each must be a `WorkstationProfile` or a `ProfileOverlay`.
+
+A profile may be a symlink, which is how dotfile managers put one in place.
+The link is followed, and relative paths in the profile (`script:`, `source:`,
+`workingDir:`, a delegated `config:`) resolve against the directory holding the
+real file, not the directory holding the link. `${profile.dir}` names that
+directory.
+
+### Strictness
+
+Fluxion reads a profile the way `kubectl` reads a manifest: anything it does
+not understand is an error, never something it skips over.
+
+- **Unknown fields are errors**, at every level — the top level, `metadata`,
+  `spec`, a phase, a step, a step's `spec`, an item inside it, a `when` block.
+  The diagnostic names the exact path and, when the key is close to a real
+  one, the spelling that was probably meant:
+
+  ```text
+  error spec.phases[1].dependson: unknown field 'dependson'
+          did you mean 'dependsOn'?
+  ```
+
+  A misspelt key is the mistake that changes what runs without failing: a
+  typo'd `dependsOn` drops the ordering, a typo'd `when` runs the step on
+  every host.
+- **A key may appear once per mapping.** Two `spec:` blocks under one step are
+  a YAML parse error naming the line, not "the last one wins".
+- **Values must have the right type.** `sudo: ture`, `timeoutSeconds: abc`,
+  `dependsOn: {core: true}` and a `spec` that is a string are errors; none of
+  them falls back to the field's default.
+- **Scalars mean what was written.** A profile has no floating-point, octal or
+  date fields, so `version: 1.20` is the string `1.20` (not the number `1.2`),
+  `mode: 0644` is the mode `0644` (not YAML's octal `420`), and
+  `release: 2024-01-01` is a label. Quoting them is allowed and changes
+  nothing. `true`/`false` — and YAML's `yes`/`no`/`on`/`off` — are booleans;
+  quote them where a string is meant.
+
+The accepted fields are declared once, in `src/fluxion/config/schema.cr`; the
+tables in this document describe the same set, and so does the JSON Schema
+`fluxion schema` prints.
+
+---
+
+## Composition: several files, one profile
+
+One machine's setup rarely fits one file comfortably, and two machines rarely
+want exactly the same one. Fluxion's model for both is deliberately small:
+
+- there is exactly **one `WorkstationProfile`** — the base;
+- any number of **`ProfileOverlay`** documents are merged into it **by name**;
+- an overlay may carry a `when`, and is left out on machines it does not match.
+
+The result is one ordinary profile. `fluxion render` prints it, and everything
+else — `validate`, `plan`, `apply`, state — works on that one profile, named by
+the base's `metadata.name`.
+
+### Where documents come from
+
+| Given | Read |
+|---|---|
+| `-c file.yaml` | Every `---` document in the file. |
+| `-c directory/` | Every `*.yaml` and `*.yml` file directly in it, in name order. Subdirectories and dot-files are not read. |
+| `-c a -c b` | Both, in the order given. `-c` may be repeated. |
+| `spec.include` in the profile | The files it lists. |
+
+Every YAML file in a directory given to `-c` must be a Fluxion document; a
+file that is something else is an error, not something skipped. Keep scripts
+and other tools' configuration in a subdirectory. A file reached twice — listed
+in `spec.include` and also sitting in the directory — is read once.
+
+```yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: workstation
+spec:
+  include:
+    - ./common.yaml                            # must exist
+    - path: ./hosts/${host.hostname}.yaml      # only on machines that have one
+      optional: true
+  phases:
+    - name: packages
+      steps:
+        - name: cli
+          kind: pacman-packages
+          spec:
+            packages: [git, zsh]
+```
+
+`spec.include` entries are paths relative to the profile's file, each a string
+or an object with `path` and `optional`. A path may use the built-in variables
+and the environment — `${host.hostname}`, `${host.os.id}`, `${env.ROLE}` — but
+not `spec.vars`, which overlays are themselves allowed to set. A missing file
+is an error unless the entry says `optional: true`, in which case it is listed
+among the skipped entries. A variable that does not resolve is always an
+error: "this machine has no host file" and "the path could not be worked out"
+are different things. Only the `WorkstationProfile` may include, and what it
+includes must be overlays.
+
+### `ProfileOverlay`
+
+```yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: workstation
+spec:
+  vars:
+    editor: vim
+  phases:
+    - name: packages
+      steps:
+        - name: cli
+          kind: pacman-packages
+          spec:
+            packages: [git, zsh]
+        - name: games
+          kind: pacman-packages
+          spec:
+            packages: [steam]
+---
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: laptop                 # required, unique among overlays
+spec:
+  when:                        # optional: merge only on matching machines
+    chassis: laptop
+  vars:
+    editor: nvim               # replaces the profile's value
+  phases:
+    - name: packages           # a phase the profile has: patched
+      steps:
+        - name: cli            # a step the phase has: patched
+          spec:
+            packages: [powertop]     # lists append: git, zsh, powertop
+        - name: games
+          enabled: false       # switched off on this machine
+        - name: power          # a step the phase does not have: added
+          kind: pacman-packages
+          spec:
+            packages: [tlp]
+    - name: services           # a phase the profile does not have: added
+      dependsOn: [packages]
+      steps:
+        - name: tlp
+          kind: systemd-unit
+          spec:
+            units: [tlp.service]
+```
+
+An overlay's `spec` takes the fields a profile's does (except `include`), plus
+`when`. It is merged into the profile's `spec` by one rule:
+
+| In the overlay | Effect |
+|---|---|
+| an object | merged key by key |
+| a list | **appended** to the profile's list |
+| a scalar | replaces the profile's value |
+| `null` | removes the key |
+| an entry of `phases`, or of a phase's `steps` | matched by `name`: an existing name is patched by the rows above, a new name is added at the end |
+
+So an overlay adds packages by naming the step and listing only the new ones,
+overrides a variable by setting it, and turns a step or a phase off with
+`enabled: false`. There is no way to delete one element of a list; a step
+whose list a machine needs shorter is switched off there and declared again
+under another name.
+
+Overlays are applied in order: those from `spec.include`, as listed, then the
+rest in the order `-c` supplied them (name order within a directory). Later
+overlays see what earlier ones did.
+
+A step being patched need not repeat its `kind`; if it does, it must be the
+same one. A step with no `kind` is always a patch, so naming a step the phase
+does not have is an error rather than a new step with a missing kind:
+
+```text
+error laptop.yaml: spec.phases[0].steps[0]: patches step 'clu', which phase 'packages' does not declare
+        did you mean 'cli'?
+```
+
+### `when` on an overlay
+
+`spec.when` takes the same matchers as a step's `when` — `distribution`,
+`hostname`, `gpu`, `chassis`, `virtualization`, `architecture`, `env` and the
+rest of [Conditions](#conditions). An overlay that does not match is not
+merged and appears among the skipped entries with the reason:
+
+```text
+Skipped entries:
+  ○ laptop                       when.chassis is desktop, needs laptop
+```
+
+It is still validated: Fluxion merges it into a scratch copy of the profile and
+reports what that breaks, so a mistake in the laptop overlay is found on the
+desktop where it was written.
+
+An overlay is selected when the profile is loaded, before any step has run, so
+its `when` may not use `commands` / `commandExists` — a tool installed by the
+run itself could never be seen. Guard the steps themselves for that.
+
+The declared `spec.target` is checked against the merged profile. A profile
+whose overlays add other distributions' package steps either leaves
+`spec.target` out, or guards those steps themselves.
+
+### What is refused
+
+Composition is only useful if it is predictable, so anything that could be
+read two ways is an error naming both sides:
+
+- more than one `WorkstationProfile`, or overlays with no profile to patch;
+- two overlays with the same `metadata.name`;
+- a YAML file in the directory that is neither kind;
+- a step declared in two documents under the same name with a `kind` in both
+  — which is "two steps with one name", reported with the file that declared
+  it first;
+- an overlay changing a step's `kind`;
+- an unnamed step in an overlay whose generated name (see
+  [Shorthand](#shorthand)) lands on an existing step. Write the name out to
+  extend that step, or choose another to add one.
+
+When a profile is composed from more than one document, every diagnostic is
+prefixed with the document it came from — the file, and `#2` for the second
+document in it — followed by the path as written in that document.
+
+### Paths and names
+
+Relative paths (`script:`, `source:`, a delegated `config:`) resolve against
+the directory of the file holding the `WorkstationProfile`, whichever document
+they are written in, and `${profile.dir}` is that directory. State is recorded
+under the profile's `metadata.name`; overlay names appear only in diagnostics
+and skip reasons.
+
+### Seeing the result
+
+```bash
+fluxion render -c ~/.config/fluxion/         # the merged, expanded profile
+fluxion plan   -c ~/.config/fluxion/         # what it would do here
+```
+
+`render` prints one `WorkstationProfile` in the long form, with a comment
+listing every document read, which overlays were skipped and why, and which
+document each step came from. Its output is a valid profile: redirect it to a
+file and `-c` that file to get the same plan. Variables are left as written.
+
+`examples/composed/` is a working directory profile: a base, an overlay per
+distribution and chassis, and a per-host include.
+
+---
+
+## Shorthand
+
+The long form — `phases`, then `steps`, each with `name`, `kind` and `spec` —
+is what Fluxion parses and what every table in this document describes. A
+profile may be written more briefly; the short forms are expanded when the
+file is read and mean exactly the same.
+
+```yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: cachy
+spec:
+  steps:
+    - pacman-packages: [git, zsh, fzf]
+    - flatpak-packages: [org.telegram.desktop]
+    - systemd-unit: [docker.service]
+    - user-groups: [docker]
+    - name: clock
+      when: {chassis: laptop}
+      system-setting:
+        timezone: Europe/Kyiv
+```
+
+| Short form | Stands for |
+|---|---|
+| no `spec.target` | the distribution of the machine the profile is applied on |
+| `spec.steps: [...]` | a phase named `default` holding those steps, placed before `spec.phases` |
+| `- <kind>: [a, b]` | `kind: <kind>` with the list as the kind's list field |
+| `- <kind>: a` | the same, a list of one |
+| `- <kind>: {...}` | `kind: <kind>` with the object as its `spec` |
+| `- <kind>:` | `kind: <kind>` with no `spec` (the Control kinds) |
+| a step with no `name` | `name: <phase>-<kind>` |
+
+The list field of each kind that has one:
+
+| Kind | Field |
+|---|---|
+| `apt-packages`, `aur-packages`, `cargo-packages`, `dnf-packages`, `pacman-packages`, `zypper-packages`, `sdkman-packages` | `packages` |
+| `flatpak-packages` | `apps` |
+| `commands` | `commands` |
+| `shell-scripts` | `scripts` |
+| `file-writes` | `files` |
+| `systemd-unit` | `units` |
+| `user-groups` | `groups` |
+| `git-repo` | `repos` |
+| `gpg-key` | `keys` |
+
+Every other kind takes an object: `- system-setting: {timezone: Europe/Kyiv}`.
+The step's own fields — `name`, `description`, `when`, `enabled`, `execution` —
+sit beside the kind key as they would beside `kind`.
+
+A few rules keep the short form from being a second schema:
+
+- A step uses either the kind key or `kind` and `spec`, never both, and names
+  one kind.
+- An unnamed step is called `<phase>-<kind>`: the first example's steps are
+  `default-pacman-packages`, `default-flatpak-packages` and so on. That name
+  is what `plan`, `status` and `state forget` show and take. Two unnamed steps
+  of the same kind in one phase are an error — a numbered name would change
+  when a step was inserted above it — so name at least one of them.
+- A profile that uses `spec.steps` may also have `spec.phases`, which may
+  `dependsOn: [default]`, but may not declare a phase called `default` itself.
+- `spec.target`, when present, is still enforced: a `pacman-packages` step in
+  a profile that declares `fedora` is an error.
+
+Nothing is hidden: `fluxion plan` lists every step under its generated name,
+and `fluxion render` prints the profile in the long form. Diagnostics name the
+place in the file that was written (`spec.steps[2]`), with the field inside a
+step in its long-form position (`spec.steps[2].spec.packages[0]`).
 
 ---
 
@@ -58,7 +391,7 @@ A profile is also refused if it is a symlink or larger than 8 MiB.
 spec:
   target:
     os:
-      distribution: debian     # required
+      distribution: debian     # required when `target` is given
       codename: bookworm       # debian/ubuntu: preferred over release
       release: "12"            # optional; `version` is accepted as an alias
 ```
@@ -68,10 +401,34 @@ Supported distributions are `fedora`, `arch`, `opensuse`, `debian`, and
 Manjaro, and Garuda are `arch`; Pop!\_OS and Linux Mint are `ubuntu` — because
 that is the right answer for every decision Fluxion makes from the value.
 
+`spec.target` may be left out altogether. The profile is then for whichever
+machine it is applied on: the target is that machine's distribution, and the
+package-manager check below is made against it. Declare a target when the
+profile is meant for one distribution and should say so when applied on
+another.
+
 The target is a declaration, not a selector. It is mapped into the core model so
 validation, state, and reports have something to name, and it is what
 `validate` checks package managers against, but it does not decide which steps
 run. That is settled by host facts and `when` rules.
+
+`spec.target.os` takes `distribution`, `codename` and `release` (or `version`)
+and nothing else. To restrict work to an architecture or an OS family, use a
+`when` rule.
+
+The target is compared with the machine in one way. A step that is selected on
+this host and installs with a distribution package manager the host does not
+have — a `dnf-packages` step on Arch — will fail when it runs, so:
+
+- `fluxion validate` reports it as a warning (the profile itself is valid; it
+  is the machine that is the wrong one);
+- `fluxion doctor` reports `target os` as a failing check;
+- `fluxion apply` refuses to start and names the steps. Guard them with
+  `when: {distribution: ...}`, or pass `--allow-foreign-steps` to run them
+  anyway.
+
+A profile that targets one distribution and guards everything meant for
+another runs anywhere without complaint.
 
 Debian and Ubuntu identify releases by codename, so `codename` is read first
 there; everywhere else `release` (or `version`) is the useful label.
@@ -94,7 +451,7 @@ spec:
 | `dryRun` | Config-level dry-run default. The CLI dry-run modes still force non-mutating execution regardless. |
 | `continueOnError` | Default for steps that set neither `execution.continueOnError` nor `spec.continueOnError`. |
 | `requireSudo` | Require a successful sudo preflight before any live mutation. TUI runs may authenticate through the shared sudo session; non-interactive runs need `sudo -n -v` to succeed. Dry runs never authenticate. |
-| `statePath` | Compatibility field, validated for path safety. Runtime state uses Fluxion's profile state directory. |
+| `statePath` | Compatibility field: accepted, must not be blank, and otherwise ignored. Runtime state uses Fluxion's profile state directory. |
 
 ---
 
@@ -107,22 +464,72 @@ spec:
     configDir: ${HOME}/.config/fluxion
 ```
 
-`${...}` tokens are interpolated across every string in the document before
-validation and mapping. Lookup order is:
+`${name}` tokens are interpolated across every string in the document before
+validation and mapping. `spec.vars` values must be strings and may reference
+each other. A name resolves to the first of:
 
-1. Runtime environment variables, plus a defaulted `HOME` and `USER`.
-2. `spec.vars` values, which may reference other variables.
-3. Host variables: `host.os.name`, `host.os.arch`, `host.user`, `host.home`.
+1. A `spec.vars` entry. The profile's own declarations always win, so a
+   variable named `EDITOR` or `SHELL` means the same thing in a terminal, over
+   SSH and in a container.
+2. A built-in variable, from the table below.
+3. `env.NAME` — the environment variable `NAME`, stated explicitly.
+4. A bare `NAME` from the environment, which is how `${NPM_TOKEN}` works.
 
-Cycles and unresolved names are validation errors carrying the field path, and
-an unresolved variable inside a step names that step.
+| Built-in | Value |
+|---|---|
+| `HOME`, `host.home` | The home directory Fluxion acts on. |
+| `USER`, `host.user` | The account Fluxion acts on. Taken from the passwd entry when `USER` and `LOGNAME` are unset (`docker exec`, systemd, cron), so it is never empty. |
+| `profile.dir` | The directory holding the profile file, after following a symlink. |
+| `profile.name` | `metadata.name`. |
+| `host.hostname` | The short host name. |
+| `host.os.id`, `host.os.name` | The host's own `/etc/os-release` ID: `cachyos` on CachyOS. |
+| `host.os.distribution` | The base distribution it maps to: `arch` on CachyOS. |
+| `host.os.family` | `arch`, `debian`, `fedora` or `suse`. |
+| `host.os.arch` | `amd64` or `arm64`. |
 
-Only braced `${name}` syntax is interpreted. Shell syntax — `$(...)`, backticks,
-globs, unbraced `$VAR` — stays literal. Interpolation is refused inside shell
-expressions (`commands[].run`, `shellCommand`, `unless`, `probeCommand`, an
-assertion `command`), because context-free substitution cannot be made safe for
-every shell grammar. Pass data through `env`, or use a structured `command` plus
-`args`/`argv`.
+A cycle or a name nothing defines is a validation error carrying the field
+path — and, inside a step, the step's name — with the nearest defined variable
+as a suggestion. A built-in that could not be determined on this host is
+undefined, not empty.
+
+**Writing a literal `${...}`.** `$${name}` renders as `${name}` and is never
+looked up. Use it wherever the text is meant for something else to expand
+later — a dotfile written by `file-writes`, a systemd unit, a `.desktop` file:
+
+```yaml
+content: |
+  export PATH="$${HOME}/.local/bin:$${PATH}"
+  export EDITOR="$${EDITOR:-vim}"
+```
+
+Without the escape the first line would be written with the `HOME` and `PATH`
+of the bootstrap run, and the second would be an "unresolved variable" error.
+
+**Shell syntax is left to the shell.** Only braced `${name}` is interpreted;
+`$(...)`, backticks, globs and unbraced `$VAR` stay literal everywhere. And in
+a field whose contents are handed to a shell, Fluxion substitutes nothing at
+all: `${HOME}`, `${1:-default}`, `${files[@]}` and `${name%.txt}` reach the
+shell exactly as written. Those fields are a `commands` string item, `run` and
+`shellCommand`, `unless`, `probeCommand`, an `assert` step's `command`, and an
+inline `shell-scripts` `content` body.
+
+The one thing refused there is a name only Fluxion could resolve — a
+`spec.vars` entry, or `host.*`, `profile.*`, `env.*` — because the shell would
+expand it to nothing and the command would run with a hole in it. Context-free
+substitution into shell text cannot be made safe, so pass the value as data
+instead: through `env`, or as an element of `argv`/`args`, both of which
+interpolate.
+
+```yaml
+vars:
+  binDir: ${HOME}/.local/bin
+# ...
+commands:
+  - name: list-bin
+    env:
+      BIN_DIR: ${binDir}          # interpolated: env values are data
+    run: 'ls "${BIN_DIR}"'        # left for the shell
+```
 
 ---
 
@@ -137,6 +544,7 @@ spec:
     - name: shell-foundation        # required, unique across the profile
       description: "Login shell and its plugins"
       dependsOn: [system-foundation] # optional, defaults to []
+      enabled: true                  # false leaves the whole phase out
       when:                          # optional; same grammar as a step's `when`
         distribution: fedora
       restartPolicy:
@@ -156,6 +564,7 @@ spec:
 | `name` | yes | Unique across the profile. It is what `plan`, `explain`, and `state` print. |
 | `description` | no | One line, shown in plans and reports. |
 | `dependsOn` | no | Phases that must complete first. Targets must exist and must not form a cycle. |
+| `enabled` | no | `false` skips every step of the phase, each reported as `phase <name> disabled (enabled: false)`. |
 | `when` | no | Host condition for the whole phase. |
 | `restartPolicy` | no | What has to happen before later work is meaningful. |
 | `execution.continueOnError` | no | Default `true`. |
@@ -219,9 +628,10 @@ Every step in `spec.phases[].steps[]` has the same envelope, whatever it
 installs:
 
 ```yaml
-- name: base-packages           # required, unique across the WHOLE profile
+- name: base-packages           # unique across the WHOLE profile
   kind: dnf-packages            # required, from the kind table below
   description: "Everything a shell needs"
+  enabled: true                 # false leaves the step out
   when:
     distribution: fedora
   execution:
@@ -233,9 +643,10 @@ installs:
 
 | Field | Required | Description |
 |---|---:|---|
-| `name` | yes | Unique across the whole profile, not merely within the phase. |
+| `name` | no | Unique across the whole profile, not merely within the phase. Defaults to `<phase>-<kind>`; see [Shorthand](#shorthand). |
 | `kind` | yes | One of the ids in the kind table. Surrounding space and case are normalized before lookup. |
 | `description` | no | One line, shown in plans and reports. |
+| `enabled` | no | `false` leaves the step out of the plan. It is still validated, and listed among the skipped entries as `disabled (enabled: false)`. Mostly set from an overlay. |
 | `when` | no | Host condition for this step. |
 | `execution.continueOnError` | no | Overrides the kind default and `spec.continueOnError`. |
 | `spec` | all but Control | The kind-specific payload. |
@@ -269,7 +680,8 @@ else.
 
 ### Conditions
 
-`when` selects or skips a phase or a step from host facts and `PATH` checks.
+`when` selects or skips a phase, a step, or a single item of a `commands`,
+`shell-scripts` or `file-writes` step, from facts about the host.
 
 ```yaml
 when:
@@ -279,26 +691,74 @@ when:
   commandExists: apt
 ```
 
+Every field that is present must match (they are ANDed); the values inside one
+field are alternatives (ORed).
+
 | Field | Meaning |
 |---|---|
-| `os`, `osFamily` | Match the host OS family. Accepts the same spellings as `spec.target.os.family`, so `rhel` and `redhat` both mean `fedora`, and `opensuse` means `suse`. |
-| `distribution`, `distributions` | Match the host distribution. A derivative matches its parent — `ubuntu` matches a host reporting `pop` — and an unmapped distribution can be matched by its literal `os-release` ID. |
-| `version` | Match the host version. Compared as written; there is no alias table. |
-| `codename` | Match the host codename. Compared as written; there is no alias table. |
-| `architecture`, `architectures` | Match the host architecture. Accepts the same spellings as `spec.target.os.architecture`: `amd64`, `x86_64`, `x64`; and `arm64`, `aarch64`. |
+| `distribution`, `distributions` | The host's own `/etc/os-release` `ID`, **or** the base distribution Fluxion maps it to. On CachyOS (`ID=cachyos`, `ID_LIKE=arch`) both `cachyos` and `arch` match; on plain Arch only `arch` does. So `arch` means "Arch and everything built on it" and `cachyos` means CachyOS alone. Likewise `ubuntu` matches Pop!\_OS and Linux Mint, each of which also matches its own ID. A derivative Fluxion has no name for is mapped through its `ID_LIKE`. `archlinux` is accepted for `arch`. |
+| `os`, `osFamily` | The distribution family: `arch`, `debian`, `fedora` or `suse` (`rhel`/`redhat` mean `fedora`, `opensuse` means `suse`). Coarser than `distribution`: `debian` here matches Debian and Ubuntu alike. |
+| `version` | The host `VERSION_ID`. Compared as written; there is no alias table. |
+| `codename` | The host `VERSION_CODENAME`. Compared as written. |
+| `architecture`, `architectures` | `amd64` (also written `x86_64`, `x64`) or `arm64` (`aarch64`). |
+| `hostname` | The short host name, compared case-insensitively. |
+| `gpu` | The vendor of a display adapter present: `amd`, `intel`, `nvidia`, `other`, or `none` for a machine that has no display adapter. A machine with an Intel iGPU and an NVIDIA card matches both. |
+| `chassis` | `laptop`, `desktop`, `server` or `other`, from the SMBIOS chassis type; a machine with a battery counts as a laptop when SMBIOS does not say. |
+| `virtualization` | `none` (bare metal), `vm` or `container`. |
+| `env` | Environment variables. `env: NAME` or `env: [A, B]` requires each to be set and non-empty; `env: {NAME: value}` requires a value, which may be a list of alternatives. |
 | `commands` | Every listed command must exist on `PATH`. |
 | `commandExists` | At least one listed command must exist on `PATH`. |
-| `oneOf` | Match when any nested `when` branch matches. |
+| `oneOf` | A list of nested `when` blocks; matches when any of them does. |
 
 A matcher may be a string, a list of strings, or an object with `oneOf`,
-`equals`, or `value`. A value that names no known family or architecture is not
-an error — it simply matches no host, so the step is skipped with a reason
-rather than failing to load. The reserved `files`, `vars`, and `expression` fields are
-rejected rather than quietly treated as true, until Fluxion has typed,
-fail-closed semantics for them.
+`equals`, or `value`.
 
-Skipped work is reported with its reason in `plan`, `dry-run`,
-`apply --no-tui`, and the TUI.
+```yaml
+- name: amd-gpu-tools
+  kind: pacman-packages
+  when: {gpu: amd}
+  spec: {packages: [radeontop]}
+- name: intel-media
+  kind: pacman-packages
+  when: {gpu: intel}
+  spec: {packages: [intel-media-driver]}
+- name: laptop-power
+  kind: pacman-packages
+  when: {chassis: laptop, virtualization: none}
+  spec: {packages: [power-profiles-daemon]}
+```
+
+`fluxion facts` prints the value of every one of these on the current machine;
+see [commands.md](commands.md#facts). The hardware facts are read from sysfs
+and need no extra package: `gpu` from the PCI display-class devices,
+`chassis` from DMI and the power supplies, `virtualization` from DMI and the
+marker files container runtimes leave.
+
+**`when` fails closed.** A guard Fluxion cannot evaluate is a validation
+error, not a guard that is dropped:
+
+- an unknown or misspelt field (`distro: fedora`);
+- a matcher that names no value, including an object without `oneOf`,
+  `equals` or `value`;
+- an empty block (`when: {}`);
+- a word outside a closed vocabulary — `os`, `architecture`, `gpu`, `chassis`
+  and `virtualization` each accept only the values listed above, so
+  `architecture: amd46` is a typo rather than a guard that matches nothing;
+- the reserved fields `files`, `vars` and `expression`, which are rejected
+  until Fluxion has typed semantics for them.
+
+`distribution`, `version`, `codename` and `hostname` are free text, because
+the host defines their vocabulary; a value no host reports simply never
+matches. A fact that could not be detected on this machine matches nothing —
+not even `gpu: none` — so the guarded work is skipped rather than guessed at.
+
+**Skipped work is still validated.** A step or phase whose `when` is unmet on
+this host is parsed and checked exactly like one that will run, so `validate`
+answers "is this profile valid" rather than "is the part this machine selects
+valid".
+
+Skipped work is reported with its reason — `when.distribution is cachyos
+(arch), needs fedora` — in `plan`, `dry-run`, `apply --no-tui`, and the TUI.
 
 ---
 
@@ -361,9 +821,13 @@ spec:
 
 The sections are `apt`, `dnf`, `rpm` (an alias for `dnf`), `zypper`, and
 `flatpak`, and each entry's `spec` is exactly the corresponding repository
-kind's. `pacman` entries are accepted by the schema but generate no setup
-operations; their server URL is still transport-validated, and a checksum is
-rejected because a mirror base URL is not a finite artifact Fluxion can verify.
+kind's. An entry's `kind` is optional — the section already decides it — and
+is an error when it names a different kind. Entries are validated whether or
+not this host will use them.
+
+There is no `pacman` section, and writing one is an "unknown field" error
+rather than something silently ignored: declare a pacman repository as a
+[`pacman-repository`](#pacman-repository) step in a phase.
 
 The repository and remote kinds these sections use are also available as
 ordinary phase steps. Use `sources` when the repository should exist before
@@ -458,6 +922,49 @@ which distribution the step will run on. `cargo-packages` is never checked,
 since cargo owns its own tree rather than the distribution's.
 
 Items may also be objects with a `name`, which is what `fluxion import` emits.
+
+### Removing packages: `state: absent`
+
+`pacman-packages`, `aur-packages` and `flatpak-packages` take `state`, which is
+`present` (the default) or `absent`. A step with `state: absent` declares that
+its packages must **not** be installed:
+
+```yaml
+- name: debloat
+  kind: pacman-packages
+  spec:
+    state: absent
+    packages: [cachyos-hello, nano]
+```
+
+In the short form: `- pacman-packages: {state: absent, packages: [nano]}`.
+
+This is the only removal Fluxion performs, and it is always explicit. A
+package that merely disappears from a profile is not removed — `status` lists
+it as recorded but no longer declared, and it stays installed. To have it
+gone, here and on every other machine the profile is applied to, name it in a
+`state: absent` step and leave it there.
+
+- Each package is asked about first (`pacman -Q`, `flatpak list`). One that is
+  not installed is left alone and reported `skipped: already absent`; applying
+  the profile again changes nothing.
+- An installed one is removed with `sudo pacman -Rns --noconfirm NAME` — the
+  package, the dependencies nothing else needs, and its config backups — or
+  `flatpak uninstall -y --noninteractive ID`. AUR packages are removed with
+  pacman too: once built they are ordinary pacman packages, and the helper is
+  not involved.
+- pacman refuses to remove a package another installed package depends on.
+  That item then fails with pacman's message; Fluxion does not cascade.
+- `plan` lists the items as `remove NAME`, under a step of type
+  `package-removal`, and `dry-run` shows the exact `pacman -Rns` command, so a
+  removal cannot be mistaken for an installation. `status` reports `absent`
+  or `still installed`.
+- A package that one selected step installs and another removes is a
+  validation error: the two would undo each other on every apply. Steps a
+  `when` leaves out on this machine are not compared, so a profile can install
+  a package on one machine and remove it on another.
+- `actions` cannot be combined with `state: absent`, and the other package
+  kinds do not accept `state`.
 
 ### `apt-packages`, `dnf-packages`, `pacman-packages`, `zypper-packages`
 
@@ -632,9 +1139,15 @@ against the root-owned system directories rather than a hardcoded location.
 Editing an inline body changes the phase fingerprint, so the step runs again
 instead of being skipped as already done.
 
-Item fields are `args`, `cwd` or `workingDir`, `env`, `sudo`,
+Item fields are `name`, `shell`, `args`, `cwd` or `workingDir`, `env`, `sudo`,
 `allowedExitCodes`, `creates`, `unless`, `confirm`, `timeout`, `timeoutSeconds`,
-and `when`. A bare string in `scripts` is a local path.
+and `when`. A bare string in `scripts` is a local path. An item whose `when`
+is unmet on this host is left out and listed as skipped; the rest of the step
+still runs.
+
+An inline `content` body is handed to its interpreter untouched: Fluxion
+substitutes nothing into it, so `${1:-default}` and `${array[@]}` are the
+shell's. Pass profile values in through `env` or `args`.
 
 Relative script, working-directory, and `creates` paths resolve from the
 directory holding the profile, which is also the default working directory. The
@@ -669,6 +1182,14 @@ argv command. An object with a string `run` or `shellCommand` is a shell
 command. The two stay distinct all the way down, so previews and redaction
 reflect the real execution boundary.
 
+An object item takes the same option fields as a `shell-scripts` item —
+`name`, `shell`, `cwd` or `workingDir`, `env`, `sudo`, `allowedExitCodes`,
+`creates`, `unless`, `confirm`, `timeout`, `timeoutSeconds` and `when` — and
+they belong on the item: the step's own `spec` takes only `shell`,
+`workingDir`, `commands`, `continueOnError` and `probeCommand`, so a
+`timeoutSeconds` beside `commands` is an unknown-field error rather than a
+timeout that is quietly not applied.
+
 Use `commands` for work that is genuinely imperative. Declare repositories and
 keys with the typed repository and `gpg-key` kinds so their remote artifacts are
 verified before anything privileged happens, and keep package installs in
@@ -690,12 +1211,21 @@ package kinds so Fluxion can still isolate and report individual packages.
         mode: "0644"
       - name: local-copy
         destination: ~/.config/tool/local.conf
-        source: /home/me/dotfiles/tool/local.conf
+        source: ./files/tool/local.conf
 ```
 
 Each item needs an absolute `destination` and exactly one of a string `content`
-or an absolute local `source`. Optional fields are `owner`, `group` and `mode`.
-`writes` is accepted as an alias for `files`.
+or a local `source`. A relative `source` resolves against the directory
+holding the profile, like every other local path. Optional fields are `name`,
+`owner`, `group`, `mode` and `when`. `writes` is accepted as an alias for
+`files`.
+
+`mode` is three or four octal digits, quoted or not: `0644`, `"0644"` and `644`
+are the same mode.
+
+`content` is interpolated like any other string, so a `${...}` meant for
+whatever reads the file later has to be escaped as `$${...}` — see
+[`spec.vars`](#specvars).
 
 There is no per-item `sudo`. Fluxion derives the privilege it needs from the
 destination's parent directory: an unprivileged atomic rename when that
@@ -1232,9 +1762,10 @@ before `sudo pacman -Sy`. Optional includes are normalized direct children of
 rather than a set — later tokens override earlier ones, and `Package`/`Database`
 prefixes scope an override to one side — so an enabled repository must end up
 requiring signed, trusted packages *and* databases. `Required TrustedOnly`
-satisfies both. Validation fails when the target OS is not Arch, when the server
-is not HTTPS or contains user-info, or when an enabled repository omits or
-weakens `sigLevel`.
+satisfies both. Validation fails when the server is not HTTPS or contains
+user-info, or when an enabled repository omits or weakens `sigLevel`. The step
+is not checked against `spec.target`; guard it with `when: {distribution: arch}`
+in a profile that also serves other distributions.
 
 #### `flatpak-remote`
 
@@ -1347,16 +1878,32 @@ can never be marked complete.
 Every diagnostic names the config path that caused it, and all of them are
 reported at once, so a profile with five mistakes takes one run to fix.
 
+- A field Fluxion does not know is an error, at every level, as is a value of
+  the wrong type or a key declared twice. See [Strictness](#strictness).
+- A `when` block must be fully understood: no unknown matcher, no matcher
+  without a value, no word outside a closed vocabulary.
+- Steps, phases and source entries this host skips are validated like the rest.
 - `apiVersion` and `kind` must be present and exact.
 - `metadata.name` must not be blank or contain spaces.
-- `spec.target.os.distribution` is required and must be a supported value.
-- `spec.phases` needs at least one phase, and each phase at least one step.
+- `spec.target.os.distribution`, when `spec.target` is given, must be a
+  supported value. With no `spec.target`, the host's distribution must be one
+  Fluxion knows.
+- Exactly one `WorkstationProfile` among the documents read; overlay names are
+  unique; an overlay patches only steps that exist and never changes a kind.
+  See [What is refused](#what-is-refused).
+- A step, an overlay or a phase that is skipped — by `when`, or by
+  `enabled: false` — is validated like the rest.
+- `spec.phases` (or `spec.steps`) needs at least one phase, and each phase at
+  least one step.
 - Phase names are unique across the profile.
 - `dependsOn` must name declared phases and must not form a cycle.
-- Step names are unique across the whole profile.
+- Step names are unique across the whole profile, generated ones included.
+- A package may not be installed by one selected step and removed by another.
 - Every step `kind` must be in the kind table.
 - `spec` is required by every kind except the Control ones.
-- A package kind must match the target distribution.
+- A package kind must match the target distribution, unless the step or its
+  phase is guarded by a `when` on `distribution` or `os`.
+- Every `${...}` outside a shell expression must resolve.
 - Package names must not be blank, option-shaped, or contain shell
   metacharacters.
 - Every remote URL must be HTTPS without user-info.
@@ -1368,6 +1915,42 @@ reported at once, so a profile with five mistakes takes one run to fix.
   holds a verified digest for.
 - A `shell-scripts` item declares exactly one of `script`, `url` or `content`,
   and `shell` is one of `bash`, `sh`, `zsh`.
+
+---
+
+## Editor support
+
+`fluxion schema` prints a JSON Schema for profile files. It is generated from
+the same field tables the strict parser enforces, so an editor completes and
+flags exactly the keys `fluxion validate` accepts and rejects — including the
+shorthand forms, `spec.include`, and `ProfileOverlay` documents. The copy for
+this release is committed at `schema/fluxion.v1alpha1.schema.json`.
+
+With [yaml-language-server](https://github.com/redhat-developer/yaml-language-server)
+(the YAML support in VS Code, Neovim, Helix, Zed and others), put a modeline on
+the first line of each profile file:
+
+```text
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+```
+
+or, to match the binary you actually have installed, write the schema out once
+and point at the local file:
+
+```bash
+fluxion schema > ~/.config/fluxion/fluxion.schema.json
+```
+
+```text
+# yaml-language-server: $schema=./fluxion.schema.json
+```
+
+The schema checks structure: which keys exist where, and the shape of each
+value. It is deliberately no stricter than that. Which fields are required,
+what a value may be (a known distribution, an HTTPS URL, an octal mode), and
+everything that depends on the host or on other documents — `when`, overlays,
+duplicate names — is `fluxion validate`'s job, and `validate` remains the
+authority.
 
 ---
 

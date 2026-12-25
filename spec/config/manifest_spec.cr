@@ -107,7 +107,7 @@ describe Fluxion::Config::Manifest do
         YAML
 
       message = result.error_messages.find!(&.includes?("apiVersion"))
-      message.should contain("must be 'initkit.io/v1alpha1' but was 'bad-version'")
+      message.should contain("must be 'fluxion.dev/v1alpha1' or 'initkit.io/v1alpha1' but was 'bad-version'")
     end
 
     it "rejects an unknown kind" do
@@ -1030,7 +1030,9 @@ describe Fluxion::Config::Manifest do
             packages: [git]
         STEPS
 
-      result.error_messages.any?(&.includes?("no supported matcher")).should be_true
+      result.error_messages.should contain(
+        "error spec.phases[0].steps[0].when.nonsense: unknown field 'nonsense' " \
+        "(accepted here: #{Fluxion::Config::Schema::WHEN.keys.sort!.join(", ")})")
     end
   end
 
@@ -1286,7 +1288,7 @@ describe Fluxion::Config::Loader do
       error = expect_raises(Fluxion::ConfigError) do
         Fluxion::Config::Loader.parse(context_for(path), document, path)
       end
-      error.message.not_nil!.should contain("apiVersion: initkit.io/v1alpha1")
+      error.message.not_nil!.should contain("apiVersion: fluxion.dev/v1alpha1")
       error.message.not_nil!.should contain("kind: WorkstationProfile")
     end
   end
@@ -1312,6 +1314,252 @@ describe Fluxion::Config::Loader do
   it "reports a missing file without a stack trace's worth of noise" do
     expect_raises(Fluxion::ConfigError, /File does not exist/) do
       Fluxion::Config::Loader.read("/definitely/missing/fluxion.yaml")
+    end
+  end
+
+  describe "steps this host skips" do
+    it "still validates a step whose when is unmet" do
+      # Otherwise the Fedora branch of a profile written on Arch is first
+      # checked on the day it is first needed.
+      result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS, "arch"), ProfileHelpers.arch_host)
+        - name: fedora-tools
+          kind: dnf-packages
+          when:
+            distribution: fedora
+          spec:
+            packages: ["-rf"]
+        STEPS
+
+      result.error_messages.should eq(
+        ["error spec.phases[0].steps[0].spec.packages[0]: package name must not be interpreted as an option: -rf"])
+    end
+
+    it "still validates the steps of a phase whose when is unmet" do
+      yaml = ProfileHelpers.manifest_phases(<<-PHASES, "arch")
+        - name: fedora
+          when:
+            distribution: fedora
+          steps:
+            - name: fedora-tools
+              kind: dnf-packages
+              spec:
+                packages: []
+        PHASES
+      result = ProfileHelpers.parse(yaml, ProfileHelpers.arch_host)
+
+      result.error_messages.should eq(["error spec.phases[0].steps[0].spec.packages: must contain at least one item"])
+    end
+
+    it "does not hold a step to the target when its phase narrows the distribution" do
+      yaml = ProfileHelpers.manifest_phases(<<-PHASES, "arch")
+        - name: fedora
+          when:
+            distribution: fedora
+          steps:
+            - name: fedora-tools
+              kind: dnf-packages
+              spec:
+                packages: [git]
+        PHASES
+      result = ProfileHelpers.parse(yaml, ProfileHelpers.arch_host)
+
+      result.error_messages.should be_empty
+      result.profile.steps.should be_empty
+      result.profile.skipped_plan_entries.map(&.name).should eq(["fedora-tools"])
+    end
+  end
+
+  describe "item-level when" do
+    profile = ProfileHelpers.manifest(<<-STEPS, "arch")
+      - name: run
+        kind: commands
+        spec:
+          commands:
+            - name: everywhere
+              run: "true"
+            - name: fedora-only
+              run: "true"
+              when:
+                distribution: fedora
+      - name: files
+        kind: file-writes
+        spec:
+          files:
+            - name: arch-file
+              destination: /etc/a
+              content: a
+              when: {distribution: arch}
+            - name: fedora-file
+              destination: /etc/f
+              content: f
+              when: {distribution: fedora}
+      STEPS
+
+    it "drops the items whose guard is unmet and reports them as skipped" do
+      # Documented for years and never parsed: the item ran on every host.
+      result = ProfileHelpers.parse(profile, ProfileHelpers.arch_host)
+
+      result.error_messages.should be_empty
+      result.step("run").as(Fluxion::ShellCommandStep).commands.map(&.name).should eq(["everywhere"])
+      result.step("files").as(Fluxion::FileWriteStep).files.map(&.name).should eq(["arch-file"])
+      result.profile.skipped_plan_entries.map { |entry| {entry.name, entry.kind} }
+        .should eq([{"fedora-only", "commands"}, {"fedora-file", "file-writes"}])
+    end
+
+    it "leaves a step out, without an error, when every item is for another host" do
+      yaml = ProfileHelpers.manifest(<<-STEPS, "arch")
+        - name: run
+          kind: commands
+          spec:
+            commands:
+              - name: fedora-only
+                run: "true"
+                when: {distribution: fedora}
+        STEPS
+      result = ProfileHelpers.parse(yaml, ProfileHelpers.arch_host)
+
+      result.error_messages.should be_empty
+      result.profile.steps.should be_empty
+      result.profile.skipped_plan_entries.map(&.name).should eq(["fedora-only"])
+    end
+
+    it "does not list the items of a step that is itself skipped" do
+      yaml = ProfileHelpers.manifest(<<-STEPS, "arch")
+        - name: run
+          kind: commands
+          when: {distribution: fedora}
+          spec:
+            commands:
+              - name: debian-only
+                run: "true"
+                when: {distribution: debian}
+        STEPS
+      result = ProfileHelpers.parse(yaml, ProfileHelpers.arch_host)
+
+      result.profile.skipped_plan_entries.map(&.name).should eq(["run"])
+    end
+  end
+
+  describe "a profile on a host of another distribution" do
+    foreign = ProfileHelpers.manifest(<<-STEPS, "fedora")
+      - name: fedora-tools
+        kind: dnf-packages
+        spec:
+          packages: [git]
+      - name: guarded
+        kind: dnf-packages
+        when: {distribution: fedora}
+        spec:
+          packages: [git]
+      STEPS
+
+    it "warns about a selected step whose package manager the host does not have" do
+      result = ProfileHelpers.parse(foreign, ProfileHelpers.arch_host)
+
+      result.error_messages.should be_empty
+      result.warnings.map(&.path).should eq(["spec.phases[0].steps[0].kind"])
+      result.warnings.first.message.should contain("installs with dnf")
+      result.profile.steps_foreign_to(ProfileHelpers.arch_host).map(&.name).should eq(["fedora-tools"])
+    end
+
+    it "says nothing on the host the profile targets, or on one it cannot identify" do
+      ProfileHelpers.parse(foreign, ProfileHelpers.fedora_host).warnings.should be_empty
+      ProfileHelpers.parse(foreign, ProfileHelpers.unknown_host).warnings.should be_empty
+    end
+  end
+
+  describe "spec.sources" do
+    it "rejects a section it has no prelude for instead of ignoring it" do
+      yaml = ProfileHelpers.manifest("- name: a\n  kind: pacman-packages\n  spec:\n    packages: [git]", "arch")
+        .sub("  phases:", "  sources:\n    pacman:\n      - name: chaotic\n        spec: {}\n  phases:")
+      messages = ProfileHelpers.parse(yaml).error_messages
+
+      messages.any?(&.starts_with?("error spec.sources.pacman: unknown field 'pacman'")).should be_true
+    end
+
+    it "rejects an entry whose kind contradicts its section" do
+      yaml = ProfileHelpers.manifest("- name: a\n  kind: flatpak-packages\n  spec:\n    apps: [org.example.App]")
+        .sub("  phases:", <<-SOURCES + "\n  phases:")
+            sources:
+              flatpak:
+                - name: flathub
+                  kind: apt-repository
+                  spec:
+                    remote: flathub
+                    url: https://flathub.org/repo/flathub.flatpakrepo
+                    checksum:
+                      algorithm: sha256
+                      value: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          SOURCES
+      messages = ProfileHelpers.parse(yaml).error_messages
+
+      messages.should contain(
+        "error spec.sources.flatpak[0].kind: must be 'flatpak-remote' in this section but was 'apt-repository'")
+    end
+  end
+
+  describe "the profile file" do
+    it "follows a symlink and resolves relative paths beside the real file" do
+      # A dotfile manager links the profile into ~/.config/fluxion; the
+      # scripts it refers to live next to the real file in the checkout.
+      ProfileHelpers.with_profile(ProfileHelpers.manifest(<<-STEPS)) do |real|
+        - name: setup
+          kind: shell-scripts
+          spec:
+            scripts:
+              - script: ./scripts/setup.sh
+        STEPS
+        elsewhere = File.tempname("fluxion-link")
+        Dir.mkdir_p(elsewhere)
+        begin
+          link = File.join(elsewhere, "default.yaml")
+          File.symlink(real, link)
+
+          profile = Fluxion::Config::Loader.load(link)
+          script = profile.steps.first.as(Fluxion::ShellScriptStep).scripts.first.script
+          script.should eq(File.join(File.dirname(File.realpath(real)), "scripts/setup.sh"))
+        ensure
+          FileUtils.rm_rf(elsewhere)
+        end
+      end
+    end
+
+    it "refuses a dangling symlink and a directory with no profile in it" do
+      directory = File.tempname("fluxion-link")
+      Dir.mkdir_p(directory)
+      begin
+        link = File.join(directory, "dangling.yaml")
+        File.symlink("/nonexistent/profile.yaml", link)
+
+        expect_raises(Fluxion::ConfigError, "symbolic link to a file that does not exist") do
+          Fluxion::Config::Loader.load(link)
+        end
+        # The dangling link is not a file, so the directory holds nothing.
+        expect_raises(Fluxion::ConfigError, "the directory holds no *.yaml or *.yml files") do
+          Fluxion::Config::Loader.load(directory)
+        end
+      ensure
+        FileUtils.rm_rf(directory)
+      end
+    end
+
+    it "refuses a file holding two profiles" do
+      # A second document used to be dropped without a word. Several are read
+      # now, but only one of them can be the profile.
+      two = ProfileHelpers.manifest("- name: a\n  kind: manual\n  spec:\n    message: hi") * 2
+      two = two.sub("\napiVersion", "\n---\napiVersion")
+
+      expect_raises(Fluxion::ConfigError, "2 WorkstationProfile documents: 'test' (two.yaml#1), 'test' (two.yaml#2)") do
+        Fluxion::Config::Loader.load_string(two, Dir.current, "two.yaml")
+      end
+    end
+
+    it "refuses a key declared twice" do
+      body = ProfileHelpers.manifest("- name: a\n  kind: manual\n  spec:\n    message: hi\n  spec:\n    message: bye")
+
+      expect_raises(Fluxion::ConfigError, "duplicate key 'spec'") do
+        Fluxion::Config::Loader.load_string(body, Dir.current, "dup.yaml")
+      end
     end
   end
 end

@@ -1,0 +1,15 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata: {name: one}
+spec:
+  steps:
+    - name: a
+      manual: {message: a}
+---
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata: {name: two}
+spec:
+  steps:
+    - name: b
+      manual: {message: b}

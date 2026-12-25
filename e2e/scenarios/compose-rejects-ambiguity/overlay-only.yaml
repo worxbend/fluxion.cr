@@ -1,0 +1,5 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata: {name: lonely}
+spec:
+  vars: {a: b}

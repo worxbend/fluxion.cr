@@ -82,6 +82,14 @@ module Fluxion::CLI
           "unrecognised#{facts.distribution_id.try { |id| ": #{id}" }}")
       end
 
+      # The values `when` guards see, so a skipped step can be explained from
+      # the same report that says whether the machine is ready.
+      FactsCommand.rows(facts).each do |row|
+        next if row.matcher.in?("distribution", "os", "version", "codename", "architecture")
+        detail = row.values.empty? ? "not detected" : row.values.join(", ")
+        checks << Check.new(row.values.empty? ? Level::Warn : Level::Pass, "host #{row.matcher}", detail)
+      end
+
       checks << command_check("sudo", required: false)
       checks
     end
@@ -124,9 +132,23 @@ module Fluxion::CLI
       Check.new(Level::Pass, "#{step.kind} config", config)
     end
 
+    # The declared target against the machine: a failure when a selected step
+    # would install with a package manager this host does not have, a warning
+    # when the two merely differ and every such step is guarded away.
+    private def target_check(profile : Profile) : Check
+      host = deps.host_facts
+      foreign = profile.steps_foreign_to(host)
+      unless foreign.empty?
+        return Check.new(Level::Fail, "target os",
+          "#{profile.target}, but this host is #{host}: #{foreign.map(&.name).join(", ")} cannot run here")
+      end
+      return Check.new(Level::Pass, "target os", profile.target.to_s) unless profile.target.differs_from?(host)
+      Check.new(Level::Warn, "target os", "#{profile.target}, but this host is #{host}")
+    end
+
     private def profile_checks(profile : Profile) : Array(Check)
       checks = [] of Check
-      checks << Check.new(Level::Pass, "target os", profile.target.to_s)
+      checks << target_check(profile)
 
       seen = Set(String).new
       profile.steps.each do |step|

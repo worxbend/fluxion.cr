@@ -24,6 +24,42 @@ fluxion apply --yes
 Read the dry run first — `confirm` is there because someone thought the step
 warranted it.
 
+## "unknown field"
+
+Fluxion rejects any key it does not read, at every level of the profile, and
+names the path and the likely intended spelling:
+
+```text
+error spec.phases[1].dependson: unknown field 'dependson'
+        did you mean 'dependsOn'?
+```
+
+A profile that validated on an older version may trip this: the key was being
+ignored all along. Either it is a typo — in which case the profile has been
+doing something other than what it says — or it sits at the wrong level, such
+as a `timeoutSeconds` on a `commands` step's `spec` rather than on the item.
+`docs/config-schema.md` lists what each mapping accepts.
+
+## "Refusing to apply: this profile targets ..."
+
+A step that would run here installs with a package manager this distribution
+does not have. Guard it with `when: {distribution: ...}` so the profile says
+which machine it is for, or pass `--allow-foreign-steps` if you really mean it.
+`fluxion doctor` shows the same thing as a failing `target os` check.
+
+## A step is skipped and should not be (or the reverse)
+
+`fluxion facts` prints every value `when` is judged against on this machine.
+`fluxion plan` lists each skipped entry with the unmet requirement, for example
+`when.gpu is intel, needs amd`.
+
+## "references unresolved variable"
+
+A `${name}` that nothing defines. If the text is meant to reach a file or a
+program literally — a dotfile line like `export PATH="${HOME}/bin:${PATH}"` —
+write it as `$${...}`. In a shell string (`run`, a `commands` string, an inline
+script) `${...}` is left to the shell and needs no escape.
+
 ## "Checksum mismatch"
 
 The bytes served are not the bytes your profile pinned. Either upstream

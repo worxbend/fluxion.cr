@@ -126,7 +126,6 @@ spec:
                   - ${configDir}
               - name: git-default-branch
                 run: git config --global init.defaultBranch main
-            timeoutSeconds: 60
 
         - name: relogin-after-shell-refresh
           kind: interrupt

@@ -272,7 +272,7 @@ describe Fluxion::Executor::Orchestrator do
       with_store do |store|
         subject = profile([phase("base", [Fluxion::InterruptStep.new("relogin", "Log out.")] of Fluxion::Step)])
         run(subject, store: store)
-        store.update("default", &.forget_item("relogin"))
+        store.update("default", &.forget_checkpoint("relogin"))
 
         summary, _, _ = run(subject, store: store)
         summary.paused.should eq(1)

@@ -26,3 +26,13 @@ file_content "$HOME/b.log" $'b\n'
 fluxion_run third apply -c "$E2E_PROFILE"
 exit_is third 0
 executed_is third 0
+
+# Forgetting the checkpoint arms it again — and it stops a run on its own
+# account, with nothing before it left to do.
+fluxion_run forget state forget -c "$E2E_PROFILE" --item relogin
+exit_is forget 0
+fluxion_run rearmed apply -c "$E2E_PROFILE"
+exit_is rearmed 75
+executed_is rearmed 0
+fluxion_run after-rearmed apply -c "$E2E_PROFILE"
+exit_is after-rearmed 0

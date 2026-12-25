@@ -194,8 +194,10 @@ written — the selector exists to take things out of that.
   `[✔]`, so the checkbox never claims more than is true.
 - If a previous run of this profile finished some phases, the header says so
   and `R` deselects them. A phase only counts as finished while its
-  configuration is unchanged — the same rule the executor uses, so editing a
-  package list makes the phase run again.
+  configuration is unchanged, so editing a package list selects it again.
+  This is a shortcut that trusts the last run's record: a phase left
+  selected is still checked item by item against the machine, and one you
+  deselect is not looked at at all.
 
 ### Watching it run
 
@@ -490,7 +492,8 @@ still answers "what can I set that to?" without a TTY.
 
 ## `state`
 
-What previous runs recorded, under `~/.local/share/fluxion`.
+What previous runs recorded, under `~/.local/share/fluxion` — one
+`<metadata.name>.state.json` per profile.
 
 ```bash
 fluxion state show

@@ -26,6 +26,7 @@ module Fluxion::CLI
     UP_TO_DATE = "up to date"
     UNKNOWN    = "unknown"
     NOT_NOW    = "skipped: when is not met"
+    CHECKPOINT = "stops the run once"
 
     @format = Format::Text
     @probe = true
@@ -70,10 +71,13 @@ module Fluxion::CLI
       end
     end
 
-    # An item the report left out is one whose `when` does not hold on this
-    # host right now — `apply` asks again when it gets there.
-    private def status_of(item : ItemRef) : String
+    # An interrupt is not work to be done or skipped, and the report holds no
+    # entry for it. Any other item the report left out is one whose `when`
+    # does not hold on this host right now — `apply` asks again when it gets
+    # there.
+    private def status_of(step : Step, item : ItemRef) : String
       return WOULD_RUN unless @probe
+      return CHECKPOINT if step.halts?
       @statuses[{item.step_name, item.key}]? || NOT_NOW
     end
 
@@ -107,7 +111,7 @@ module Fluxion::CLI
         phase.steps.each do |step|
           puts "  #{Style.cyan(step.kind)} #{Style.dim("—")} #{step.name}"
           step.items.each do |item|
-            puts "    #{Style.dim(Symbols.bullet)} #{item.label}  #{styled(status_of(item))}"
+            puts "    #{Style.dim(Symbols.bullet)} #{item.label}  #{styled(status_of(step, item))}"
           end
         end
 
@@ -150,7 +154,7 @@ module Fluxion::CLI
       )
       return unless @probe
 
-      tally = profile.items.map { |item| status_of(item) }.tally
+      tally = profile.steps.flat_map { |step| step.items.map { |item| status_of(step, item) } }.tally
       puts "#{Style.bold("Plan:")} #{tally[WOULD_RUN]? || 0} to run · " \
            "#{tally[UP_TO_DATE]? || 0} up to date · #{tally[UNKNOWN]? || 0} unknown"
     end
@@ -161,12 +165,12 @@ module Fluxion::CLI
       rows = [] of {String, String, String, String}
 
       profile.source_setups.each do |setup|
-        setup.items.each { |item| rows << {"source-setup", setup.name, item.label, status_of(item)} }
+        setup.items.each { |item| rows << {"source-setup", setup.name, item.label, status_of(setup.step, item)} }
       end
 
       profile.ordered_phases.each do |phase|
         phase.steps.each do |step|
-          step.items.each { |item| rows << {phase.name, step.name, item.label, status_of(item)} }
+          step.items.each { |item| rows << {phase.name, step.name, item.label, status_of(step, item)} }
         end
       end
 
@@ -267,7 +271,7 @@ module Fluxion::CLI
             "key"         => item.key,
             "displayName" => item.label,
             "type"        => item_type,
-            "status"      => status_of(item),
+            "status"      => status_of(step, item),
           }
         end,
       }

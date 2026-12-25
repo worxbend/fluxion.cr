@@ -543,7 +543,9 @@ module Fluxion::Executor
           return if status.is_a?(InstallationStatus::NotInstalled)
         end
 
-        @recorder.recorded(item).try(&.to_s)
+        @recorder.recorded(item).try do |record|
+          "already applied (recorded #{record.installed_at.to_s("%Y-%m-%d")}; no probe to ask)"
+        end
       end
 
       # A pre-install action — `pacman -Syu`, `apt-get update` — prepares for

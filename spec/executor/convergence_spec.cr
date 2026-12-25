@@ -114,7 +114,7 @@ describe "Fluxion::Executor::Orchestrator convergence" do
 
         second.commands.should be_empty
         summary.skipped.should eq(1)
-        listener.results.first.as(Fluxion::StepResult::Skipped).reason.should contain("state")
+        listener.results.first.as(Fluxion::StepResult::Skipped).reason.should start_with("already applied (recorded ")
       end
     end
 

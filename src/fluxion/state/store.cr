@@ -170,10 +170,13 @@ module Fluxion::State
         next false if type && item.item_type != type
         true
       end
-      # Forgetting a checkpoint by its step name arms it again.
-      forgotten = before - @items.size
-      forgotten += 1 if (step.nil? || step == key) && @passed_checkpoints.delete(key)
-      forgotten
+      before - @items.size
+    end
+
+    # Arms an interrupt checkpoint again, so it stops the next run. False when
+    # no run has stopped at it.
+    def forget_checkpoint(step : String) : Bool
+      !@passed_checkpoints.delete(step).nil?
     end
 
     def forget_phase(name : String) : Bool

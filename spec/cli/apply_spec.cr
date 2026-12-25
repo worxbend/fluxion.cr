@@ -188,6 +188,20 @@ describe Fluxion::CLI::ApplyCommand do
       end
     end
 
+    it "stops a run again once `state forget --item` names it" do
+      with_state do |store|
+        invoke(["apply", "--no-tui"], CHECKPOINT, store)
+
+        forgotten = invoke(["state", "forget", "--item", "relogin"], CHECKPOINT, store)
+        forgotten.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+        forgotten.stdout.should contain("Forgot checkpoint 'relogin'")
+
+        invoke(["apply", "--no-tui"], CHECKPOINT, store).exit_code.should eq(Fluxion::CLI::ExitCode::Paused)
+        invoke(["state", "forget", "--item", "no-such"], CHECKPOINT, store)
+          .exit_code.should eq(Fluxion::CLI::ExitCode::InvalidInput)
+      end
+    end
+
     it "exits 5, not 75, when something failed before it" do
       # 75 tells a wrapper "log out and carry on". Over a failed step that is
       # the wrong thing to be told.
@@ -228,7 +242,8 @@ describe Fluxion::CLI::ApplyCommand do
       result = invoke(["apply", "--no-tui"], ONE_OFF, Fluxion::State::Store.new(directory))
 
       result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
-      result.stdout.should contain("Warning: State was not saved")
+      # Said once, however many items could not be recorded.
+      result.stdout.scan("Warning: State was not saved").size.should eq(1)
     ensure
       File.delete(directory)
     end
@@ -304,6 +319,15 @@ describe Fluxion::CLI::StatusCommand do
 end
 
 describe Fluxion::CLI::PlanCommand do
+  it "calls a checkpoint what it is, not a step whose `when` is unmet" do
+    with_state do |store|
+      result = invoke(["plan"], CHECKPOINT, store)
+
+      result.stdout.should match(/relogin\s+stops the run once/)
+      result.stdout.should contain("Plan: 2 to run · 0 up to date · 0 unknown")
+    end
+  end
+
   it "says what an apply would leave alone" do
     pending! "apply refuses to run as root" if Fluxion::Host.root?
 

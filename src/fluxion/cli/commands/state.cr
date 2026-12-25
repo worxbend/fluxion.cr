@@ -70,6 +70,9 @@ module Fluxion::CLI
     private def render_text(document : State::Document) : Nil
       puts "Profile: #{Style.bold(document.profile_name)}  #{Style.dim("(last run: #{document.last_run_at})")}"
       document.next_phase.try { |phase| puts "#{Style.yellow("Next phase:")} #{phase}" }
+      unless document.passed_checkpoints.empty?
+        puts "#{Style.dim("Checkpoints passed:")} #{document.passed_checkpoints.join(", ")}"
+      end
       puts
 
       puts Style.bold("Phases:")
@@ -249,7 +252,7 @@ module Fluxion::CLI
           (type.nil? || record.item_type == type)
       end
 
-      raise Failure.invalid_input("No recorded item with key '#{key}'") if matches.zero?
+      return forget_checkpoint(document, key) if matches.zero?
       if matches > 1
         # Deleting several entries because one key was ambiguous would silently
         # forget more than the user asked for.
@@ -260,6 +263,18 @@ module Fluxion::CLI
       document.forget_item(key, @step, type)
       store.save(document)
       puts "#{Style.green(Symbols.success)} Forgot item '#{key}'"
+      ExitCode::Success
+    end
+
+    # An interrupt step is not an item, but its name is the only handle the
+    # user has for it, and `--item` is where they will look.
+    private def forget_checkpoint(document : State::Document, step : String) : ExitCode
+      unless @step.nil? && @type.nil? && document.forget_checkpoint(step)
+        raise Failure.invalid_input("No recorded item with key '#{step}'")
+      end
+
+      store.save(document)
+      puts "#{Style.green(Symbols.success)} Forgot checkpoint '#{step}'; it will stop the next run again"
       ExitCode::Success
     end
 

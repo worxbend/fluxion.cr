@@ -69,7 +69,9 @@ module Fluxion::TUI
 
       parts = [] of String
       parts << "#{Text.pluralize(@completed_phases.size, "phase")} already done"
-      @next_phase.try { |phase| parts << "stopped before #{phase}" }
+      # "at", not "before": a run interrupted inside a phase, or stopped by a
+      # checkpoint in it, resumes in that same phase.
+      @next_phase.try { |phase| parts << "resumes at #{phase}" }
       @last_run_at.try { |time| parts << "last run #{time.to_s("%Y-%m-%d %H:%M")}" }
       parts.join(" · ")
     end

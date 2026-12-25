@@ -58,6 +58,7 @@ module Fluxion::Executor
         @document = nil.as(State::Document?)
         @loaded = false
         @load_error = nil.as(String?)
+        @save_failed = false
       end
 
       # Refuses a live run whose state file exists and cannot be read.
@@ -197,13 +198,16 @@ module Fluxion::Executor
       end
 
       # A run that installed everything correctly is not failed because the
-      # bookkeeping could not be written — but it is said, once per distinct
-      # reason, because the next run will redo what this one could not record.
+      # bookkeeping could not be written — but it is said, once per
+      # failure, because the next run will redo what this one could not record.
       private def save(state : State::Document) : Nil
         @store.try(&.save(state))
       rescue error : ExecutionError
-        warning = "State was not saved, so the next run will not know what this one did: #{error.message}"
-        @warnings << warning unless @warnings.includes?(warning)
+        # Once: every later write fails the same way, and the message names a
+        # temporary file that differs each time.
+        return if @save_failed
+        @save_failed = true
+        @warnings << "State was not saved, so the next run will not know what this one did: #{error.message}"
       end
 
       private def recording? : Bool

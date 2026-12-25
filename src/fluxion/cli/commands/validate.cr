@@ -107,23 +107,51 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion kinds [--format text|json]"
+      "fluxion kinds [KIND] [--format text|json]"
+    end
+
+    def positional_choices : Array(String)
+      Config::PlanKinds.ids
     end
 
     @format = Format::Text
+    @describe : String?
 
     def register(parser : OptionParser) : Nil
+      parser.on("--describe=KIND", "Show one kind's fields and an example (same as: fluxion kinds KIND)") do |value|
+        @describe = value
+      end
       format_option(parser, [Format::Text, Format::Json]) { |value| @format = value }
     end
 
     def run(arguments : Array(String)) : ExitCode
-      parse(arguments)
+      subject = parse(arguments).first? || @describe
+      return describe(subject) if subject
 
       case @format
       when .json? then render_json
       else             render_text
       end
 
+      ExitCode::Success
+    end
+
+    # One kind in full: what `docs/config-schema.md` says about it.
+    private def describe(id : String) : ExitCode
+      kind = Config::PlanKinds.find(id.strip.downcase)
+      reference = kind.try { |found| KindReference.for(found.id) }
+      unless kind && reference
+        hint = Config::PlanKinds.suggestion_for(id).try { |text| " #{text}" }
+        raise Failure.invalid_input("Unknown kind '#{id}'.#{hint} Run 'fluxion kinds' for the list.")
+      end
+
+      if @format.json?
+        puts kind_json(kind).merge({"reference" => reference}).to_json
+      else
+        puts reference
+        puts
+        puts Style.dim("Fields every step shares (name, when, execution): fluxion explain step")
+      end
       ExitCode::Success
     end
 
@@ -140,20 +168,20 @@ module Fluxion::CLI
       end
 
       puts
-      puts Style.dim("Reference: docs/config-schema.md")
+      puts Style.dim("Fields and an example for one kind: fluxion kinds KIND")
     end
 
     private def render_json : Nil
-      puts({
-        "kinds" => Config::PlanKinds::ALL.map do |kind|
-          {
-            "id"             => kind.id,
-            "summary"        => kind.summary,
-            "category"       => kind.category.config_name,
-            "packageActions" => kind.package_actions.sort,
-          }
-        end,
-      }.to_json)
+      puts({"kinds" => Config::PlanKinds::ALL.map { |kind| kind_json(kind) }}.to_json)
+    end
+
+    private def kind_json(kind : Config::PlanKinds::Kind)
+      {
+        "id"             => kind.id,
+        "summary"        => kind.summary,
+        "category"       => kind.category.config_name,
+        "packageActions" => kind.package_actions.sort,
+      }
     end
   end
 

@@ -35,7 +35,19 @@ module Fluxion
       File.join(base("XDG_DATA_HOME", ".local", "share"), APPLICATION)
     end
 
-    # The profile used when `-c` is not given.
+    # `$XDG_STATE_HOME/fluxion`, or `~/.local/state/fluxion`. Run logs: worth
+    # keeping between runs, but nothing reads them back, so they are kept apart
+    # from the state `data_root` holds.
+    def state_root : String
+      File.join(base("XDG_STATE_HOME", ".local", "state"), APPLICATION)
+    end
+
+    # Where `apply` writes one log per run.
+    def run_log_root : String
+      File.join(state_root, "runs")
+    end
+
+    # The profile used when nothing else names one.
     def default_profile : String
       File.join(config_root, "default.yaml")
     end

@@ -14,7 +14,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion apply [-c FILE] [--dry-run] [--phase NAME] [--yes]"
+      "fluxion apply [-c FILE] [--dry-run] [--phase NAME] [--yes] [--format text|json|ndjson]"
     end
 
     # Runs with mutation disabled regardless of flags.
@@ -29,6 +29,7 @@ module Fluxion::CLI
     @only_phases = [] of String
     @from_phase : String?
     @profile_name = "default"
+    @format = Format::Text
 
     def register(parser : OptionParser) : Nil
       parser.on("--dry-run", "Show what would happen without changing anything") { @dry_run = true }
@@ -42,11 +43,13 @@ module Fluxion::CLI
       parser.on("--probe-only", "Probe without installing anything") { @probe_only = true }
       parser.on("--show-output", "Echo each command's own output") { @stream_output = true }
       parser.on("--profile=NAME", "State profile name [default: default]") { |value| @profile_name = value }
+      format_option(parser, [Format::Text, Format::Json, Format::Ndjson]) { |value| @format = value }
     end
 
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
       profile = load_profile
+      require_known_phases(profile)
 
       dry_run = @dry_run || @forced_dry_run || (profile.policy.dry_run == true)
       options = Executor::RunOptions.new(
@@ -71,29 +74,56 @@ module Fluxion::CLI
       # tool it is not available regardless of the flag, so a run never blocks
       # on a UI nobody can see. Decided before the handler is installed, because
       # what an interrupt may print depends on who owns the screen.
-      use_tui = @globals.use_tui? && TUI::App.available?
+      # A machine-readable run is by definition not one somebody is watching.
+      use_tui = @format.text? && @globals.use_tui? && TUI::App.available?
 
       cancellation = install_interrupt_handler(use_tui)
-      orchestrator = Executor::Orchestrator.new(
-        deps.runner,
-        state: deps.store,
-      )
+      observation = RunObservation.new(profile, @globals.resolved_config_path, options, arguments)
+      orchestrator = ObservedOrchestrator.new(deps.runner, state: deps.store)
+      orchestrator.observers = observation.observers
 
       if use_tui
-        return run_with_tui(profile, options, orchestrator, cancellation)
+        return run_with_tui(profile, options, orchestrator, cancellation, observation)
       end
 
+      summary = case @format
+                when .json?   then orchestrator.run(profile, options, NullExecutionListener.new, cancellation)
+                when .ndjson? then orchestrator.run(profile, options, RunJson::EventStream.new(@output), cancellation)
+                else               run_plain(profile, options, orchestrator, cancellation)
+                end
+
+      code = exit_code_for(summary, cancellation, options.read_only?)
+      conclude(observation, summary, code)
+      code
+    end
+
+    private def run_plain(profile : Profile, options : Executor::RunOptions,
+                          orchestrator : Executor::Orchestrator,
+                          cancellation : CancellationSignal) : Executor::RunSummary
       header(profile, options)
       reporter = Reporter.new(@output, @stream_output)
       summary = orchestrator.run(profile, options, reporter, cancellation)
-      reporter.print_summary(summary)
+      reporter.close
+      summary
+    end
 
-      exit_code_for(summary, cancellation, options.read_only?)
+    # Writes the end of the run in the format that was asked for, and closes
+    # the log.
+    private def conclude(observation : RunObservation, summary : Executor::RunSummary,
+                         code : ExitCode, after_tui : Bool = false) : Nil
+      outcome = observation.finish(summary, code)
+      case @format
+      when .json?   then puts RunJson.document(outcome, observation.record.items)
+      when .ndjson? then RunJson::EventStream.new(@output).finish(outcome)
+      else
+        observation.report(summary).print(@output, details: after_tui, verbose: @globals.verbose?)
+      end
     end
 
     private def run_with_tui(profile : Profile, options : Executor::RunOptions,
                              orchestrator : Executor::Orchestrator,
-                             cancellation : CancellationSignal) : ExitCode
+                             cancellation : CancellationSignal,
+                             observation : RunObservation) : ExitCode
       # What a previous run of this profile already finished, so the selector
       # can offer to skip it. Read here rather than inside the UI because the
       # state store is a dependency of the command, and the TUI should not have
@@ -103,9 +133,29 @@ module Fluxion::CLI
       outcome = TUI::App.new(profile, options, resume).run(orchestrator, cancellation)
       # Nil means the user backed out of the selector, which is a decision
       # rather than a failure.
-      return ExitCode::Success unless outcome
+      unless outcome
+        observation.discard
+        return ExitCode::Success
+      end
 
-      exit_code_for(outcome.summary, cancellation, options.read_only?)
+      code = exit_code_for(outcome.summary, cancellation, options.read_only?)
+      # The alternate screen has just closed and taken everything with it.
+      # What failed, and where the full output is, goes on the normal screen.
+      conclude(observation, outcome.summary, code, after_tui: true)
+      code
+    end
+
+    # `--phase` and `--from-phase` naming a phase the profile does not have is
+    # a mistyped argument, which is exit 2 — the orchestrator's own check
+    # reports it as a failed dependency (5), as though a package manager had
+    # let the run down.
+    private def require_known_phases(profile : Profile) : Nil
+      unknown = (@only_phases + [@from_phase].compact).reject { |name| profile.phase?(name) }
+      return if unknown.empty?
+
+      raise Failure.invalid_input(
+        "Unknown #{Text.singular_or_plural(unknown.size, "phase")}: #{unknown.join(", ")}. " \
+        "This profile has: #{profile.phases.map(&.name).join(", ")}")
     end
 
     private def header(profile : Profile, options : Executor::RunOptions) : Nil
@@ -152,11 +202,14 @@ module Fluxion::CLI
     private def exit_code_for(summary : Executor::RunSummary, cancellation : CancellationSignal,
                               read_only : Bool = false) : ExitCode
       return ExitCode::Cancelled if cancellation.cancelled?
+      # A failure outranks a checkpoint. 75 means "log out and carry on", and
+      # a wrapper that did so after a run whose packages failed before the
+      # checkpoint would continue over a broken base.
+      return ExitCode::ExternalDependencyError unless summary.ok?
       # A preview never pauses. Reporting 75 for one would tell a script the
       # run stopped at a checkpoint when nothing ran at all.
       return paused_code(summary) if summary.paused > 0 && !read_only
-      return ExitCode::Paused if summary.logout_required? && summary.ok? && !read_only
-      return ExitCode::ExternalDependencyError unless summary.ok?
+      return ExitCode::Paused if summary.logout_required? && !read_only
       ExitCode::Success
     end
 
@@ -186,7 +239,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion dry-run [-c FILE]"
+      "fluxion dry-run [-c FILE] [--phase NAME] [--format text|json|ndjson]"
     end
 
     def initialize(globals : GlobalOptions = GlobalOptions.new,

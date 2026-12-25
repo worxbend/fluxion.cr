@@ -1,0 +1,110 @@
+# The completion scripts are printed by the binary, loaded by the real
+# shells, and asked what they would offer.
+
+@ unknown-shell
+$ SHELL=/bin/tcsh fluxion completion
+= 2
+~ fluxion completion bash\|zsh\|fish
+
+@ bash-parses
+$ fluxion completion bash > fluxion.bash && bash -n fluxion.bash && echo parses
+~ ^parses$
+
+@ bash-commands
+$ bash "$S/complete.bash" st
+~ ^status$
+~ ^state$
+!~ ^apply$
+
+@ bash-apply-flags
+$ bash "$S/complete.bash" apply --
+~ ^--dry-run$
+~ ^--phase$
+~ ^--format$
+~ ^--config$
+!~ ^--exit-code$
+
+@ bash-diff-flags
+$ bash "$S/complete.bash" diff --ex
+~ ^--exit-code$
+
+@ bash-subcommands
+$ bash "$S/complete.bash" state ''
+~ ^show$
+~ ^forget$
+
+@ bash-nested-flags-after-config
+$ bash "$S/complete.bash" -c some.yaml import packages --
+~ ^--output$
+~ ^--force$
+
+@ bash-format-values
+$ bash "$S/complete.bash" plan --format = t
+~ ^text$
+~ ^table$
+~ ^tree$
+!~ ^json$
+
+@ bash-kind-names
+$ bash "$S/complete.bash" kinds pacman
+~ ^pacman-packages$
+~ ^pacman-repository$
+
+@ zsh-parses
+$ fluxion completion zsh > _fluxion && zsh -n _fluxion && echo parses
+~ ^parses$
+
+@ zsh-commands
+$ zsh "$S/complete.zsh" 'fluxion st'
+~ ^status$
+~ ^state$
+!~ ^apply$
+
+@ zsh-flags
+$ zsh "$S/complete.zsh" 'fluxion diff --ex'
+~ ^--exit-code$
+
+@ zsh-subcommands
+$ zsh "$S/complete.zsh" 'fluxion import '
+~ ^all$
+~ ^packages$
+~ ^flatpaks$
+
+@ zsh-format-values
+$ zsh "$S/complete.zsh" 'fluxion status --format='
+~ json
+~ text
+
+@ zsh-loads-from-fpath
+$ mkdir -p zfunc && fluxion completion zsh > zfunc/_fluxion && zsh -f -c 'fpath=($PWD/zfunc $fpath); autoload -U compinit; compinit -u -d /tmp/zcompdump-fpath; print -r -- $_comps[fluxion]'
+~ ^_fluxion$
+
+@ fish-parses
+$ fluxion completion fish > fluxion.fish && fish --no-execute fluxion.fish && echo parses
+~ ^parses$
+
+@ fish-commands
+$ fish -c 'source fluxion.fish; complete -C "fluxion st"'
+~ ^status
+~ ^state
+!~ ^apply
+
+@ fish-flags
+$ fish -c 'source fluxion.fish; complete -C "fluxion diff --ex"'
+~ ^--exit-code
+
+@ fish-subcommands
+$ fish -c 'source fluxion.fish; complete -C "fluxion state "'
+~ ^show
+~ ^forget
+!~ ^apply
+
+@ fish-nested-flags
+$ fish -c 'source fluxion.fish; complete -C "fluxion state forget --"'
+~ ^--item
+!~ ^--exit-code
+
+@ fish-format-values
+$ fish -c 'source fluxion.fish; complete -C "fluxion plan --format "'
+~ ^tree
+~ ^json

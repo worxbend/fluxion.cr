@@ -181,6 +181,7 @@ module Fluxion::CLI
     private def render_json(profile : Profile) : Nil
       puts({
         "profileName"  => profile.name,
+        "configPath"   => @globals.resolved_config_path,
         "target"       => profile.target.to_s,
         "sourceSetups" => profile.source_setups.map { |setup| step_json(setup.step) },
         "phases"       => profile.ordered_phases.map do |phase|

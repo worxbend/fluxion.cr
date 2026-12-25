@@ -1,0 +1,64 @@
+# Where the profile comes from when -c is not given, and that global flags
+# work on either side of the command.
+
+@ setup
+$ mkdir -p proj other && sed 's/NAME/in-cwd/' "$S/profile.tmpl" > proj/fluxion.yaml && sed 's/NAME/from-env/' "$S/profile.tmpl" > other/env.yaml && sed 's/NAME/explicit/' "$S/profile.tmpl" > other/explicit.yaml
+
+@ nothing-found
+$ fluxion list
+= 3
+~ No profile found
+~ \./fluxion\.yaml
+~ /home/tester/\.config/fluxion/default\.yaml
+~ FLUXION_CONFIG
+
+@ cwd
+$ cd proj && fluxion validate
+~ Using profile /home/tester/work/proj/fluxion\.yaml
+~ profile in-cwd
+
+@ env-beats-cwd
+$ cd proj && FLUXION_CONFIG="$HOME/work/other/env.yaml" fluxion validate
+~ Using profile /home/tester/work/other/env\.yaml \(FLUXION_CONFIG\)
+~ profile from-env
+
+@ flag-beats-env
+$ cd proj && FLUXION_CONFIG="$HOME/work/other/env.yaml" fluxion validate -c ../other/explicit.yaml
+~ profile explicit
+!~ Using profile
+
+@ env-naming-a-missing-file
+$ FLUXION_CONFIG=/nonexistent.yaml fluxion validate
+= 3
+~ /nonexistent\.yaml
+~ FLUXION_CONFIG
+
+@ xdg-default
+$ mkdir -p "$HOME/xdg/fluxion" && sed 's/NAME/xdg-default/' "$S/profile.tmpl" > "$HOME/xdg/fluxion/default.yaml" && XDG_CONFIG_HOME="$HOME/xdg" fluxion validate
+~ profile xdg-default
+
+@ json-stdout-stays-parseable
+$ cd proj && fluxion list --format json 2>/dev/null | jq -r .profileName
+~ ^in-cwd$
+
+@ global-flag-before-command
+$ fluxion -c other/explicit.yaml validate
+~ profile explicit
+
+@ global-flags-before-and-after
+$ fluxion --no-color -c other/explicit.yaml list --format json | jq -r .profileName
+~ ^explicit$
+
+@ config-equals-form-before-command
+$ fluxion --config=other/explicit.yaml --no-tui dry-run
+~ ^Summary: 
+
+@ unknown-command-still-reported
+$ fluxion --no-tui frobnicate
+= 2
+~ Unknown command 'frobnicate'
+
+@ unknown-command-suggests
+$ fluxion staus
+= 2
+~ Did you mean 'status'

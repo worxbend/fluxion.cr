@@ -1,0 +1,30 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-checkpoint
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: broken
+          kind: commands
+          spec:
+            commands:
+              - name: fails
+                run: "exit 3"
+        - name: relogin
+          kind: interrupt
+          spec:
+            message: Log out and back in before continuing.
+    - name: later
+      dependsOn: [base]
+      steps:
+        - name: marker
+          kind: commands
+          spec:
+            commands:
+              - name: touch-later
+                run: "touch $HOME/later-ran"

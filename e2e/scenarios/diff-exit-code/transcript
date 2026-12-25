@@ -1,0 +1,35 @@
+@ before-apply-default-exit
+$ fluxion diff -c "$S/profile.yaml"
+~ Would install:
+~ tree
+
+@ before-apply
+$ fluxion diff -c "$S/profile.yaml" --exit-code
+= 10
+~ Would install:
+
+@ status-before-apply
+$ fluxion status -c "$S/profile.yaml" --exit-code --format json | jq -c '{inSync, missing: .summary.missing}'; exit "${PIPESTATUS[0]}"
+= 10
+~ ^\{"inSync":false,"missing":2\}$
+
+@ apply
+$ fluxion apply -c "$S/profile.yaml"
+~ ^Summary: 2 changed · 0 unchanged · 0 skipped · 0 failed$
+
+@ after-apply
+$ fluxion diff -c "$S/profile.yaml" --exit-code
+~ No changes
+
+@ status-after-apply
+$ fluxion status -c "$S/profile.yaml" --exit-code --format json | jq -c '{inSync, configPath, installed: .summary.installed}'
+~ ^\{"inSync":true,"configPath":"/repo/e2e/scenarios/diff-exit-code/profile.yaml","installed":2\}$
+
+@ drift
+$ sudo pacman -R --noconfirm bc >/dev/null && fluxion diff -c "$S/profile.yaml" --exit-code --format json | jq -c '[.inSync, (.changes | map(.key))]'; exit "${PIPESTATUS[0]}"
+= 10
+~ ^\[false,\["bc"\]\]$
+
+@ broken-profile-is-not-drift
+$ fluxion diff -c /nonexistent.yaml --exit-code
+= 3

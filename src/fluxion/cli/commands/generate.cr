@@ -1,26 +1,31 @@
 module Fluxion::CLI
   # Writes a file the user asked for, refusing to clobber silently.
   module OutputFile
+    # What `--output` means when it is this: write to stdout instead.
+    STDOUT_MARKER = "-"
+
+    # Missing parents are created private, because the usual one is
+    # `~/.config/fluxion` and a profile can name hosts, users and paths.
+    DIRECTORY_MODE = 0o700
+
     # Writes atomically, and refuses an existing path without `--force`.
     #
     # The symlink check matters: without it, a pre-positioned link would let
     # this write through to somewhere the user never named.
     def self.write(path : String, content : String, force : Bool) : String
-      absolute = File.expand_path(path)
+      absolute = File.expand_path(path, home: Host.home)
 
       if File.exists?(absolute) || File.symlink?(absolute)
         unless force
-          raise Failure.invalid_input("#{absolute} already exists. Use --force to overwrite.")
+          raise Failure.invalid_input("#{absolute} already exists. Use --force to overwrite it, " \
+                                      "or --output to write somewhere else.")
         end
         if File.symlink?(absolute)
           raise Failure.io("Refusing to write through a symbolic link: #{absolute}")
         end
       end
 
-      directory = File.dirname(absolute)
-      unless Dir.exists?(directory)
-        raise Failure.io("Directory does not exist: #{directory}")
-      end
+      create_parent(File.dirname(absolute))
 
       begin
         AtomicFile.write(absolute, content)
@@ -29,6 +34,16 @@ module Fluxion::CLI
       end
 
       absolute
+    end
+
+    # The documented first command is `fluxion generate`, on a machine where
+    # `~/.config/fluxion` does not exist yet. Refusing because the directory is
+    # missing made step one of the first run fail.
+    private def self.create_parent(directory : String) : Nil
+      return if Dir.exists?(directory)
+      Dir.mkdir_p(directory, DIRECTORY_MODE)
+    rescue error : File::Error
+      raise Failure.io("Cannot create #{directory}: #{error.message}")
     end
   end
 
@@ -43,7 +58,7 @@ module Fluxion::CLI
 
     # Writes everything above `spec.phases`, leaving the caller to append its
     # own phases indented two spaces under `spec:`.
-    def header(io : IO, name : String, distribution : Distribution?, release : String?) : Nil
+    def header(io : IO, name : String, distribution : Distribution, release : String?) : Nil
       io << "apiVersion: " << Config::Manifest::SUPPORTED_API_VERSION << '\n'
       io << "kind: " << Config::Manifest::SUPPORTED_KIND << '\n'
       io << "metadata:\n"
@@ -51,7 +66,10 @@ module Fluxion::CLI
       io << "spec:\n"
       io << "  target:\n"
       io << "    os:\n"
-      io << "      distribution: " << (distribution || Distribution::Fedora).config_name << '\n'
+      io << "      distribution: " << distribution.config_name << '\n'
+      # Arch and its derivatives are rolling: whatever `VERSION_ID` an image
+      # happens to carry is a build date, not a release a profile can target.
+      return if distribution.arch?
       release.try { |value| io << "      release: \"" << value << "\"\n" }
     end
 
@@ -62,6 +80,20 @@ module Fluxion::CLI
       kind = Config::PlanKinds::ALL.find { |candidate| candidate.package_manager == manager }
       raise Failure.configuration("No step kind installs with #{manager}") unless kind
       kind.id
+    end
+  end
+
+  # What to run after a profile has been written, spelled so each line can be
+  # pasted as it is.
+  module NextSteps
+    def self.print(io : IO, written : String) : Nil
+      # The default profile is found without `-c`, so the flag is left off
+      # where it would only be noise.
+      flag = written == Paths.default_profile ? "" : " -c #{written}"
+      io.puts Style.dim("Review it, then:")
+      io.puts Style.dim("  fluxion validate#{flag}   # would it run at all?")
+      io.puts Style.dim("  fluxion dry-run#{flag}    # what would it do?")
+      io.puts Style.dim("  fluxion apply#{flag}      # do it")
     end
   end
 
@@ -79,7 +111,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion generate --output PATH [--os auto|fedora|arch|opensuse|debian] [--preset minimal|developer|desktop]"
+      "fluxion generate [--output PATH|-] [--os auto|fedora|arch|opensuse|debian] [--preset minimal|developer|desktop]"
     end
 
     PRESETS = %w[minimal developer desktop]
@@ -94,25 +126,30 @@ module Fluxion::CLI
       parser.on("--os=NAME", "Target OS: auto, fedora, arch, opensuse, debian") { |value| @os = value }
       parser.on("--preset=NAME", "Preset: #{PRESETS.join(", ")}") { |value| @preset = value }
       parser.on("--profile=NAME", "Profile name [default: starter]") { |value| @profile_name = value }
-      parser.on("--output=PATH", "Where to write the profile") { |value| @output_path = value }
+      parser.on("-o PATH", "--output=PATH",
+        "Where to write the profile, or - for stdout [default: ~/.config/fluxion/default.yaml]") do |value|
+        @output_path = value
+      end
       parser.on("--force", "Overwrite an existing file") { @force = true }
     end
 
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
 
-      output = @output_path
-      raise Failure.invalid_input("Specify --output") unless output
-
       unless PRESETS.includes?(@preset)
         raise Failure.invalid_input("Unsupported preset '#{@preset}'. Expected one of: #{PRESETS.join(", ")}")
       end
 
-      distribution = resolve_distribution
-      written = OutputFile.write(output, render(distribution), @force)
+      content = render(resolve_distribution)
+      output = @output_path || Paths.default_profile
+      if output == OutputFile::STDOUT_MARKER
+        print content
+        return ExitCode::Success
+      end
 
+      written = OutputFile.write(output, content, @force)
       puts "#{Style.green(Symbols.success)} Generated profile: #{written}"
-      puts Style.dim("Review it before running: fluxion validate -c #{written}")
+      NextSteps.print(@output, written)
       ExitCode::Success
     end
 

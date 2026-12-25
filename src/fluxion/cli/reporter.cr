@@ -5,8 +5,56 @@ module Fluxion::CLI
   # visible on one screen rather than scrolling past. Output from a command is
   # indented under the item that produced it, which is what makes a failure
   # readable without scrolling back to find what was running.
+  # Turns a failed item into the few lines worth reading about it.
+  #
+  # An executor reports a failed command as one string — the command, its exit
+  # code and everything it printed, up to half a megabyte. Printed whole, a
+  # failed AUR build scrolled the rest of the run off the screen. What a
+  # person needs first is which command, what code, and how it ended; the
+  # rest is in the run log.
+  module FailureView
+    extend self
+
+    COMMAND_FAILURE = /\A(?<command>.+?) exited (?<code>-?\d+)(?:: (?<detail>.*))?\z/m
+
+    # Output lines shown for one failure.
+    TAIL_LINES = 20
+
+    # A command line longer than this is a package list, not something to read.
+    COMMAND_WIDTH = 400
+
+    # The lines to print under a failed item: the command when the message
+    # names one, then the end of its output.
+    def lines(result : StepResult::Failure, live_tail : Array(String) = [] of String) : Array(String)
+      match = COMMAND_FAILURE.match(result.error_message)
+      return tail(result.error_message.lines) unless match
+
+      lines = ["$ #{Style.truncate(match["command"].gsub(/\s+/, ' '), COMMAND_WIDTH)}"]
+      detail = match["detail"]?.try(&.lines) || [] of String
+      lines.concat(tail(detail.empty? ? live_tail : detail))
+    end
+
+    private def tail(lines : Array(String)) : Array(String)
+      kept = lines.map(&.rstrip).reject(&.empty?)
+      return kept if kept.size <= TAIL_LINES
+      ["… #{kept.size - TAIL_LINES} earlier lines are in the run log"] + kept.last(TAIL_LINES)
+    end
+  end
+
+  # Renders execution events to a terminal as the run happens.
+  #
+  # Each item opens a line and closes it with its outcome, so progress is
+  # visible on one screen rather than scrolling past. A success stays one
+  # line. A failure is followed by the command that failed and the end of its
+  # output, which is what makes it diagnosable without a flag or a rerun.
   class Reporter
     include ExecutionListener
+
+    # Lines the orchestrator writes into an item's output to explain a wait or
+    # a change of plan. Shown even without `--show-output`: hidden, a package
+    # manager lock held by another process looked like a hung run for up to
+    # fifteen minutes.
+    NOTICE = /locked by another process|installing \d+ together exited/
 
     # Whether to echo each command's own output. Off by default: a package
     # manager's progress bars bury Fluxion's structure.
@@ -15,6 +63,8 @@ module Fluxion::CLI
     def initialize(@output : IO = STDOUT, @stream_output : Bool = false)
       @open_item = false
       @spinner = Spinner.new(@output)
+      @pending_phase = nil.as(String?)
+      @tail = Deque(String).new
     end
 
     def on_event(event : ExecutionEvent) : Nil
@@ -34,19 +84,37 @@ module Fluxion::CLI
       end
     end
 
+    # The heading is held back until the phase does something. A phase the
+    # orchestrator passes over whole — nothing about it changed since a run
+    # that completed it — then reads as one line saying so, instead of an
+    # empty `[PHASE]`/`[DONE]` pair that looked like a phase with no steps.
     private def phase_started(event : ExecutionEvent) : Nil
       close_item
+      @pending_phase = event.step_name
+    end
+
+    private def open_phase : Nil
+      name = @pending_phase
+      return unless name
+      @pending_phase = nil
       @output.puts
-      @output.puts "#{Style.bold_blue("[PHASE]")} #{Style.bold(event.step_name)}"
+      @output.puts "#{Style.bold_blue("[PHASE]")} #{Style.bold(name)}"
     end
 
     private def phase_completed(event : ExecutionEvent) : Nil
       close_item
+      if @pending_phase
+        @pending_phase = nil
+        @output.puts
+        @output.puts "#{Style.dim("[SKIP]")} #{event.step_name} #{Style.dim("unchanged since the last run")}"
+        return
+      end
       @output.puts "#{Style.bold_blue("[DONE]")} #{event.step_name}"
     end
 
     private def phase_failed(event : ExecutionEvent) : Nil
       close_item
+      open_phase
       @output.puts "#{Style.bold_red("[FAIL]")} phase #{event.step_name}"
     end
 
@@ -64,11 +132,14 @@ module Fluxion::CLI
 
     private def step_started(event : ExecutionEvent) : Nil
       close_item
+      open_phase
       @output.puts "  #{Style.cyan(event.step_name)}"
     end
 
     private def item_started(event : ExecutionEvent) : Nil
       close_item
+      open_phase
+      @tail.clear
       # Left open so the outcome lands on the same line; the spinner animates
       # that line in place until it does.
       @spinner.start(event.item)
@@ -76,9 +147,12 @@ module Fluxion::CLI
     end
 
     private def item_output(event : ExecutionEvent) : Nil
-      return unless @stream_output
       line = event.output_line
       return if line.nil? || line.strip.empty?
+
+      @tail.shift if @tail.size >= FailureView::TAIL_LINES
+      @tail << line
+      return unless @stream_output || line.matches?(NOTICE)
       close_item
       @output.puts "        #{Style.dim(line)}"
     end
@@ -86,13 +160,18 @@ module Fluxion::CLI
     private def item_completed(event : ExecutionEvent) : Nil
       result = event.result
       return unless result
+      open_phase
 
       case result
       when StepResult::Success
         finish "#{Style.green(Symbols.success)} #{Style.green("ok")}#{elapsed(result.elapsed)}"
       when StepResult::Failure
         finish "#{Style.red(Symbols.failure)} #{Style.red("failed")} #{Style.dim("(exit #{result.exit_code})")}"
-        @output.puts "        #{Style.red(result.error_message)}"
+        # With `--show-output` the output is already on screen, so only the
+        # command is repeated under the failure.
+        shown = FailureView.lines(result, @stream_output ? [] of String : @tail.to_a)
+        shown = shown.first(1) if @stream_output && shown.first?.try(&.starts_with?("$ "))
+        Reporter.print_failure_lines(@output, shown)
       when StepResult::Skipped
         finish "#{Style.dim(Symbols.skipped)} #{Style.dim("skipped: #{result.reason}")}"
       when StepResult::DryRun
@@ -102,6 +181,13 @@ module Fluxion::CLI
       when StepResult::Paused
         finish "#{Style.bold_yellow(Symbols.paused)} #{Style.bold_yellow("paused")}"
         @output.puts "        #{result.message}"
+      end
+      @tail.clear
+    end
+
+    def self.print_failure_lines(io : IO, lines : Array(String)) : Nil
+      lines.each do |line|
+        io.puts "        #{line.starts_with?("$ ") ? Style.dim(line) : Style.red(line)}"
       end
     end
 
@@ -135,26 +221,66 @@ module Fluxion::CLI
       Style.dim(" (#{"%.1f" % span.total_seconds}s)")
     end
 
-    # The closing tally, printed whether or not the run succeeded.
-    def print_summary(summary : Executor::RunSummary) : Nil
+    # Ends whatever line is open, before something else writes to the output.
+    def close : Nil
       close_item
-      @output.puts
+    end
+  end
 
-      parts = [
-        Style.green("#{summary.succeeded} ok"),
-        summary.failed > 0 ? Style.red("#{summary.failed} failed") : Style.dim("0 failed"),
-        Style.dim("#{summary.skipped} skipped"),
-      ]
-      parts << Style.cyan("#{summary.dry_run} would run") if summary.dry_run > 0
-      parts << Style.bold_yellow("#{summary.paused} paused") if summary.paused > 0
+  # The end-of-run report: the tally, what failed, and where the log is.
+  #
+  # Separate from `Reporter` because the terminal UI needs it too. When the
+  # alternate screen closes, everything the TUI showed is gone; this is what
+  # is left on the normal screen to act on.
+  class RunReport
+    def initialize(@summary : Executor::RunSummary, @counts : RunCounts,
+                   @record : RunRecord, @log_path : String?, @read_only : Bool)
+    end
 
-      @output.puts "#{Style.bold("Summary:")} #{parts.join(Style.dim(" · "))}"
+    # `details` repeats each failure's command and output. The plain reporter
+    # has already printed those under the item; after the TUI nothing has.
+    def print(io : IO, details : Bool = false, verbose : Bool = false) : Nil
+      io.puts
+      io.puts "#{Style.bold("Summary:")} #{tally.join(Style.dim(" · "))}"
+      print_failures(io, details)
 
-      unless summary.failed_phases.empty?
-        @output.puts Style.red("Failed phases: #{summary.failed_phases.join(", ")}")
+      unless @summary.failed_phases.empty?
+        io.puts Style.red("Failed phases: #{@summary.failed_phases.join(", ")}")
       end
-      unless summary.blocked_phases.empty?
-        @output.puts Style.yellow("Blocked phases: #{summary.blocked_phases.join(", ")}")
+      unless @summary.blocked_phases.empty?
+        io.puts Style.yellow("Blocked phases: #{@summary.blocked_phases.join(", ")}")
+      end
+      @summary.next_phase.try do |phase|
+        io.puts Style.dim("Resume with: fluxion apply --from-phase #{phase}") unless @read_only
+      end
+
+      # After a clean run the log is not worth a line; after a failed one it
+      # is the next thing to open.
+      path = @log_path
+      io.puts "#{Style.dim("Log:")} #{path}" if path && (verbose || @summary.failed > 0 || !@summary.failed_phases.empty?)
+    end
+
+    # Every category is always shown, zero or not, so the line has the same
+    # shape on every run and a script can read any count from it.
+    private def tally : Array(String)
+      parts = [] of String
+      parts << (@read_only ? Style.cyan("#{@counts.would_run} would run") : Style.green("#{@counts.changed} changed"))
+      parts << Style.dim("#{@counts.unchanged} unchanged")
+      parts << Style.dim("#{@counts.skipped} skipped")
+      parts << (@counts.failed > 0 ? Style.red("#{@counts.failed} failed") : Style.dim("0 failed"))
+      parts << Style.bold_yellow("#{@counts.paused} paused") if @counts.paused > 0
+      parts
+    end
+
+    private def print_failures(io : IO, details : Bool) : Nil
+      failures = @record.failures
+      return if failures.empty?
+
+      io.puts Style.red("Failed items:")
+      failures.each do |entry|
+        result = entry.result.as(StepResult::Failure)
+        io.puts "  #{Style.red(Symbols.failure)} #{entry.step}/#{entry.key} #{Style.dim("(exit #{result.exit_code})")}"
+        Reporter.print_failure_lines(io, FailureView.lines(result, entry.output_tail)) if details
       end
     end
   end

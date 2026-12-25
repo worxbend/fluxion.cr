@@ -1,0 +1,29 @@
+# What a first profile looks like on a fresh box: it installs flatpak and
+# then uses it, and uses an AUR helper nothing installs.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-doctor-fresh
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: system
+          kind: pacman-packages
+          spec:
+            packages: [flatpak]
+    - name: apps
+      dependsOn: [base]
+      steps:
+        - name: desktop
+          kind: flatpak-packages
+          spec:
+            apps: [org.mozilla.firefox]
+        - name: aur
+          kind: aur-packages
+          spec:
+            packageManager: paru
+            packages: [visual-studio-code-bin]

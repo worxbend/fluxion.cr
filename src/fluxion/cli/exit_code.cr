@@ -22,6 +22,12 @@ module Fluxion::CLI
     # required command that is missing.
     ExternalDependencyError = 5
 
+    # `diff --exit-code` or `status --exit-code` found something that differs
+    # from the profile. Not an error: the command worked, and this is its
+    # answer. Distinct from every failure code so `if fluxion diff --exit-code`
+    # cannot mistake a broken profile for a host that is in sync.
+    ChangesPending = 10
+
     # Stopped at an explicit checkpoint. Not a failure — the run did exactly
     # what the profile asked — so it is distinct from every error code, and a
     # profile may choose its own value here.

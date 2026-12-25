@@ -121,7 +121,14 @@ end
 private def doctor(path : String) : {Fluxion::CLI::ExitCode, String}
   output = IO::Memory.new
   code = Fluxion::CLI::Style.with_color(false) do
-    Fluxion::CLI::App.new(Fluxion::CLI::GlobalOptions.new, output, IO::Memory.new)
+    # No network and no real sudo or df: these examples are about the
+    # delegated config, and must not depend on where the suite runs.
+    deps = Fluxion::CLI::Deps.new(
+      runner: Fluxion::Executor::FakeShellRunner.new,
+      reachable: ->(_host : String) { true },
+      system_root: "/nonexistent",
+    )
+    Fluxion::CLI::App.new(Fluxion::CLI::GlobalOptions.new, output, IO::Memory.new, deps)
       .run(["doctor", "-c", path])
   end
   {code, output.to_s}

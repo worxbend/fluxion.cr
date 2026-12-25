@@ -1,0 +1,37 @@
+# The codes a wrapper script branches on.
+
+# 75 means "stopped at a checkpoint, carry on after logging in again". A run
+# whose step failed before the checkpoint must not say that.
+@ failure-before-checkpoint-is-a-failure
+$ fluxion apply -c "$S/checkpoint.yaml"
+= 5
+~ fails .*failed \(exit 3\)
+~ 1 failed
+
+@ clean-checkpoint-is-75
+$ fluxion apply -c "$S/clean-checkpoint.yaml"
+= 75
+~ paused
+
+# A mistyped phase name is a bad argument, not a failed dependency.
+@ unknown-phase
+$ fluxion apply -c "$S/clean-checkpoint.yaml" --phase nope
+= 2
+~ Unknown phase: nope
+~ This profile has: base
+
+@ unknown-from-phase
+$ fluxion dry-run -c "$S/clean-checkpoint.yaml" --from-phase nope
+= 2
+~ Unknown phase: nope
+
+@ unknown-option
+$ fluxion apply -c "$S/clean-checkpoint.yaml" --frobnicate
+= 2
+~ Unknown option '--frobnicate' for 'fluxion apply'
+~ fluxion apply --help
+
+@ missing-profile
+$ fluxion apply -c /nonexistent/profile.yaml
+= 3
+~ /nonexistent/profile.yaml

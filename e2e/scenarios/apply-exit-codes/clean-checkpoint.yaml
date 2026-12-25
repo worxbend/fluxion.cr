@@ -1,0 +1,21 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-clean-checkpoint
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: fine
+          kind: commands
+          spec:
+            commands:
+              - name: works
+                run: "true"
+        - name: relogin
+          kind: interrupt
+          spec:
+            message: Log out and back in before continuing.

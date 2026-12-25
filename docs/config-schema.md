@@ -474,6 +474,22 @@ The system package managers. Each takes `packages`, an optional
     packages: [git, curl]
 ```
 
+On Arch and its derivatives, and on openSUSE:
+
+```yaml
+- name: base
+  kind: pacman-packages
+  spec:
+    packages: [git, base-devel, zsh]
+
+- name: base
+  kind: zypper-packages
+  spec:
+    actions:
+      - action: refresh
+    packages: [git, zsh]
+```
+
 | Kind | Accepted actions |
 |---|---|
 | `apt-packages` | `update`, `upgrade`, `dist-upgrade` |

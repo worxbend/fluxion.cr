@@ -1,0 +1,249 @@
+require "../spec_helper"
+
+private alias Event = Fluxion::ExecutionEvent
+private alias Result = Fluxion::StepResult
+
+private def render(events : Array(Event), stream : Bool = false) : String
+  output = IO::Memory.new
+  Fluxion::CLI::Style.with_color(false) do
+    reporter = Fluxion::CLI::Reporter.new(output, stream)
+    events.each { |event| reporter.on_event(event) }
+    reporter.close
+  end
+  output.to_s
+end
+
+private def failed_item(message : String, lines : Array(String) = [] of String, exit_code : Int32 = 1) : Array(Event)
+  [Event.phase_started("base"), Event.step_started("tools"), Event.item_started("tools", "thing")] +
+    lines.map { |line| Event.item_output("tools", "thing", line) } +
+    [Event.item_completed("tools", "thing", Result::Failure.new("thing", message, exit_code))]
+end
+
+private PROFILE = ProfileHelpers.parse(ProfileHelpers.manifest_phases(<<-YAML, distribution: "arch")).profile
+  - name: base
+    steps:
+      - name: tools
+        kind: pacman-packages
+        spec:
+          packages: [tree, bc, lsof]
+  - name: extra
+    dependsOn: [base]
+    steps:
+      - name: more
+        kind: pacman-packages
+        spec:
+          packages: [jq]
+  YAML
+
+describe Fluxion::CLI::FailureView do
+  it "splits an executor's message into the command and the end of its output" do
+    output = (1..30).map { |number| "line #{number}" }.join('\n')
+    failure = Result::Failure.new("x", "sudo pacman -S --noconfirm x exited 1: #{output}", 1)
+    lines = Fluxion::CLI::Style.with_color(false) { Fluxion::CLI::FailureView.lines(failure) }
+
+    lines.first.should eq("$ sudo pacman -S --noconfirm x")
+    lines[1].should eq("… 10 earlier lines are in the run log")
+    lines[2].should eq("line 11")
+    lines.last.should eq("line 30")
+    lines.size.should eq(22)
+  end
+
+  it "falls back to the item's live output when the message carries none" do
+    failure = Result::Failure.new("x", "make exited 2", 2)
+    Fluxion::CLI::FailureView.lines(failure, ["cc: error", "make: *** [all] Error 1"])
+      .should eq(["$ make", "cc: error", "make: *** [all] Error 1"])
+  end
+
+  it "prints a message that names no command as it is" do
+    failure = Result::Failure.new("x", "explicit confirmation required; re-run with --yes", 2)
+    Fluxion::CLI::FailureView.lines(failure).should eq(["explicit confirmation required; re-run with --yes"])
+  end
+end
+
+describe Fluxion::CLI::Reporter do
+  it "shows the failing command, its exit code and the end of its output without any flag" do
+    noise = (1..40).map { |number| "noise #{number}" }
+    text = render(failed_item("/bin/bash -lc build exited 7: #{noise.join('\n')}", noise, 7))
+
+    text.should match(/thing \.\.\. \S+ failed \(exit 7\)/)
+    text.should contain("$ /bin/bash -lc build")
+    text.should contain("noise 40")
+    text.should_not match(/noise 5$/m)
+    text.should contain("earlier lines are in the run log")
+  end
+
+  it "keeps a successful item to one line" do
+    text = render([
+      Event.phase_started("base"), Event.step_started("tools"), Event.item_started("tools", "tree"),
+      Event.item_output("tools", "tree", "resolving dependencies..."),
+      Event.item_completed("tools", "tree", Result::Success.new("tree")),
+      Event.phase_completed("base"),
+    ])
+
+    text.should_not contain("resolving dependencies")
+    text.lines.count(&.includes?("tree")).should eq(1)
+  end
+
+  it "always shows a lock wait, which otherwise looks like a hung run" do
+    # The line is the lock-waiting runner's own, produced here rather than
+    # copied, so a change to its wording fails this example.
+    inner = Fluxion::Executor::FakeShellRunner.new
+      .on("pacman", Fluxion::ProcessResult.new(1, "error: unable to lock database"))
+    waiting = Fluxion::Executor::LockWaitingRunner.new(inner, budget: 5.seconds, pause: ->(_span : Time::Span) { nil })
+    notices = [] of String
+    waiting.run(Fluxion::Executor::Command.new(%w[sudo pacman -S tree])) { |line| notices << line }
+    notices.should_not be_empty
+
+    events = [Event.phase_started("base"), Event.step_started("tools"), Event.item_started("tools", "tree")] +
+             notices.map { |line| Event.item_output("tools", "tree", line) }
+    render(events).should contain("pacman is locked by another process")
+  end
+
+  it "says a phase was left alone instead of printing an empty one" do
+    text = render([Event.phase_started("base"), Event.phase_completed("base")])
+    text.should contain("[SKIP] base unchanged since the last run")
+    text.should_not contain("[PHASE]")
+    text.should_not contain("[DONE]")
+  end
+
+  it "repeats only the command under a failure when the output was already streamed" do
+    text = render(failed_item("make exited 2: boom", ["boom"], 2), stream: true)
+    text.scan("boom").size.should eq(1)
+    text.should contain("$ make")
+  end
+end
+
+describe Fluxion::CLI::RunCounts do
+  it "counts a converged run as unchanged, not as nothing" do
+    # Both phases completed before and nothing about them changed, so the
+    # orchestrator passes over them without a single item event.
+    record = Fluxion::CLI::RunRecord.new(PROFILE)
+    %w[base extra].each do |phase|
+      record.on_event(Event.phase_started(phase))
+      record.on_event(Event.phase_completed(phase))
+    end
+
+    counts = Fluxion::CLI::RunCounts.from(Fluxion::Executor::RunSummary.new, record, PROFILE)
+    counts.changed.should eq(0)
+    counts.unchanged.should eq(4)
+    counts.failed.should eq(0)
+  end
+
+  it "sorts outcomes into changed, unchanged, skipped and failed" do
+    record = Fluxion::CLI::RunRecord.new(PROFILE)
+    summary = Fluxion::Executor::RunSummary.new
+    results = [
+      Result::Success.new("tree"),
+      Result::Skipped.new("bc", "installed (probe: 1.07)"),
+      Result::Skipped.new("lsof", "when: commandExists nvidia-smi is not met"),
+      Result::Failure.new("jq", "boom", 1),
+    ] of Result
+    record.on_event(Event.phase_started("base"))
+    results.each do |result|
+      summary.record(result)
+      record.on_event(Event.item_completed("tools", result.item, result))
+    end
+
+    counts = Fluxion::CLI::RunCounts.from(summary, record, PROFILE)
+    {counts.changed, counts.unchanged, counts.skipped, counts.failed}.should eq({1, 1, 1, 1})
+    record.items.map(&.category).should eq(%w[changed unchanged skipped failed])
+    record.items.first.phase.should eq("base")
+  end
+end
+
+describe Fluxion::CLI::RunReport do
+  it "prints every category, the failed items, and the log path when something failed" do
+    record = Fluxion::CLI::RunRecord.new(PROFILE)
+    summary = Fluxion::Executor::RunSummary.new
+    failure = Result::Failure.new("jq", "sudo pacman -S jq exited 1: error: target not found: jq", 1)
+    summary.record(failure)
+    summary.failed_phases << "base"
+    summary.blocked_phases << "extra"
+    record.on_event(Event.item_completed("tools", "jq", failure))
+    counts = Fluxion::CLI::RunCounts.from(summary, record, PROFILE)
+
+    output = IO::Memory.new
+    Fluxion::CLI::Style.with_color(false) do
+      Fluxion::CLI::RunReport.new(summary, counts, record, "/state/runs/x.log", false).print(output, details: true)
+    end
+    text = output.to_s
+
+    text.should contain("Summary: 0 changed · 0 unchanged · 0 skipped · 1 failed")
+    text.should contain("Failed items:")
+    text.should contain("tools/jq (exit 1)")
+    # `details` is what the TUI path asks for: nothing was printed inline.
+    text.should contain("$ sudo pacman -S jq")
+    text.should contain("error: target not found: jq")
+    text.should contain("Failed phases: base")
+    text.should contain("Blocked phases: extra")
+    text.should contain("Log: /state/runs/x.log")
+  end
+
+  it "keeps the log path to itself after a clean run, and counts a preview as would run" do
+    record = Fluxion::CLI::RunRecord.new(PROFILE)
+    summary = Fluxion::Executor::RunSummary.new
+    summary.record(Result::DryRun.new("tree", %w[sudo pacman -S tree]))
+    counts = Fluxion::CLI::RunCounts.from(summary, record, PROFILE)
+
+    output = IO::Memory.new
+    Fluxion::CLI::Style.with_color(false) do
+      Fluxion::CLI::RunReport.new(summary, counts, record, "/state/runs/x.log", true).print(output)
+    end
+    output.to_s.should contain("Summary: 1 would run · 0 unchanged · 0 skipped · 0 failed")
+    output.to_s.should_not contain("Log:")
+  end
+end
+
+describe Fluxion::CLI::RunLog do
+  it "records every line a command printed, and each outcome with its exit code" do
+    CliHelpers.in_directory do |directory|
+      root = File.join(directory, "runs")
+      log = Fluxion::CLI::RunLog.open("my profile", {"config" => "/p.yaml"}, root).not_nil!
+      failed_item("make exited 2: boom", ["compiling", "boom"], 2).each { |event| log.on_event(event) }
+      counts = Fluxion::CLI::RunCounts.new(0, 0, 0, 1, 0, 0, 0)
+      log.finish(counts, Fluxion::CLI::ExitCode::ExternalDependencyError)
+
+      body = File.read(log.path)
+      body.should contain("# profile: my profile")
+      body.should contain("# config: /p.yaml")
+      body.should contain("| compiling")
+      body.should contain("item tools/thing: FAILED (exit 2)")
+      body.should contain("! make exited 2: boom")
+      body.should contain("# exit code: 5")
+      File.basename(log.path).should contain("my-profile")
+      File.info(log.path).permissions.value.should eq(0o600)
+      File.info(root).permissions.value.should eq(0o700)
+    end
+  end
+
+  it "returns nil instead of failing the run when the directory cannot be written" do
+    CliHelpers.in_directory do |directory|
+      blocker = File.join(directory, "file")
+      File.write(blocker, "")
+      Fluxion::CLI::RunLog.open("p", {} of String => String, File.join(blocker, "runs")).should be_nil
+    end
+  end
+
+  it "keeps only the newest logs" do
+    CliHelpers.in_directory do |directory|
+      5.times { |index| File.write(File.join(directory, "2026010#{index}T000000Z-p-1.log"), "") }
+      Fluxion::CLI::RunLog.prune(directory, keep: 2)
+      Dir.children(directory).sort!.should eq(%w[20260103T000000Z-p-1.log 20260104T000000Z-p-1.log])
+    end
+  end
+end
+
+describe Fluxion::CLI::RunJson::EventStream do
+  it "writes one JSON object per event, with the item's outcome on completion" do
+    output = IO::Memory.new
+    stream = Fluxion::CLI::RunJson::EventStream.new(output)
+    failed_item("make exited 2: boom", ["boom"], 2).each { |event| stream.on_event(event) }
+
+    events = output.to_s.lines.map { |line| JSON.parse(line) }
+    events.map(&.["event"].as_s).should eq(%w[phase-started step-started item-started item-output item-completed])
+    events[3]["line"].should eq("boom")
+    events[4]["phase"].should eq("base")
+    events[4]["result"].should eq("failed")
+    events[4]["exitCode"].should eq(2)
+  end
+end

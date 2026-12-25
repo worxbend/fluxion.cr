@@ -18,8 +18,20 @@ module Fluxion::CLI
       @runner : Executor::ShellRunner? = nil,
       @store : State::Store? = nil,
       @host_facts : HostFacts? = nil,
+      @reachable : (String -> Bool)? = nil,
+      @system_root : String = "/",
     )
     end
+
+    # Whether a host answers on port 443. A seam because `doctor` asks it of
+    # a package mirror, and a spec must not depend on having a network.
+    def reachable : String -> Bool
+      @reachable || ->HostReadiness.connects?(String)
+    end
+
+    # Where `doctor` reads the package manager's files from: `/`, except in a
+    # spec that lays out a filesystem of its own.
+    getter system_root : String
 
     # How processes are run. The one seam every executor already depends on.
     def runner : Executor::ShellRunner

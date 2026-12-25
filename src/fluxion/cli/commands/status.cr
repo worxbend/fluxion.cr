@@ -188,10 +188,40 @@ module Fluxion::CLI
   abstract class ReportingCommand < Command
     @format = Format::Text
     @profile_name = "default"
+    @exit_code = false
 
     def register(parser : OptionParser) : Nil
       parser.on("--profile=NAME", "State profile name [default: default]") { |value| @profile_name = value }
       format_option(parser, [Format::Text, Format::Json]) { |value| @format = value }
+    end
+
+    # Shared by `status` and `diff`, which answer the same question for a
+    # script: is this host what the profile describes?
+    protected def exit_code_option(parser : OptionParser) : Nil
+      parser.on("--exit-code",
+        "Exit #{ExitCode::ChangesPending.value} when anything differs from the profile, 0 when nothing does") do
+        @exit_code = true
+      end
+    end
+
+    # Without `--exit-code` both commands exit 0 whatever they found, as they
+    # always have: printing a difference is not a failure. With it, a
+    # difference has a code of its own, the way `git diff --exit-code` does.
+    protected def verdict(report : StatusReport) : ExitCode
+      return ExitCode::Success unless @exit_code
+      report.changes.empty? ? ExitCode::Success : ExitCode::ChangesPending
+    end
+
+    # The fields every report document opens with, so `status`, `diff`,
+    # `plan` and `apply --format json` can be told apart and joined by the
+    # same two keys.
+    protected def document_header(report : StatusReport)
+      {
+        "profileName" => report.profile.name,
+        "configPath"  => @globals.resolved_config_path,
+        "inSync"      => report.changes.empty?,
+        "summary"     => report.summary,
+      }
     end
 
     protected def build_report : StatusReport
@@ -245,7 +275,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion status [-c FILE] [--missing|--failed|--summary] [--format text|json]"
+      "fluxion status [-c FILE] [--missing|--failed|--summary] [--exit-code] [--format text|json]"
     end
 
     @summary_only = false
@@ -265,6 +295,7 @@ module Fluxion::CLI
         @filter = StatusReport::Classification::VersionDrift
       end
       parser.on("--failed", "Show missing, unknown, and version-drift items") { @failed = true }
+      exit_code_option(parser)
     end
 
     def run(arguments : Array(String)) : ExitCode
@@ -277,7 +308,7 @@ module Fluxion::CLI
       else             render_text(report, entries)
       end
 
-      ExitCode::Success
+      verdict(report)
     end
 
     # The filters are deliberately not combinable: each answers one question,
@@ -331,18 +362,11 @@ module Fluxion::CLI
       # a `summary` counting forty-two of them is a document that contradicts
       # itself, and a program reading `items` would believe the wrong half.
       if @summary_only
-        puts({
-          "profileName" => report.profile.name,
-          "summary"     => report.summary,
-        }.to_json)
+        puts document_header(report).to_json
         return
       end
 
-      puts({
-        "profileName" => report.profile.name,
-        "summary"     => report.summary,
-        "items"       => entries.map { |entry| entry_json(entry) },
-      }.to_json)
+      puts document_header(report).merge({"items" => entries.map { |entry| entry_json(entry) }}).to_json
     end
   end
 
@@ -357,7 +381,12 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion diff [-c FILE] [--format text|json]"
+      "fluxion diff [-c FILE] [--exit-code] [--format text|json]"
+    end
+
+    def register(parser : OptionParser) : Nil
+      super
+      exit_code_option(parser)
     end
 
     def run(arguments : Array(String)) : ExitCode
@@ -369,7 +398,7 @@ module Fluxion::CLI
       else             render_text(report)
       end
 
-      ExitCode::Success
+      verdict(report)
     end
 
     private def render_text(report : StatusReport) : Nil
@@ -398,11 +427,7 @@ module Fluxion::CLI
     end
 
     private def render_json(report : StatusReport) : Nil
-      puts({
-        "profileName" => report.profile.name,
-        "summary"     => report.summary,
-        "changes"     => report.changes.map { |entry| entry_json(entry) },
-      }.to_json)
+      puts document_header(report).merge({"changes" => report.changes.map { |entry| entry_json(entry) }}).to_json
     end
   end
 
@@ -413,11 +438,15 @@ module Fluxion::CLI
     end
 
     def summary : String
-      "Explain why a phase or item would run or skip"
+      "Explain a kind's fields, or why a phase or item would run or skip"
     end
 
     def usage : String
-      "fluxion explain [-c FILE] (--phase NAME | --item KEY) [--format text|json]"
+      "fluxion explain (KIND | TOPIC | --phase NAME | --item KEY) [-c FILE] [--format text|json]"
+    end
+
+    def positional_choices : Array(String)
+      KindReference.subjects
     end
 
     @phase : String?
@@ -430,16 +459,40 @@ module Fluxion::CLI
     end
 
     def run(arguments : Array(String)) : ExitCode
-      parse(arguments)
+      subject = parse(arguments).first?
 
       phase = @phase.presence
       item = @item.presence
-      # Both would be two questions; neither would be none.
-      if phase.nil? == item.nil?
-        raise Failure.invalid_input("Specify exactly one of --phase or --item")
+      # Each is one question; two at once would be two, and none is none.
+      unless [subject, phase, item].count { |value| !value.nil? } == 1
+        raise Failure.invalid_input(
+          "Say what to explain: a kind or topic (fluxion explain pacman-packages), " \
+          "or one of --phase NAME or --item KEY for this profile. " \
+          "Topics: #{KindReference::TOPICS.keys.join(", ")}")
       end
 
+      return explain_subject(subject) if subject
       phase ? explain_phase(phase) : explain_item(item.not_nil!)
+    end
+
+    # The schema reference for a kind or a part of the profile. Needs no
+    # profile: the answer is a property of the build, like `kinds`.
+    private def explain_subject(subject : String) : ExitCode
+      name = subject.strip.downcase
+      reference = KindReference.for(name)
+      unless reference
+        hint = Levenshtein.find(name, KindReference.subjects).try { |match| " Did you mean '#{match}'?" }
+        raise Failure.invalid_input(
+          "Nothing to explain under '#{subject}'.#{hint} Kinds: fluxion kinds. " \
+          "Topics: #{KindReference::TOPICS.keys.join(", ")}")
+      end
+
+      if @format.json?
+        puts({"subject" => name, "reference" => reference}.to_json)
+      else
+        puts reference
+      end
+      ExitCode::Success
     end
 
     private def explain_phase(name : String) : ExitCode

@@ -395,3 +395,32 @@ describe Fluxion::State::Store do
     end
   end
 end
+
+describe Fluxion::CLI::InterruptLadder do
+  it "stops after the item, then stops the command, then exits" do
+    ladder = Fluxion::CLI::InterruptLadder.new
+
+    ladder.press(first: true, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::StopAfterItem)
+    ladder.press(first: false, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::StopCommand)
+    ladder.press(first: false, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::Exit)
+  end
+
+  it "waits for the clean stop when the second press finds nothing to stop" do
+    # It exited on the spot: no summary, no resume hint, an unfinished log —
+    # for a run that was already on its way out.
+    ladder = Fluxion::CLI::InterruptLadder.new
+
+    ladder.press(first: true, running: false).should eq(Fluxion::CLI::InterruptLadder::Step::StopAfterItem)
+    ladder.press(first: false, running: false).should eq(Fluxion::CLI::InterruptLadder::Step::Wait)
+    ladder.press(first: false, running: false).should eq(Fluxion::CLI::InterruptLadder::Step::Exit)
+  end
+
+  it "still stops a command that started after the press that waited" do
+    ladder = Fluxion::CLI::InterruptLadder.new
+
+    ladder.press(first: true, running: false)
+    ladder.press(first: false, running: false).should eq(Fluxion::CLI::InterruptLadder::Step::Wait)
+    ladder.press(first: false, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::StopCommand)
+    ladder.press(first: false, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::Exit)
+  end
+end

@@ -391,22 +391,24 @@ module Fluxion::CLI
       puts
     end
 
-    # Three interrupts, each less patient than the one before.
+    # Three interrupts, each less patient than the one before; see
+    # `InterruptLadder` for which press does what.
     #
-    # The first asks for a clean stop at the next item boundary. The second
-    # stops the command that is running — an item can be a forty-minute build,
-    # and "after the current step" is then no answer — but stops it properly:
-    # interrupted the way Ctrl-C would, given time to clean up, its children
-    # with it, so no pacman is left behind holding the database lock. The run
-    # then ends through the same clean path as the first. The third exits.
+    # The second stops the command that is running — an item can be a
+    # forty-minute build, and "after the current step" is then no answer —
+    # but stops it properly: interrupted the way Ctrl-C would, given time to
+    # clean up, its children with it, so no pacman is left behind holding the
+    # database lock. The run then ends through the same clean path as the
+    # first.
     #
     # Installed more than once in a run — the sudo prompt borrows the signal
     # while it is up — so the signal object is the caller's, not made here.
     private def watch_interrupts(signal : CancellationSignal, tui : Bool) : Nil
-      stopping = false
+      ladder = InterruptLadder.new
 
       Process.on_terminate do |_reason|
-        if signal.cancel
+        case ladder.press(first: signal.cancel, running: Executor::SystemShellRunner.running?)
+        in .stop_after_item?
           # Silent under the TUI. The screen belongs to the alternate buffer,
           # and writing to stderr from a signal fiber punches a hole in it that
           # the next diffed frame never repairs — the renderer only rewrites
@@ -417,13 +419,14 @@ module Fluxion::CLI
           @error_output.puts
           @error_output.puts Style.bold_yellow(
             "Stopping after the current step; press Ctrl-C again to interrupt it.")
-        elsif !stopping && Executor::SystemShellRunner.running?
-          stopping = true
+        in .stop_command?
           @error_output.puts Style.bold_yellow("Interrupting the running command…") unless tui
           # On a fiber of its own: stopping waits for the command to go, and a
-          # handler that waits would hold back the third interrupt.
+          # handler that waits would hold back the next interrupt.
           spawn { Executor::SystemShellRunner.stop_running }
-        else
+        in .wait?
+          @error_output.puts Style.bold_yellow("Stopping; press Ctrl-C again to exit at once.") unless tui
+        in .exit?
           @error_output.puts Style.red("Interrupted.") unless tui
           exit ExitCode::Cancelled.value
         end
@@ -454,6 +457,46 @@ module Fluxion::CLI
       declared = summary.paused_exit_code
       return ExitCode::Paused unless declared
       ExitCode.from_value?(declared) || ExitCode.new(declared)
+    end
+  end
+
+  # What each Ctrl-C of a run asks for.
+  #
+  # The first: stop after the current item. The second: stop the command
+  # that item is running. The third: exit, now.
+  #
+  # The second used to be "exit, now" whenever it found no command running —
+  # between two commands of one item, between a probe and the install it
+  # leads to. The run was by then a moment from stopping cleanly, and was
+  # ended outside that path instead: no summary, no resume hint, the run log
+  # left without its last line. Such a press now waits for the clean stop it
+  # was about to get; pressing again still exits, or stops a command that
+  # has started since.
+  class InterruptLadder
+    enum Step
+      StopAfterItem
+      StopCommand
+      Wait
+      Exit
+    end
+
+    @stopped_command = false
+    @waited = false
+
+    # `first` is whether this press is the one that cancelled the run;
+    # `running`, whether a command is in flight right now.
+    def press(first : Bool, running : Bool) : Step
+      return Step::StopAfterItem if first
+
+      if running && !@stopped_command
+        @stopped_command = true
+        Step::StopCommand
+      elsif @stopped_command || @waited
+        Step::Exit
+      else
+        @waited = true
+        Step::Wait
+      end
     end
   end
 

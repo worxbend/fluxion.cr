@@ -203,6 +203,10 @@ Ctrl-C comes in three strengths:
 | twice | The current item's command is stopped as above; the run then ends the same clean way. Exit 130. |
 | three times | Fluxion exits at once. |
 
+A second press that finds no command running — the run is between two
+commands and about to stop anyway — waits for that clean stop instead of
+exiting; the one after it exits.
+
 In the terminal UI `q` and Ctrl-C do the first two; there is no third.
 
 In plain mode on a terminal, a Ctrl-C is the terminal's as well as Fluxion's.

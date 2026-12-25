@@ -334,7 +334,8 @@ anyway. `dry-run` still previews such a profile.
 The first Ctrl-C asks for a clean stop at the next item boundary and prints
 how to resume. The second stops the command that is running — interrupted
 first, so a package manager releases its lock, and its children with it —
-and the run then ends the same clean way. A third exits immediately. Either
+and the run then ends the same clean way. A third exits immediately (a
+second that found no command to stop waits for the clean stop instead). Either
 way everything that had finished is already in state.
 
 A `--phase` or `--from-phase` naming no phase of the profile exits 2.

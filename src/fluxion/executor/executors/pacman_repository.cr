@@ -219,10 +219,10 @@ module Fluxion::Executor
     private def replace_config(repository : PacmanRepositoryStep, content : String, runner : ShellRunner) : Nil
       config = repository.config
       staged = config + STAGED_SUFFIX
-      temporary = File.tempname("fluxion-pacman-conf")
+      # Created exclusively: root copies this file over pacman.conf.
+      temporary = File.tempfile("fluxion-pacman-conf", &.print(content)).path
 
       begin
-        File.write(temporary, content)
         sudo!(runner, ["sudo", "install", "-m", "0644", "-o", "root", "-g", "root", "--", temporary, staged],
           "stage #{config}")
         validate(repository, staged, runner)

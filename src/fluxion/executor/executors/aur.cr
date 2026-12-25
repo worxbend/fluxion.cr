@@ -117,7 +117,7 @@ module Fluxion::Executor
       root = File.join(Paths.cache_root, "aur-helper")
       Dir.mkdir_p(root)
       directory = File.tempname("build", nil, dir: root)
-      Dir.mkdir_p(directory, 0o700)
+      Dir.mkdir(directory, 0o700)
       begin
         yield directory
       ensure

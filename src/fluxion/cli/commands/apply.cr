@@ -5,6 +5,8 @@ module Fluxion::CLI
   # makes the preview trustworthy: it exercises the same ordering, the same
   # skip decisions, and the same command construction as the real run.
   class ApplyCommand < Command
+    include ApplyPrivileges
+
     def name : String
       "apply"
     end
@@ -110,14 +112,7 @@ module Fluxion::CLI
       end
 
       header(profile, options) if @format.text?
-      session = begin
-        require_approval(profile, options, orchestrator)
-        acquire_privileges(profile, options, orchestrator, cancellation, tui: false)
-      rescue error : Failure
-        # Nothing ran, so the log would be a header and nothing else.
-        observation.discard
-        raise error
-      end
+      session = authorize_run(profile, options, orchestrator, cancellation, observation, tui: false)
 
       summary = begin
         case @format
@@ -128,11 +123,20 @@ module Fluxion::CLI
       ensure
         session.try(&.stop)
       end
+      finish_run(session, profile, options, cancellation, observation, summary)
+    end
+
+    # What every run that got as far as running ends with, whichever front end
+    # showed it.
+    private def finish_run(session : Executor::SudoSession?, profile : Profile,
+                           options : Executor::RunOptions, cancellation : CancellationSignal,
+                           observation : RunObservation, summary : Executor::RunSummary,
+                           after_tui : Bool = false) : ExitCode
       explain_lost_session(session, summary)
       explain_unforeseen_sudo(session, profile, options, observation.record, summary)
 
       code = exit_code_for(summary, cancellation, options.read_only?)
-      conclude(observation, summary, code)
+      conclude(observation, summary, code, after_tui)
       code
     end
 
@@ -240,41 +244,16 @@ module Fluxion::CLI
         "or pass --allow-root to apply this profile to root itself.")
     end
 
-    # Gets the run its sudo credential before anything is changed, and returns
-    # the session keeping it alive — nil when the run needs none.
-    #
-    # `policy.requireSudo` overrides what the steps say in both directions:
-    # `true` asks even when no step visibly needs root (a script that calls
-    # sudo somewhere this cannot see), `false` never asks and leaves each
-    # `sudo -n` to succeed or fail by the sudoers rules alone — for an account
-    # whose NOPASSWD rules cover exactly the commands the profile runs.
-    private def acquire_privileges(profile : Profile, options : Executor::RunOptions,
-                                   orchestrator : Executor::Orchestrator,
-                                   cancellation : CancellationSignal, tui : Bool) : Executor::SudoSession?
-      return if options.read_only? || Host.root? || profile.policy.require_sudo == false
-
-      requirement = root_requirement(profile, options, orchestrator)
-      return unless requirement.needed? || profile.policy.require_sudo == true
-
-      interrupted = false
-      # Ctrl-C at the prompt reaches sudo as well, which gives up by itself.
-      # All that is left to do here is remember it, so the run ends as
-      # "cancelled" rather than "wrong password".
-      Process.on_terminate { |_reason| interrupted = true }
-      session = Executor::SudoSession.new(deps.sudo,
-        before_prompt: -> { announce_prompt(requirement) },
-        interrupted: -> { interrupted })
-      begin
-        session.acquire
-      rescue error : Executor::SudoSession::Unavailable
-        raise privilege_failure(error, requirement)
-      ensure
-        watch_interrupts(cancellation, tui)
-      end
-      # With a credential in hand the run may look at what only root can
-      # see; until here nothing has gone near sudo to find out.
-      orchestrator.probes.privileged = true
-      session
+    # Approval first, then the credential: both refuse before anything has
+    # run, and a refusal then leaves no log that is a header and nothing else.
+    private def authorize_run(profile : Profile, options : Executor::RunOptions,
+                              orchestrator : Executor::Orchestrator, cancellation : CancellationSignal,
+                              observation : RunObservation, tui : Bool) : Executor::SudoSession?
+      require_approval(profile, options, orchestrator)
+      acquire_privileges(profile, options, orchestrator, cancellation, tui)
+    rescue error : Failure
+      observation.discard
+      raise error
     end
 
     # Refuses, before anything runs, a run that would reach a `confirm` item
@@ -290,91 +269,6 @@ module Fluxion::CLI
         "and #{waiting.size == 1 ? "runs" : "run"} only with --yes: #{waiting.join(", ")}\n" \
         "Nothing was changed. Look at what #{waiting.size == 1 ? "it does" : "they do"} (fluxion dry-run), " \
         "then run again with --yes — or leave #{waiting.size == 1 ? "its" : "their"} phase out with --phase.")
-    end
-
-    # A profile with nothing left to do as root should not ask for a password
-    # just to find that out. Where the run is going to skip what the host or
-    # its own record calls done, the same evidence decides here — but only
-    # once it is known that sudo would actually ask, so a passwordless account
-    # pays nothing for it.
-    private def root_requirement(profile : Profile, options : Executor::RunOptions,
-                                 orchestrator : Executor::Orchestrator) : Executor::RootRequirement
-      steps = profile.source_setups.map(&.step) +
-              orchestrator.selected_phases(profile, options).flat_map(&.steps)
-      declared = Executor::RootRequirement.of(steps, orchestrator.executors)
-      return declared if !declared.needed? || !options.mode.probes? || deps.sudo.ready?
-
-      pending = orchestrator.pending(options)
-      Executor::RootRequirement.of(steps, orchestrator.executors) { |item| pending.call(item) }
-    end
-
-    # sudo's own "a password is required" on a step in the middle of a run
-    # that asked for the password at the start reads like Fluxion never
-    # asked. When the session was lost on the way, the run says that.
-    private def explain_lost_session(session : Executor::SudoSession?, summary : Executor::RunSummary) : Nil
-      return if session.nil? || !session.lost? || summary.ok?
-
-      summary.warn("The sudo session ended during the run: sudo refused to renew the credential " \
-                   "(a sudoers policy, `sudo -k` from another shell, or the machine was suspended). " \
-                   "Steps that needed root after that failed with \"a password is required\"; " \
-                   "run again to finish them.")
-    end
-
-    # sudo saying it needs a password, or a terminal to ask on.
-    SUDO_WANTED_A_PASSWORD = /sudo: a (?:password|terminal) is required/
-
-    # What to do about a step that reached for sudo when the run had not
-    # asked for the password, because nothing Fluxion reads showed that the
-    # step needs root: a script fetched and run by another, a `sudo` put
-    # together at run time. On a terminal such a command stops at its own
-    # prompt and is ended with the reason; without one sudo just fails, and
-    # its one line says nothing about how to have the password asked for.
-    private def explain_unforeseen_sudo(session : Executor::SudoSession?, profile : Profile,
-                                        options : Executor::RunOptions, record : RunRecord,
-                                        summary : Executor::RunSummary) : Nil
-      # With a session the password was asked for; without one on purpose
-      # (`requireSudo: false`) the sudoers rules were meant to decide.
-      return if session || options.read_only? || Host.root? || profile.policy.require_sudo == false
-
-      missed = record.failures.select do |entry|
-        entry.result.as(StepResult::Failure).error_message.matches?(SUDO_WANTED_A_PASSWORD) ||
-          entry.output_tail.any?(&.matches?(SUDO_WANTED_A_PASSWORD))
-      end
-      return if missed.empty?
-
-      summary.warn("sudo wanted a password in #{missed.map { |entry| "#{entry.step}/#{entry.key}" }.join(", ")}, " \
-                   "and this run had not asked for one: nothing in the profile shows that " \
-                   "#{missed.size == 1 ? "it needs" : "they need"} root. Give the item `sudo: true`, or set " \
-                   "spec.policy.requireSudo: true, and the password is asked for once, before the run starts.")
-    end
-
-    # On stderr: it has to be read by the person at the terminal even when
-    # stdout is going to a file.
-    private def announce_prompt(requirement : Executor::RootRequirement) : Nil
-      @error_output.puts "#{Style.bold_yellow(needing_root(requirement))}."
-      @error_output.puts "sudo will ask for your password once. Fluxion never sees it, " \
-                         "and keeps the sudo session alive until the run ends."
-      @error_output.flush
-    end
-
-    private def privilege_failure(error : Executor::SudoSession::Unavailable,
-                                  requirement : Executor::RootRequirement) : Failure
-      message = "#{error.message} Nothing was changed."
-      return Failure.new(ExitCode::Cancelled, message) if error.refusal.cancelled?
-
-      Failure.new(ExitCode::PrivilegeError, "#{needing_root(requirement)}, but #{message}")
-    end
-
-    NAMED_STEPS = 3
-
-    private def needing_root(requirement : Executor::RootRequirement) : String
-      steps = requirement.steps
-      return "This profile asks for sudo up front (policy.requireSudo)" if steps.empty?
-
-      named = steps.first(NAMED_STEPS).join(", ")
-      more = steps.size - NAMED_STEPS
-      named += " and #{more} more" if more > 0
-      "#{steps.size} #{Text.singular_or_plural(steps.size, "step")} #{steps.size == 1 ? "needs" : "need"} root (#{named})"
     end
 
     private def run_with_tui(profile : Profile, options : Executor::RunOptions,
@@ -397,15 +291,7 @@ module Fluxion::CLI
       # way a shell has it to ask for a password.
       session = nil.as(Executor::SudoSession?)
       authorize = ->(selected : Profile, narrowed : Executor::RunOptions) do
-        session = begin
-          require_approval(selected, narrowed, orchestrator)
-          acquire_privileges(selected, narrowed, orchestrator, cancellation, tui: true)
-        rescue error : Failure
-          # As on the plain path: nothing ran, so the log would be a header
-          # and nothing else.
-          observation.discard
-          raise error
-        end
+        session = authorize_run(selected, narrowed, orchestrator, cancellation, observation, tui: true)
         nil
       end
 
@@ -421,14 +307,10 @@ module Fluxion::CLI
         return ExitCode::Success
       end
 
-      explain_lost_session(session, outcome.summary)
-      explain_unforeseen_sudo(session, profile, options, observation.record, outcome.summary)
-      code = exit_code_for(outcome.summary, cancellation, options.read_only?)
       # The alternate screen has just closed and taken everything with it.
       # What failed, where the full output is and what to do next go on the
       # normal screen.
-      conclude(observation, outcome.summary, code, after_tui: true)
-      code
+      finish_run(session, profile, options, cancellation, observation, outcome.summary, after_tui: true)
     end
 
     # `--phase` and `--from-phase` naming a phase the profile does not have is
@@ -524,46 +406,6 @@ module Fluxion::CLI
       declared = summary.paused_exit_code
       return ExitCode::Paused unless declared
       ExitCode.from_value?(declared) || ExitCode.new(declared)
-    end
-  end
-
-  # What each Ctrl-C of a run asks for.
-  #
-  # The first: stop after the current item. The second: stop the command
-  # that item is running. The third: exit, now.
-  #
-  # The second used to be "exit, now" whenever it found no command running —
-  # between two commands of one item, between a probe and the install it
-  # leads to. The run was by then a moment from stopping cleanly, and was
-  # ended outside that path instead: no summary, no resume hint, the run log
-  # left without its last line. Such a press now waits for the clean stop it
-  # was about to get; pressing again still exits, or stops a command that
-  # has started since.
-  class InterruptLadder
-    enum Step
-      StopAfterItem
-      StopCommand
-      Wait
-      Exit
-    end
-
-    @stopped_command = false
-    @waited = false
-
-    # `first` is whether this press is the one that cancelled the run;
-    # `running`, whether a command is in flight right now.
-    def press(first : Bool, running : Bool) : Step
-      return Step::StopAfterItem if first
-
-      if running && !@stopped_command
-        @stopped_command = true
-        Step::StopCommand
-      elsif @stopped_command || @waited
-        Step::Exit
-      else
-        @waited = true
-        Step::Wait
-      end
     end
   end
 

@@ -236,13 +236,13 @@ module Fluxion::Executor
             next
           end
 
-          break if settle_phase(phases, phase) == Traversal::Stop
+          break if settle_phase(phases, phase) == Flow::Stop
         end
       end
 
       # Runs a phase that is due and applies what its outcome means: what is
       # recorded, what is reported, and whether later phases still run.
-      private def settle_phase(phases : Array(Phase), phase : Phase) : Traversal
+      private def settle_phase(phases : Array(Phase), phase : Phase) : Flow
         fingerprint = State::Fingerprint.of(phase)
         outcome = run_phase(phase)
         settle_logout(phase, outcome)
@@ -268,15 +268,15 @@ module Fluxion::Executor
           # steps after it.
           @summary.next_phase = phase.name
           @recorder.resume_at(phase.name)
-          return Traversal::Stop
+          return Flow::Stop
         in .cancelled?
           cancel_at(phase.name)
-          return Traversal::Stop
+          return Flow::Stop
         end
-        Traversal::Continue
+        Flow::Continue
       end
 
-      private def settle_logout_required(phases : Array(Phase), phase : Phase, fingerprint) : Traversal
+      private def settle_logout_required(phases : Array(Phase), phase : Phase, fingerprint) : Flow
         # The phase ran to the end, so it is recorded like any other that
         # did — completed, unless it carried failures it tolerated.
         if @phase_tolerated_failures
@@ -288,11 +288,11 @@ module Fluxion::Executor
         # as it does at an interrupt: stopping would leave every phase
         # after this one undescribed, on the fresh machine where the
         # preview matters most.
-        return Traversal::Continue if @options.read_only?
+        return Flow::Continue if @options.read_only?
 
         @summary.logout_required = true
         stop_before_next(phases, phase)
-        Traversal::Stop
+        Flow::Stop
       end
 
       private def stop_before_next(phases : Array(Phase), phase : Phase) : Nil
@@ -784,7 +784,7 @@ module Fluxion::Executor
         Failed
       end
 
-      private enum Traversal
+      private enum Flow
         Continue
         Stop
       end

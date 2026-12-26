@@ -147,7 +147,7 @@ module Fluxion::CLI
     # Everything the orchestrator would carry out, in the order it does so:
     # the source setups first, because the repositories and remotes they add
     # are what the packages after them install from (see
-    # `Executor::Orchestrator#source_setups_succeeded?`), then the steps of
+    # `Executor::Orchestrator#block_on_failed_source`), then the steps of
     # every phase.
     #
     # Sweeping `profile.steps` alone left every repository and Flatpak remote

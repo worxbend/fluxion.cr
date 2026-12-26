@@ -177,9 +177,14 @@ module Fluxion::Config
                else
                  "its steps are: #{names.join(", ")}; a new step needs a kind"
                end
-        @diagnostics.error(@overlay.written(path),
+        report(path,
           "patches step '#{name}', which phase '#{Tree.text(Tree.child(phase, "name"))}' does not declare", hint)
         false
+      end
+
+      # An error about `path` of the overlay, named and placed as written.
+      private def report(path : String, message : String, hint : String) : Nil
+        @diagnostics << @overlay.written(Diagnostic.error(path, message, hint))
       end
 
       private def patchable?(base : YAML::Any, patch : YAML::Any, merged_path : String, path : String) : Bool
@@ -190,7 +195,7 @@ module Fluxion::Config
         # the author never said belong together, and quietly move this step's
         # `when` onto the other one.
         if @overlay.expansion.generated_names.includes?(name)
-          @diagnostics.error(@overlay.written(path),
+          report(path,
             "has no name and would be called '#{name}', which is already a step#{declared_in}",
             "name it to add a step, or write 'name: #{name}' to extend that one")
           return false
@@ -200,7 +205,7 @@ module Fluxion::Config
         existing = Tree.text(Tree.child(base, "kind")).try(&.downcase)
         return true if kind.nil? || kind == existing
 
-        @diagnostics.error(@overlay.written(path),
+        report(path,
           "declares step '#{name}' as #{kind}, but it is #{existing || "of no kind"}#{declared_in}",
           "an overlay patches a step, it cannot change its kind; give the new step another name")
         false

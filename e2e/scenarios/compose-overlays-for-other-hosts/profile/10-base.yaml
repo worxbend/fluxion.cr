@@ -1,0 +1,21 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-overlays-for-other-hosts
+spec:
+  # Listed against the directory's own order: site first, then common, so
+  # common is applied last and its `who` wins.
+  include:
+    - ./50-site.yaml
+    - ./40-common.yaml
+  vars:
+    who: base
+  phases:
+    - name: base
+      steps:
+        - name: greeting
+          kind: file-writes
+          spec:
+            files:
+              - destination: ${HOME}/who
+                content: "${who}\n"

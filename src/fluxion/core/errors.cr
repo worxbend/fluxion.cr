@@ -23,7 +23,10 @@ module Fluxion
       errors = diagnostics.count(&.error?)
       String.build do |io|
         io << errors << (errors == 1 ? " validation error" : " validation errors")
-        diagnostics.each { |diagnostic| io << '\n' << "  " << diagnostic }
+        diagnostics.each do |diagnostic|
+          io << '\n' << "  " << diagnostic
+          diagnostic.position.try { |position| io << '\n' << "      at " << position }
+        end
       end
     end
   end

@@ -100,19 +100,37 @@ module Fluxion::Config
     # machine it is for should not be where its mistakes are first seen. Each
     # is merged into a throwaway copy and parsed; only what that adds to an
     # otherwise valid profile is reported, so the errors are the overlay's.
+    #
+    # Merged twice, in different company, and an error counts when both
+    # trials find it. Laid over the overlays this host selects, an overlay
+    # for another host is tried in company it never keeps: `gpu-nvidia.yaml`
+    # on top of `gpu-amd.yaml`, each adding a step the other also adds, was a
+    # clash on every machine though no machine merges both. Laid over the
+    # unguarded ones alone, it misses whatever a guarded sibling gives it to
+    # patch. A mistake of its own is there in any company.
     private def skipped_overlay_errors(composer : Composer, composition : Composition, host : HostFacts) : Array(Diagnostic)
       composition.members.select(&.skipped).flat_map do |member|
-        trial = composer.compose(forced: member.name)
-        context = Context.new(trial.base_dir, host)
-        build(context, trial, member.label, check_target: false)
-        context.diagnostics.errors
+        alone = trial_errors(composer, member, host, Composer::Company::Unguarded)
+        next alone if alone.empty?
+
+        together = trial_errors(composer, member, host, Composer::Company::Every)
+        alone.select { |found| together.any? { |other| other.path == found.path && other.message == found.message } }
           .map { |found| explain_skipped(found, member) }
       end
     end
 
+    private def trial_errors(composer : Composer, member : Composition::Member, host : HostFacts,
+                             company : Composer::Company) : Array(Diagnostic)
+      trial = composer.compose(forced: member.name, company: company)
+      context = Context.new(trial.base_dir, host)
+      build(context, trial, member.label, check_target: false)
+      context.diagnostics.errors
+    end
+
     private def explain_skipped(found : Diagnostic, member : Composition::Member) : Diagnostic
       note = "found in overlay '#{member.name}', which this host skips (#{member.skipped})"
-      Diagnostic.new(found.severity, found.path, found.message, [found.hint, note].compact.join("; "), found.rule)
+      Diagnostic.new(found.severity, found.path, found.message, [found.hint, note].compact.join("; "), found.rule,
+        found.line, found.column)
     end
 
     # The directory relative paths in the profile resolve against: the one

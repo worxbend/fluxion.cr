@@ -170,7 +170,28 @@ describe Fluxion::CLI::ApplyCommand do
         result = invoke(["apply", "--no-tui"], CHECKPOINT, store)
 
         result.exit_code.should eq(Fluxion::CLI::ExitCode::Paused)
-        result.stdout.should match(/^Resume with: fluxion apply -c \S+profile\.yaml$/m)
+        result.stdout.should match(/^Resume with: fluxion apply -c \S+profile\.yaml --no-tui$/m)
+      end
+    end
+
+    it "prints a command that resumes the run that was asked for" do
+      # Rebuilt from -c and three flags, the pasted command applied every
+      # phase where one had been chosen, and was refused outright where the
+      # run had needed --allow-foreign-steps.
+      with_state do |store|
+        result = invoke(["apply", "--no-tui", "--phase", "session", "--yes", "--allow-foreign-steps", "--profile", "laptop"],
+          CHECKPOINT, store)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::Paused)
+        result.stdout.should match(
+          /^Resume with: fluxion apply -c \S+profile\.yaml --phase=session --yes --profile=laptop --allow-foreign-steps --no-tui$/m)
+      end
+    end
+
+    it "leaves --force out of the resume command, which is for what is not done" do
+      with_state do |store|
+        result = invoke(["apply", "--no-tui", "--force", "--from-phase", "session"], CHECKPOINT, store)
+        result.stdout.should match(/^Resume with: fluxion apply -c \S+profile\.yaml --from-phase=session --no-tui$/m)
       end
     end
 

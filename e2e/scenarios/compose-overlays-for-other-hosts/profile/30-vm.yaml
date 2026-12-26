@@ -1,0 +1,10 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: vm
+spec:
+  when: {virtualization: vm}
+  phases:
+    - name: base
+      steps:
+        - commands: ['printf vm > "$HOME/where"']

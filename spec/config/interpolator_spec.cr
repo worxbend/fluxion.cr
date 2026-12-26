@@ -230,6 +230,32 @@ describe Fluxion::Config::Interpolator do
       end
     end
 
+    it "leaves $${...} in a shell expression exactly as written" do
+      # The docs promise the shell gets the text as it stands. `$${x}` lost a
+      # dollar on the way, which is a different script.
+      result, diagnostics = interpolate(<<-YAML)
+        spec:
+          vars:
+            editor: vim
+          phases:
+            - name: base
+              steps:
+                - name: literal
+                  kind: shell-scripts
+                  spec:
+                    scripts:
+                      - shell: bash
+                        content: printf '%s' '$${x}' "$${editor}"
+                        args: ["$${x}"]
+        YAML
+
+      diagnostics.empty?.should be_true
+      script = result["spec"]["phases"][0]["steps"][0]["spec"]["scripts"][0]
+      script["content"].as_s.should eq(%(printf '%s' '$${x}' "$${editor}"))
+      # An argument is not shell text: there the escape still means a literal.
+      script["args"][0].as_s.should eq("${x}")
+    end
+
     it "refuses a profile variable in unless and probeCommand" do
       %w[unless probeCommand].each do |field|
         with_env("FLUXION_SPEC_INJECT", "x") do

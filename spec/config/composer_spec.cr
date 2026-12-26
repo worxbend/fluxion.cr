@@ -147,6 +147,31 @@ describe Fluxion::Config::Composer do
       packages(result, "cli").should eq(%w[git zsh fzf])
     end
 
+    it "applies an included file where the include lists it, whatever the directory's order" do
+      # The directory supplies both files first, in name order. They used to
+      # stay there, so `30-site` was applied after `20-common` and won.
+      base = BASE.sub("  vars:", "  include: [./30-site.yaml, ./20-common.yaml]\n  vars:")
+      files = {
+        "10-base.yaml"   => base,
+        "20-common.yaml" => overlay("common", "vars: {editor: common}"),
+        "30-site.yaml"   => overlay("site", "vars: {editor: site}"),
+        "40-last.yaml"   => overlay("last", "vars: {pager: less}"),
+      }
+
+      from_directory = ProfileHelpers.with_files(files) do |directory|
+        Fluxion::Config::Loader.load_composed([directory], ProfileHelpers.arch_host)
+      end
+      from_directory.diagnostics.should be_empty
+      from_directory.composition.members.map(&.name).should eq(%w[workstation site common last])
+      Fluxion::Config::Tree.text(from_directory.composition.document.dig("spec", "vars", "editor")).should eq("common")
+    end
+
+    it "takes a file listed twice once" do
+      base = BASE.sub("  vars:", "  include: [./extra.yaml, ./extra.yaml]\n  vars:")
+      result = ProfileHelpers.compose({"base.yaml" => base, "extra.yaml" => overlay("extra", "vars: {a: b}")})
+      result.errors.should be_empty
+    end
+
     it "refuses to include a second profile, and an include inside an overlay" do
       base = BASE.sub("  vars:", "  include: [./other.yaml]\n  vars:")
       expect_raises(Fluxion::ConfigError, /other\.yaml: is included by .*base\.yaml and must be a ProfileOverlay/) do
@@ -189,6 +214,29 @@ describe Fluxion::Config::Composer do
       result.error_messages[1].should start_with("error fedora.yaml: spec.phases[0].steps[0].spec.packages[0]: " \
                                                  "package name must not be interpreted as an option: -x")
       result.error_messages[1].should contain("found in overlay 'fedora', which this host skips (when.distribution is arch, needs fedora)")
+    end
+
+    it "does not try a skipped overlay on top of one it can never be merged with" do
+      # Each adds an unnamed step of one kind, so each alone is valid and the
+      # two together would clash over the generated name. No host merges
+      # both, and the trial that did failed validation on every one of them.
+      amd = overlay("gpu-amd", "when: {gpu: amd}\nphases:\n  - name: packages\n    steps:\n      - pacman-packages: [vulkan-radeon]")
+      nvidia = overlay("gpu-nvidia", "when: {gpu: nvidia}\nphases:\n  - name: packages\n    steps:\n      - pacman-packages: [nvidia-dkms]")
+      on_amd = Fluxion::HostFacts.new(distribution: Fluxion::Distribution::Arch, family: Fluxion::OsFamily::Arch,
+        distribution_id: "arch", gpus: ["amd"])
+
+      result = ProfileHelpers.compose({"base.yaml" => BASE, "gpu-amd.yaml" => amd, "gpu-nvidia.yaml" => nvidia}, host: on_amd)
+
+      result.error_messages.should be_empty
+      result.profile.steps.map(&.name).should eq(%w[cli desktop packages-pacman-packages])
+    end
+
+    it "does not hold a skipped overlay to what another skipped overlay gives it to patch" do
+      laptop_power = overlay("laptop", "when: {chassis: laptop}\nphases:\n  - name: packages\n    steps:\n      - name: power\n        pacman-packages: [tlp]")
+      thinkpad = overlay("thinkpad", "when: {hostname: thinkpad}\nphases:\n  - name: packages\n    steps:\n      - name: power\n        spec: {packages: [tp_smapi]}")
+
+      result = ProfileHelpers.compose({"base.yaml" => BASE, "laptop.yaml" => laptop_power, "thinkpad.yaml" => thinkpad})
+      result.error_messages.should be_empty
     end
 
     it "does not hold a skipped overlay for another distribution to this profile's target" do
@@ -334,6 +382,49 @@ describe Fluxion::Config::Overlay do
 
       result.error_messages.should contain("error x.yaml: extra: unknown field 'extra' (accepted here: apiVersion, kind, metadata, spec)")
       result.error_messages.should contain("error x.yaml: spec.vras: unknown field 'vras' (did you mean 'vars'?)")
+    end
+  end
+
+  describe "where a diagnostic points" do
+    it "names the line of a mistake in a single file, shorthand included" do
+      result = ProfileHelpers.parse(<<-YAML, ProfileHelpers.arch_host)
+        apiVersion: fluxion.dev/v1alpha1
+        kind: WorkstationProfile
+        metadata:
+          name: lines
+        spec:
+          polcy: {}
+          steps:
+            - name: tools
+              pacman-packages: [git]
+            - name: broken
+              kind: commands
+              spec:
+                commands:
+                  - {run: "true", sudoo: true}
+        YAML
+
+      placed = result.errors.to_h { |error| {error.path, {error.line, error.column}} }
+      placed["spec.polcy"].should eq({6, 3})
+      placed["spec.steps[1].spec.commands[0].sudoo"].should eq({14, 27})
+    end
+
+    it "points at the nearest thing that was written when the path itself was not" do
+      # `packages` is required and missing: the step's spec is where to look.
+      result = ProfileHelpers.parse(ProfileHelpers.manifest("- name: tools\n  kind: pacman-packages\n  spec:\n    timeout: 5m"))
+      missing = result.errors.find!(&.path.ends_with?("spec.packages"))
+      missing.position.should_not be_nil
+    end
+
+    it "counts lines in the file that holds the mistake when there are several" do
+      overlay = overlay("extra", "phases:\n  - name: packages\n    steps:\n      - name: cli\n        spec:\n          pakages: [fzf]")
+      result = ProfileHelpers.with_files({"base.yaml" => BASE, "extra.yaml" => overlay}) do |directory|
+        Fluxion::Config::Loader.load_composed([directory], ProfileHelpers.arch_host)
+      end
+
+      found = result.diagnostics.find!(&.message.includes?("unknown field 'pakages'"))
+      found.path.should end_with("extra.yaml: spec.phases[0].steps[0].spec.pakages")
+      {found.line, found.column}.should eq({11, 13})
     end
   end
 end

@@ -6,7 +6,7 @@
 
 @ import-without-a-helper
 $ fluxion import all --output no-helper.yaml && cat no-helper.yaml
-~ ^apiVersion: initkit.io/v1alpha1$
+~ ^apiVersion: fluxion\.dev/v1alpha1$
 ~ distribution: arch$
 ~ kind: pacman-packages$
 ~ No AUR helper \(paru or yay\) is installed
@@ -50,6 +50,19 @@ $ sed -n '/- name: foreign-packages/,$p' "$HOME/.config/fluxion/default.yaml"
 ~ kind: aur-packages$
 ~ packageManager: paru$
 ~ ^ +- fluxion-e2e-foreign$
+
+# The profile is for the next machine, which has no helper yet: the step that
+# installs one comes before the packages that need it. Where the helper is
+# itself a foreign package (plain Arch), that step installs it and the
+# aur-packages step does not list it.
+@ helper-step-comes-first
+$ grep -E '^ +kind: aur-(helper|packages)$' "$HOME/.config/fluxion/default.yaml" | tr -s ' \n' ' '
+~ ^ kind: aur-helper kind: aur-packages $
+
+@ helper-is-not-installed-with-itself
+$ sed -n '/- name: foreign-packages/,$p' "$HOME/.config/fluxion/default.yaml" | grep -c -E '^ +- paru(-bin|-git)?$'
+= 1
+~ ^0$
 
 @ native-step-has-no-foreign-package
 $ sed -n '/- name: native-packages/,/- name: foreign-packages/p' "$HOME/.config/fluxion/default.yaml" | grep -c fluxion-e2e-foreign

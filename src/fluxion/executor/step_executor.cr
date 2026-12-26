@@ -124,7 +124,7 @@ module Fluxion::Executor
 
     # What a dry run would do.
     def preview(step : Step, item : StepItem) : StepResult::DryRun
-      StepResult::DryRun.new(item.key, commands(step, item).flat_map(&.preview))
+      StepResult::DryRun.new(item.key, commands(step, item).map(&.preview))
     end
 
     # What a dry run would do, for a kind that has to ask the host to know.

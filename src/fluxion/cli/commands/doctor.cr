@@ -376,9 +376,14 @@ module Fluxion::CLI
           findings.concat(binstaller_findings(step))
         end
 
+        # Advice, not a warning. Such a step used to run on every apply; it
+        # now runs once and is skipped on the record of that run, which is
+        # what most one-off commands want. What a probe adds is that the host
+        # is asked — worth knowing, and not worth ten points of the score.
         if step.mutating? && step.probe_command.nil? && unprobeable?(step)
-          findings << Finding.new(Diagnostic::Severity::Warning, "no-probe", step.name,
-            "#{step.kind} has no observable footprint, so it reruns every time; add a probeCommand")
+          findings << Finding.new(Diagnostic::Severity::Info, "no-probe", step.name,
+            "#{step.kind} has no probeCommand, so it runs once and is then trusted from state; " \
+            "add one to have the host asked instead")
         end
       end
 

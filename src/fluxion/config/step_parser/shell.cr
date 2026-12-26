@@ -28,6 +28,7 @@ module Fluxion::Config
       scripts_node = node["scripts"]
 
       items = if scripts_node.present?
+                reject_item_fields_beside_scripts(context, node)
                 scripts_node.items.map_with_index do |entry, index|
                   shell_script_item(context, entry, "#{name}[#{index}]", working_dir, step_shell)
                 end.compact
@@ -55,6 +56,27 @@ module Fluxion::Config
         probe_command: probe,
         exports: exports(context, node["exports"]),
       )
+    end
+
+    # What the spec holds for its items whichever way they are written.
+    SCRIPT_STEP_DEFAULTS = %w[shell workingDir]
+
+    # The spec takes every item field so that one script can be written on it
+    # directly. Beside a `scripts` list nothing reads them: a `when` there
+    # guarded nothing, `sudo` ran nothing as root and `confirm` asked for
+    # nothing, while the profile validated. Each is named instead.
+    private def reject_item_fields_beside_scripts(context : Context, node : Node) : Nil
+      node.keys.each do |key|
+        next unless Schema::SCRIPT_ITEM[key]
+        next if SCRIPT_STEP_DEFAULTS.includes?(key)
+
+        hint = if key == "when"
+                 "to guard every script, write when on the step, beside kind; to guard one, on its item"
+               else
+                 "write it on each item under scripts, which is where it is read"
+               end
+        context.error(node[key].path, "applies to a single script written on the spec, and this spec lists scripts", hint)
+      end
     end
 
     private def shell_script_item(context : Context, node : Node, fallback_name : String,
@@ -164,7 +186,8 @@ module Fluxion::Config
       end.compact
 
       if items.empty?
-        context.error(commands_node.path, "commands must not be empty")
+        # Only when none was written: an item that was refused has said why.
+        context.error(commands_node.path, "commands must not be empty") if commands_node.items.empty?
         return
       end
       report_duplicates(context, commands_node.path, items.map(&.name), "command item name")
@@ -203,7 +226,9 @@ module Fluxion::Config
     # an installer's bin directory is.
     private def exported_paths(context : Context, node : Node) : Array(String)
       paths = [] of String
-      node.each_item do |entry|
+      # One path may be written without the list, as in every other field
+      # that takes a list of strings.
+      (node.scalar? ? [node] : node.items).each do |entry|
         path = entry.string?.try { |raw| context.expand_home(raw.strip) }
         if path.nil? || !path.starts_with?('/')
           context.error(entry.path, "must be an absolute path", "~ and ${HOME} are expanded")
@@ -225,19 +250,23 @@ module Fluxion::Config
       end
 
       if node.sequence?
-        argv = node.string_list
-        return if argv.empty?
+        argv = argument_vector(context, node)
+        return if argv.nil? || argv.empty?
         return ShellCommandItem.new(name: argv.join(' '), argv: argv, shell: shell, working_dir: inherited_dir)
       end
+
+      return unless one_command_spelling?(context, node)
 
       run_node = node["run"]
       shell_command = context.optional_string(node["shellCommand"]) ||
                       (run_node.scalar? ? run_node.string? : nil)
 
       argv = if node["argv"].present?
+               # The field check has already named a null in this one.
                node["argv"].string_list
              elsif run_node.sequence?
-               run_node.string_list
+               # Nil when an element was refused, which has been said.
+               argument_vector(context, run_node) || return
              elsif node["command"].present?
                [context.require_string(node["command"], "command")] + node["args"].string_list
              end
@@ -254,6 +283,44 @@ module Fluxion::Config
         argv: argv,
         shell: context.optional_string(node["shell"]) || shell,
       )
+    end
+
+    # The ways an item can say what to run. `run` is two of them — a string
+    # for the shell, a list for an argv — and counts once either way.
+    COMMAND_SPELLINGS = %w[shellCommand run argv command]
+
+    # Two spellings on one item used to validate, and the second was dropped:
+    # `{argv: [...], command: x}` ran the argv. `args` belongs to `command`
+    # alone, and beside any other spelling it was read by nothing, so
+    # `{argv: [pacman, -S], args: [git]}` installed no package.
+    private def one_command_spelling?(context : Context, node : Node) : Bool
+      written = COMMAND_SPELLINGS.select { |key| node[key].present? }
+      if written.size > 1
+        context.error(node.path, "says what to run #{written.size} times: #{written.join(", ")}",
+          "keep one of them")
+        return false
+      end
+
+      if node["args"].present? && written.first? != "command"
+        context.error(node["args"].path, "is only read beside command",
+          written.empty? ? "name the program with command" : "append the arguments to #{written.first}")
+        return false
+      end
+      true
+    end
+
+    # A direct argv, element for element. A YAML null in one (`~`, `null`, an
+    # empty entry) used to be left out, so `[ls, -la, ~]` listed the working
+    # directory; nothing but a string can be an argument.
+    private def argument_vector(context : Context, node : Node) : Array(String)?
+      valid = true
+      node.each_item do |element|
+        next if element.scalar?
+        valid = false
+        hint = element.null? ? "an unquoted ~ or null is YAML for nothing; quote it, or write ${HOME}" : nil
+        context.error(element.path, "must be a string", hint)
+      end
+      node.string_list if valid
     end
 
     # The option block both structured item kinds share, read once here the way
@@ -305,16 +372,17 @@ module Fluxion::Config
     # nil means "do not ask" and anything else means the item needs
     # `apply --yes`.
     #
-    # The boolean is tested first, and with `literal_bool?` rather than
-    # `bool?`, for two different reasons. `string?` renders a YAML boolean as
-    # "true"/"false", so asking it first made `confirm: false` a non-nil prompt
-    # reading "false" — turning confirmation ON for an item that explicitly
-    # turned it off. And `bool?` coerces the strings yes/no/on/off, so asking
-    # that first would swallow a deliberate one-word prompt of `confirm: "yes"`.
+    # The flag is asked first. `string?` renders a boolean as "true"/"false",
+    # so asking it first made `confirm: false` a non-nil prompt reading
+    # "false" — turning confirmation ON for an item that explicitly turned it
+    # off. And it is asked with `bool?`, which also reads `yes`, `no`, `on`
+    # and `off`: the profile parser keeps those as the words that were written
+    # (see `Document`), and `confirm: no` has to go on meaning no. The price is
+    # that a prompt cannot consist of one of those words alone.
     private def confirm(context : Context, node : Node) : String?
       return unless node.present?
 
-      case node.literal_bool?
+      case node.bool?
       when true  then return "confirm"
       when false then return
       end

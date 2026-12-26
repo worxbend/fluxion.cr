@@ -31,6 +31,10 @@ fluxion apply                    # do it
 Global options are accepted on either side of the command:
 `fluxion -c work.yaml apply` and `fluxion apply -c work.yaml` are the same.
 
+`--help` answers for whatever precedes it: `fluxion state --help` lists the
+subcommands of `state`, and `fluxion state forget --help` prints the options
+of `forget`.
+
 `-c` takes a file, which may hold several `---` documents, or a directory,
 which stands for every `*.yaml` and `*.yml` file directly inside it in name
 order. Given more than once, all of it is read. However many files that is,
@@ -90,7 +94,7 @@ Scripts branch on these, so they are fixed:
 | 3 | The profile could not be loaded or did not validate |
 | 4 | Local filesystem or stream failure |
 | 5 | Something outside Fluxion failed |
-| 10 | `diff --exit-code` or `status --exit-code` found a difference — an answer, not an error |
+| 10 | `diff --exit-code` or `status --exit-code` found a difference, or `pin` found a pin out of date — an answer, not an error |
 | 75 | Stopped at an explicit checkpoint — not a failure |
 | 77 | A step needs root and sudo would not grant it; nothing was changed — see [privileges](privileges.md) |
 | 130 | Stopped at a safe boundary after an interrupt |
@@ -157,9 +161,10 @@ but ignores state, so the items in the second row run again.
 the rest.
 
 `dry-run`, `plan`, `status` and `diff` decide the same way, so a preview of a
-converged machine lists nothing to do. They run what `apply` would run to
-find out, and nothing else: package queries, each `probeCommand`, each
-`unless`.
+converged machine lists nothing to do — and after an edit to a delegated
+tool's config, or to a command with no probe, all of them say that the item
+will run, as `apply` is about to. They run what `apply` would run to find
+out, and nothing else: package queries, each `probeCommand`, each `unless`.
 
 A sensitive `env` value (one whose name looks like a secret, or marked so) is
 left out of what state records; changing only such a value does not run the
@@ -221,6 +226,18 @@ It is the same `apply`: what is done is skipped, a checkpoint that has already
 stopped a run is passed, and the steps after it — in the same phase and in
 later ones — run. A third `apply` has nothing left to do and exits 0.
 
+The command printed is the one that was run, with the config path made
+absolute so that it works from any directory: `--phase`, `--from-phase`,
+`--profile`, `--yes`, `--re-probe`, `--allow-root`, `--allow-foreign-steps`,
+`--show-output` and `--no-tui` are carried over when they were given, so
+resuming `apply --phase dotfiles` does not apply the rest of the profile.
+`--force` is not: it would run again what is already done.
+
+After the terminal UI, what stopped the run is printed above that line — the
+UI showed it and has closed: `Paused at relogin` with the checkpoint's own
+message under it, a phase's `Restart required` with its message, or `Stopped
+at your request` after Ctrl-C.
+
 ### What a run prints
 
 Each item is one line. A success stays one line; a command's own output is
@@ -255,9 +272,19 @@ The summary always shows the same four counts:
 | failed | Items that failed; the phases they failed and the phases that waited on those are listed below |
 
 A phase with no steps for this host is one line, `[SKIP] name has no steps
-for this host`. A dry run shows `would run` in place of `changed`. A wait for another process
-holding the package manager's lock is always shown, so it cannot be mistaken
-for a hang.
+for this host`. A dry run shows `would run` in place of `changed`, followed by
+what the item would run — one `$` line per command, so an item that creates a
+directory and then writes a file shows two.
+
+What Fluxion itself has to say about an item is shown without
+`--show-output`, under the item:
+
+- a wait for another process holding the package manager's lock, so it cannot
+  be mistaken for a hang, and a lock file that no process holds;
+- a batch install that failed and is being retried one package at a time;
+- stale pacman sync databases, and the `pacman -Syu` that installs past them;
+- a `pacman-repository` step rewriting `pacman.conf` (with where the previous
+  version is kept) and the system upgrade that follows it.
 
 ### The run log
 
@@ -300,7 +327,8 @@ fluxion apply --format json | jq '.summary, (.items[] | select(.result == "faile
 
 An item's `result` is `changed`, `unchanged`, `skipped`, `failed`, `would-run`
 or `paused`; `step` and `key` are the same values `status`, `diff` and `plan`
-print for it.
+print for it. A `would-run` item carries `commands`, one list of words per
+command it would run, and `command`, the same words in a single list.
 
 A run with a failed item exits 5 even when it also reached a checkpoint: 75
 tells a wrapper to carry on after the next login, and it must not do that over
@@ -613,6 +641,24 @@ as its detail, and one that runs out of time is **unknown**. So
 `status --failed` lists the guards that fail today and none of the ones that
 hold. `apply` does not probe an assert first; it runs it once, as the step.
 
+An item that is on the host and recorded under content that has since changed
+— a delegated tool's config edited after it was applied, a `binstaller-profile`
+with a new version — is **missing** with the detail `declared content changed
+since it was applied`, whatever its probe finds: `apply` runs such an item
+before asking the probe, and `status` says what `apply` will do.
+
+Installed, missing, unknown, state-only and version-drift are the five
+classifications, and the JSON `status` of an item is always one of them. In
+the text view two kinds of item are worded for what they are: a package
+declared `state: absent` is **absent** when it is gone and **to remove**
+while it is still there, and an `assert` is **passing** or **failing**.
+
+A state-only entry is a record of something an earlier run applied that the
+profile no longer declares. `apply` leaves it alone; the text view says what
+can be done about it — declare the package again with `state: absent` to
+have it removed, or `fluxion state forget --item KEY` to drop the record and
+keep what is installed.
+
 ## `diff`
 
 Only what differs from this host, grouped by what would happen.
@@ -628,6 +674,26 @@ fluxion diff --exit-code && echo "this machine matches its profile"
 --format=FORMAT   text (default), json
 --profile=NAME    State name [default: the profile's metadata.name]
 ```
+
+```text
+Would apply:
+  • ripgrep (package): not installed
+  • install (shell_command): declared content changed since it was applied
+
+Would remove:
+  • remove tree (package_removal): still installed
+
+Failing checks:
+  • disk-is-encrypted (assert): check fails: the root filesystem must be on LUKS
+```
+
+What is pending is listed under what `apply` would do about it: **Would
+apply**, **Would remove** for a package declared `state: absent`, and
+**Failing checks** for an `assert` that does not hold, which no apply can
+fix. Then **Only in state**, **Needs review** (a probe that could not answer)
+and **Version drift**. With nothing to list, `diff` prints `No changes
+detected.`; when state-only entries are all there is, it lists them and adds
+`Nothing to apply: the host matches the profile.`
 
 Without `--exit-code` both `diff` and `status` exit 0 whatever they find:
 printing a difference is not a failure. With it, anything the profile
@@ -651,6 +717,13 @@ fluxion explain --phase development
 fluxion explain --item git
 ```
 
+```text
+--phase=NAME      Phase to explain
+--item=KEY        Item key or display name to explain
+--format=FORMAT   text (default), json
+--profile=NAME    State name [default: the profile's metadata.name]
+```
+
 Exactly one of a kind or topic, `--phase`, or `--item`. A kind prints its
 section of [the schema reference](config-schema.md), which is compiled into
 the binary, so the terminal and the documentation cannot disagree. The topics
@@ -667,6 +740,11 @@ Whether this host can run this profile.
 ```bash
 fluxion doctor
 fluxion doctor --format json
+```
+
+```text
+--format=FORMAT   text (default), json
+--profile=NAME    State name [default: the profile's metadata.name]
 ```
 
 Checks the config, host detection, whether `sudo` can escalate without a
@@ -718,8 +796,10 @@ fluxion lint --format json
 ```
 
 Flags downloads piped into a shell, commands that look destructive, embedded
-`sudo`, steps with no observable footprint and no `probeCommand`, and manual
-checkpoints that can never be marked complete.
+`sudo`, and manual checkpoints that can never be marked complete. A `commands`
+or `shell-scripts` step with no `probeCommand` is noted as information, not a
+warning: it runs once and is then trusted from state, and a probe would have
+the host asked instead.
 
 Separate from `validate` on purpose: that answers "would this run", which is a
 yes/no with an exit code. This is advice.
@@ -734,10 +814,22 @@ fluxion validate --strict
 fluxion validate --format json
 ```
 
-Every diagnostic names the config path that caused it, and all of them are
-reported at once. `--strict` also fails on warnings. For a profile composed
-from several documents, each path is prefixed with the file it was written in,
-and overlays this machine skips are validated as well.
+Every diagnostic names the config path that caused it and the line and column
+of the file it is written at, and all of them are reported at once:
+
+```text
+error spec.phases[0].steps[2].spec.submodules: must be true or false
+        at line 37, column 17
+        got '1'
+```
+
+A path that is not in the file — a required field that is missing — is placed
+at the nearest thing around it that is. `--format json` carries `line` and
+`column` on each issue. `--strict` also fails on warnings. For a profile
+composed from several documents, each path is prefixed with the file it was
+written in, the line is a line of that file, and overlays this machine skips
+are validated as well. The other commands print the same positions when a
+profile stops them.
 
 ## `list`
 
@@ -806,7 +898,8 @@ the same keys. `fluxion doctor` prints the same facts among its host checks.
 
 Takes no config file. Setting `FLUXION_SYSFS_ROOT` to a directory makes the
 hardware facts (`gpu`, `chassis`, and the VM half of `virtualization`) come
-from that tree instead of `/sys`, which is how to try a profile's hardware
+from that tree instead of `/sys` — and the CPU flags from a `cpuinfo` file in
+it instead of `/proc/cpuinfo` — which is how to try a profile's hardware
 guards on a machine that does not have the hardware:
 
 ```bash
@@ -852,10 +945,11 @@ fluxion state forget --item relogin           # arm an interrupt checkpoint agai
 ```
 
 Every `state` subcommand takes the state name — a profile's `metadata.name` —
-as its first argument. Without one it uses the profile `-c` points at (or the
-default config path), and `default` when that cannot be loaded. `forget` also
-accepts the name as `--profile=NAME`, and refuses two different names or any
-further argument rather than acting on the wrong profile.
+as its first argument, or as `--profile=NAME`, the spelling `apply`, `status`
+and `diff` use. Without one it uses the profile `-c` points at (or the
+default config path), and `default` when that cannot be loaded. Two different
+names, or any further argument, are refused rather than acted on for the
+wrong profile.
 
 `forget` refuses an ambiguous key rather than deleting several entries; qualify
 it with `--step` and `--type`.
@@ -873,6 +967,12 @@ A report from the recorded state.
 fluxion report
 fluxion report --format html > report.html
 fluxion report --format json
+fluxion report --profile workstation      # another profile's state, by name
+```
+
+```text
+--format=FORMAT   markdown (default), html, json
+--profile=NAME    State name [default: the metadata.name of the -c profile]
 ```
 
 ## `tools`
@@ -928,9 +1028,10 @@ sdkman installer  current
 Read what changed upstream, then: fluxion pin -c profile.yaml --write
 ```
 
-Nothing that is fetched is run. `pin` exits 0 when every pin is current, 1 when
-one is out of date and `--write` was not given — so it can be a scheduled check
-— and 5 when a source could not be reached.
+Nothing that is fetched is run. `pin` exits 0 when every pin is current, 10
+when one is out of date and `--write` was not given — the code `diff
+--exit-code` uses for "there is a difference", so a scheduled check can tell
+it from a crash — and 5 when a source could not be reached.
 
 `--write` edits the profile as text: only the digests and commits change, and
 comments and layout are kept. A new step can be written with a placeholder and
@@ -977,14 +1078,19 @@ fluxion generate --output - | less        # to stdout
 ```text
 --os=NAME           auto (default), fedora, arch, opensuse, debian
 --preset=NAME       minimal (default), developer, desktop
---profile=NAME      Profile name [default: starter]
+--name=NAME         The new profile's metadata.name [default: starter]
 -o, --output=PATH   Where to write it, or - for stdout
                     [default: ~/.config/fluxion/default.yaml]
 --force             Overwrite an existing file
 ```
 
 Missing directories on the way to the output are created, private to you. An
-existing file is never overwritten without `--force`.
+existing file is never overwritten without `--force`. `--profile=NAME` is
+still read as `--name`, for scripts written before the two were told apart.
+
+The `desktop` preset installs Firefox from Flathub, and brings what that
+needs: the `flatpak` package and the Flathub remote, declared under
+`spec.sources` with its checksum.
 
 Deliberately free of personal defaults: it produces something to read and
 edit, not something to run unexamined.
@@ -994,7 +1100,13 @@ edit, not something to run unexamined.
 A read-only inventory of this host.
 
 ```bash
+fluxion snapshot | jq .foreignPackages    # to stdout
 fluxion snapshot --output snapshot.json
+```
+
+```text
+-o, --output=PATH   Where to write it; stdout when left out or -
+--force             Overwrite an existing file
 ```
 
 Records `/etc/os-release` fields, detected package managers, installed package
@@ -1036,8 +1148,11 @@ On Arch the packages are split by where they can be installed from. The
 explicitly installed packages the repositories provide (`pacman -Qqen`) go in
 a `pacman-packages` step. The explicitly installed foreign ones
 (`pacman -Qqem` — the AUR, a local build) go in an `aur-packages` step naming
-the helper that is installed, paru before yay. With no helper installed that
-step could not run, so it is written commented out, with the reason above it.
+the helper that is installed, paru before yay, behind an `aur-helper` step
+that installs that helper on a machine without one. Where the helper is itself
+a foreign package (`paru-bin` on plain Arch), it is the `aur-helper` step's
+`package` and is left out of the list. With no helper installed the step
+could not run, so it is written commented out, with the reason above it.
 Dependencies are never listed.
 
 Review it before applying: an import lists everything, including what you
@@ -1090,12 +1205,15 @@ reaches for.
 
 ```bash
 fluxion remote-ls
+fluxion remote-ls work                  # the registry called work
 fluxion remote-ls --search editor
 fluxion remote-ls --all --format json
 ```
 
+The registry is named as the argument; the other `registry` subcommands take
+an entry's id there and the registry as `--registry=NAME`.
+
 ```text
---registry=NAME  Which registry to use
 --search=TEXT    Match id, name, description, or tag
 --installed      Only what is already installed
 --all            Include entries written for other distributions

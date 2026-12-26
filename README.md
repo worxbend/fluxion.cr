@@ -17,7 +17,8 @@
 
 You write a YAML profile describing the machine you want. Fluxion shows you
 exactly what it would do, then does the parts that make sense for the host it
-is running on.
+is running on. It is built for Arch Linux and CachyOS first, and also drives
+Fedora, Debian and Ubuntu, and openSUSE.
 
 ```bash
 fluxion validate -c workstation.yaml   # is this profile sound?
@@ -70,47 +71,7 @@ Requires Crystal 1.21 or newer.
 
 ## A small profile
 
-```yaml
-apiVersion: initkit.io/v1alpha1
-kind: WorkstationProfile
-metadata:
-  name: my-laptop
-spec:
-  target:
-    os:
-      distribution: fedora
-      release: "44"
-  phases:
-    - name: base
-      steps:
-        - name: core-tools
-          kind: dnf-packages
-          spec:
-            packages: [git, curl, jq, zsh]
-
-    - name: development
-      dependsOn: [base]
-      steps:
-        - name: binaries
-          kind: binstaller-profile
-          spec:
-            config: ./binstaller.yaml
-```
-
-A package list installs in one transaction, and one package per process when
-that fails, so one bad name never loses the rest of the list. Phases run in
-dependency order, and a phase whose dependency failed on a required step is
-reported as blocked rather than silently skipped.
-
-`fluxion apply` converges: it asks the machine before it runs anything and
-skips what is already there, so applying a profile twice does nothing the
-second time, and applying it after removing a package puts the package back.
-`--force` runs everything regardless.
-
-Steps carry `when` rules, so one profile can do the right thing on Fedora and on
-Arch — see [docs/config-schema.md](docs/config-schema.md).
-
-The same profile can be written much more briefly, and split across files:
+For Arch or CachyOS, the whole file:
 
 ```yaml
 apiVersion: fluxion.dev/v1alpha1
@@ -119,11 +80,60 @@ metadata:
   name: my-laptop
 spec:
   steps:
-    - pacman-packages: [git, curl, jq, zsh]
+    - pacman-packages: [git, curl, jq, zsh, docker]
+    - aur-helper: {helper: paru}
+    - aur-packages: {packageManager: paru, packages: [visual-studio-code-bin]}
     - systemd-unit: [docker.service]
+    - user-groups: [docker]
     - name: debloat
       pacman-packages: {state: absent, packages: [nano]}
 ```
+
+A step is a kind and what it applies to. A package list installs in one
+transaction, and one package per process when that fails, so one bad name
+never loses the rest of the list.
+
+`fluxion apply` converges: it asks the machine before it runs anything and
+skips what is already there, so applying a profile twice does nothing the
+second time, and applying it after removing a package puts the package back.
+`--force` runs everything regardless.
+
+The same file can be written out in full, which is where phases, their
+order and each step's options go:
+
+```yaml
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: my-laptop
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: core-tools
+          kind: pacman-packages
+          spec:
+            packages: [git, curl, jq, zsh]
+
+    - name: development
+      dependsOn: [base]
+      steps:
+        - name: binaries
+          kind: binstaller-profile
+          when: {chassis: laptop}
+          spec:
+            config: ./binstaller.yaml
+```
+
+Phases run in dependency order, and a phase whose dependency failed on a
+required step is reported as blocked rather than silently skipped. Steps carry
+`when` rules, so one profile can do the right thing on a laptop and a desktop,
+or on Arch and on Fedora — `dnf-packages`, `apt-packages` and
+`zypper-packages` are kinds like `pacman-packages`. See
+[docs/config-schema.md](docs/config-schema.md).
 
 `fluxion apply -c ~/dotfiles/fluxion/` reads every YAML file in a directory as
 one profile: a base plus `ProfileOverlay` documents that add packages, switch

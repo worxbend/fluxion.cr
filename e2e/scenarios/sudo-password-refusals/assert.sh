@@ -54,6 +54,29 @@ equals "wrong password: sudo asked its three times" "$(prompts wrong-password)" 
 file_contains "$E2E_OUT/wrong-password.out" 'sudo did not accept the password. Nothing was changed'
 nothing_changed "wrong password"
 
+# --- a wrong password behind the selector -------------------------------------
+#
+# In the TUI the password is asked for after the selector, so the refusal
+# comes from inside the interface. It has to end the same way: the refusal's
+# own exit code, nothing changed — and no run log, which would be a header
+# describing a run that never started.
+
+run_logs() { find "$HOME/.local/state/fluxion/runs" -type f 2>/dev/null | wc -l; }
+
+equals "no refused run has left a log so far" "$(run_logs)" "0"
+set +e
+TERM=xterm-256color /e2e/lib/pty-run --timeout 120 \
+  --once 'enter\s*run' '\r' \
+  --on 'password for [^:]*: ' 'not-the-password\n' \
+  -- fluxion apply -c "$E2E_PROFILE" >"$E2E_OUT/tui-wrong-password.out" 2>&1 </dev/null
+tui_exit=$?
+set -e
+equals "tui, wrong password: exit code" "$tui_exit" "77"
+cmd_ok "tui, wrong password: says so on the ordinary screen" \
+  grep -a -q 'sudo did not accept the password. Nothing was changed' "$E2E_OUT/tui-wrong-password.out"
+nothing_changed "tui, wrong password"
+equals "tui, wrong password: no log of a run that never started" "$(run_logs)" "0"
+
 # --- Ctrl-C at the prompt -----------------------------------------------------
 
 on_terminal ctrl-c --once 'password for [^:]*: ' '\x03'

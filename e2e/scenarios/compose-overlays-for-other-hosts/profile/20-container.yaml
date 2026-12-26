@@ -1,0 +1,12 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: container
+spec:
+  when: {virtualization: container}
+  # No name, as the compact form allows: it becomes base-commands — and so
+  # does the one in 30-vm.yaml, which no host merges together with this.
+  phases:
+    - name: base
+      steps:
+        - commands: ['printf container > "$HOME/where"']

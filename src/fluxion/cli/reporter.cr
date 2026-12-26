@@ -66,11 +66,24 @@ module Fluxion::CLI
   class Reporter
     include ExecutionListener
 
-    # Lines the orchestrator writes into an item's output to explain a wait or
-    # a change of plan. Shown even without `--show-output`: hidden, a package
-    # manager lock held by another process looked like a hung run for up to
-    # fifteen minutes.
-    NOTICE = /locked by another process|installing \d+ together exited/
+    # Lines Fluxion itself writes into an item's output: a wait, a change of
+    # plan, or something done to the system that the item's name does not
+    # say. Shown even without `--show-output`: hidden, a package manager lock
+    # held by another process looked like a hung run for up to fifteen
+    # minutes, and adding a repository upgraded the whole system — and
+    # replaced /etc/pacman.conf — behind a line that read "chaotic-aur ... ok".
+    #
+    # Matched by wording because an output line carries nothing else; each
+    # alternative has a spec that produces the line with the code that writes
+    # it, so rewording one fails there.
+    NOTICE = Regex.union(
+      /locked by another process/,
+      /is a stale lock/,
+      /installing \d+ together exited/,
+      /sync databases are older than the mirrors/,
+      /the previous version is kept as/,
+      /and upgrading \(pacman -Syu\)/,
+    )
 
     # Whether to echo each command's own output. Off by default: a package
     # manager's progress bars bury Fluxion's structure.
@@ -194,8 +207,7 @@ module Fluxion::CLI
         finish "#{Style.dim(Symbols.skipped)} #{Style.dim("skipped: #{result.reason}")}"
       when StepResult::DryRun
         finish Style.cyan("would run")
-        preview = result.would_execute
-        @output.puts "        #{Style.dim("$ #{preview.join(' ')}")}" unless preview.empty?
+        result.commands.each { |command| @output.puts "        #{Style.dim("$ #{command.join(' ')}")}" }
       when StepResult::Paused
         finish "#{Style.bold_yellow(Symbols.paused)} #{Style.bold_yellow("paused")}"
         result.message.each_line { |line| @output.puts "        #{line}" }

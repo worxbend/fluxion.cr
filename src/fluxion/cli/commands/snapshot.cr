@@ -14,7 +14,7 @@ module Fluxion::CLI
     end
 
     def usage : String
-      "fluxion snapshot --output PATH [--force]"
+      "fluxion snapshot [--output PATH|-] [--force]"
     end
 
     COMMAND_TIMEOUT = 5.seconds
@@ -24,16 +24,19 @@ module Fluxion::CLI
     @force = false
 
     def register(parser : OptionParser) : Nil
-      parser.on("-o PATH", "--output=PATH", "Where to write the snapshot") { |value| @output_path = value }
+      parser.on("-o PATH", "--output=PATH", "Where to write the snapshot, or - for stdout [default: stdout]") do |value|
+        @output_path = value
+      end
       parser.on("--force", "Overwrite an existing file") { @force = true }
     end
 
     def run(arguments : Array(String)) : ExitCode
       parse(arguments)
-      output = @output_path
-      unless output
-        raise Failure.invalid_input("Say where to write the snapshot: fluxion snapshot --output snapshot.json")
-      end
+      # To stdout unless a file is named: a snapshot is read, piped to jq and
+      # pasted far more often than it is kept. `-` says the same out loud, as
+      # it does for `generate` and `import` — it used to create a file
+      # called `-`.
+      output = @output_path || OutputFile::STDOUT_MARKER
 
       runner = deps.runner
       facts = deps.host_facts
@@ -63,6 +66,11 @@ module Fluxion::CLI
         "tools"            => %w[git curl gpg systemctl flatpak cargo npm go pipx uv]
           .select { |tool| Host.command_exists?(tool) },
       }
+
+      if output == OutputFile::STDOUT_MARKER
+        puts snapshot.to_pretty_json
+        return ExitCode::Success
+      end
 
       written = OutputFile.write(output, snapshot.to_pretty_json + "\n", @force)
       puts "#{Style.green(Symbols.success)} Snapshot written: #{written}"

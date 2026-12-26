@@ -23,7 +23,19 @@ module Fluxion
       DESKTOP_CHASSIS = [3, 4, 5, 6, 7, 13, 15, 16, 24, 35, 36]
       SERVER_CHASSIS  = [17, 23, 25, 28, 29]
 
-      HYPERVISOR_VENDOR = /qemu|kvm|vmware|virtualbox|innotek|xen|bochs|parallels|bhyve|virtual machine|hvm domu/i
+      # What a hypervisor or a cloud writes into the DMI identity strings.
+      # Best effort: a guest given its host's SMBIOS reports the host's.
+      HYPERVISOR_NAMES = [
+        "qemu", "kvm", "vmware", "virtualbox", "innotek", "xen", "bochs", "parallels", "bhyve",
+        "virtual machine", "hvm domu", "amazon ec2", "google compute engine", "digitalocean",
+        "hetzner", "openstack", "apple virtualization",
+      ]
+      HYPERVISOR_VENDOR = Regex.new(HYPERVISOR_NAMES.map { |name| Regex.escape(name) }.join('|'), Regex::Options::IGNORE_CASE)
+
+      # The DMI attributes that can carry one of those.
+      DMI_IDENTITY = %w[sys_vendor product_name bios_vendor board_vendor]
+
+      CPUINFO = "/proc/cpuinfo"
 
       # Files a container runtime leaves behind: Docker, Podman, and the one
       # systemd-nspawn and LXC write.
@@ -31,6 +43,13 @@ module Fluxion
 
       def sysfs_root : String
         ENV[SYSFS_ROOT_VARIABLE]?.presence || "/sys"
+      end
+
+      # Where the CPU flags are read. A tree that stands in for /sys stands in
+      # for the processor too — its own `cpuinfo`, if it has one — or a
+      # bare-metal fixture tried inside a VM would be reported as a VM.
+      def cpuinfo_path : String
+        ENV[SYSFS_ROOT_VARIABLE]?.presence.try { |root| File.join(root, "cpuinfo") } || CPUINFO
       end
 
       # Vendors of the PCI display-class devices, or nil when there is no PCI
@@ -45,7 +64,17 @@ module Fluxion
           vendor = read(File.join(devices, device, "vendor"))
           GPU_VENDORS[vendor.downcase]? || "other" if vendor
         end
+        # A graphics card the kernel drives and the PCI bus does not list — an
+        # Apple Silicon or Raspberry Pi GPU, which is not a PCI device — is a
+        # GPU this cannot name. "None" would select the headless-only steps on
+        # a laptop with a working display.
+        return if vendors.empty? && drm_card?(sysfs)
         vendors.uniq!.sort!
+      end
+
+      private def drm_card?(sysfs : String) : Bool
+        cards = File.join(sysfs, "class/drm")
+        Dir.exists?(cards) && Dir.children(cards).any?(&.matches?(/\Acard\d+\z/))
       end
 
       # A battery outranks the SMBIOS answer only when that answer is missing
@@ -65,23 +94,55 @@ module Fluxion
         "other"
       end
 
+      # A battery that powers the machine. A wireless mouse, keyboard, headset
+      # or controller registers a battery of its own, with `scope` saying
+      # `Device`; counted, it made a desktop with a Logitech receiver a laptop.
       def battery?(sysfs : String = sysfs_root) : Bool
         supplies = File.join(sysfs, "class/power_supply")
         return false unless Dir.exists?(supplies)
         Dir.children(supplies).any? do |supply|
-          read(File.join(supplies, supply, "type")).try(&.downcase) == "battery"
+          next false unless read(File.join(supplies, supply, "type")).try(&.downcase) == "battery"
+          read(File.join(supplies, supply, "scope")).try(&.downcase) != "device"
         end
       end
 
       # `container` is checked first: a container on a virtual machine sees
       # the hypervisor's DMI strings too, and the nearer boundary is the one
       # that decides what a profile can do.
-      def virtualization(sysfs : String = sysfs_root, markers : Array(String) = CONTAINER_MARKERS) : String
+      #
+      # Then the processor's own word for it, before the DMI strings: a guest
+      # is told it runs under a hypervisor through a CPUID bit the kernel
+      # lists as the `hypervisor` flag, whatever the guest's SMBIOS has been
+      # made to say. That covers the cloud images and the passed-through
+      # desktops whose DMI names no hypervisor. The strings remain for the
+      # architectures that have no such flag.
+      #
+      # Nil when there was nothing to read, which matches no guard — `none`
+      # is a claim, and bare-metal-only steps act on it.
+      def virtualization(sysfs : String = sysfs_root, markers : Array(String) = CONTAINER_MARKERS,
+                         cpuinfo : String = cpuinfo_path) : String?
         return "container" if markers.any? { |marker| File.exists?(marker) }
         return "vm" if File.exists?(File.join(sysfs, "hypervisor/type"))
 
-        identity = %w[sys_vendor product_name].compact_map { |name| read(File.join(sysfs, "class/dmi/id", name)) }
-        identity.any?(&.matches?(HYPERVISOR_VENDOR)) ? "vm" : "none"
+        flags = cpu_flags(cpuinfo)
+        return "vm" if flags.try(&.includes?("hypervisor"))
+
+        dmi = File.join(sysfs, "class/dmi/id")
+        identity = DMI_IDENTITY.compact_map { |name| read(File.join(dmi, name)) }
+        return "vm" if identity.any?(&.matches?(HYPERVISOR_VENDOR))
+        "none" if flags || Dir.exists?(dmi)
+      end
+
+      # The feature flags of the first processor: `flags` on x86, `Features`
+      # on ARM. Nil when the file cannot be read.
+      private def cpu_flags(cpuinfo : String) : Array(String)?
+        File.each_line(cpuinfo) do |line|
+          name, _, value = line.partition(':')
+          return value.split if name.strip.in?("flags", "Features")
+        end
+        [] of String
+      rescue File::Error | IO::Error
+        nil
       end
 
       # sysfs attributes are one short line; an unreadable one is simply a

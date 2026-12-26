@@ -49,11 +49,14 @@ fluxion doctor     # is this host ready?
 fluxion dry-run    # what would it do?
 ```
 
-`validate` reports every problem at once, each anchored to the exact line:
+`validate` reports every problem at once, each with its path in the profile
+and the line of the file it is on:
 
 ```
 error spec.phases[0].steps[0].spec.packages[2]: package name contains unsafe shell characters: bad name
+        at line 15, column 35
 error spec.phases[0].steps[1].kind: unsupported step kind 'dnf-package'
+        at line 17, column 11
         Did you mean 'dnf-packages'?
 ```
 

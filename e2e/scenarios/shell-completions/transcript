@@ -33,6 +33,17 @@ $ bash "$S/complete.bash" state ''
 ~ ^show$
 ~ ^forget$
 
+# Flags are read from the parsers, so a flag added to a command is offered.
+@ bash-subcommand-flags
+$ bash "$S/complete.bash" state show --
+~ ^--profile$
+~ ^--format$
+
+@ bash-generate-flags
+$ bash "$S/complete.bash" generate --
+~ ^--name$
+~ ^--preset$
+
 @ bash-nested-flags-after-config
 $ bash "$S/complete.bash" -c some.yaml import packages --
 ~ ^--output$

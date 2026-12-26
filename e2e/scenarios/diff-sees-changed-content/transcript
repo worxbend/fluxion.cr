@@ -1,0 +1,34 @@
+@ apply-v1
+$ fluxion apply -c "$S/v1.yaml" && "$HOME/tool"
+~ ^Summary: 1 changed
+~ ^tool 1$
+
+@ in-sync
+$ fluxion diff -c "$S/v1.yaml" --exit-code
+~ No changes
+
+# The edit: same step, same item, another command.
+@ diff-sees-the-edit
+$ fluxion diff -c "$S/v2.yaml" --exit-code
+= 10
+~ ^Would apply:$
+~ install \(shell_command\): declared content changed since it was applied
+
+@ status-sees-the-edit
+$ fluxion status -c "$S/v2.yaml" --exit-code --format json | jq -c '{inSync, missing: .summary.missing}'; exit "${PIPESTATUS[0]}"
+= 10
+~ ^\{"inSync":false,"missing":1\}$
+
+@ plan-agrees-with-dry-run
+$ fluxion plan -c "$S/v2.yaml" | tail -n 1; fluxion dry-run -c "$S/v2.yaml" | tail -n 1
+~ ^Plan: 1 to run
+~ ^Summary: 1 would run
+
+@ apply-v2
+$ fluxion apply -c "$S/v2.yaml" && "$HOME/tool"
+~ ^Summary: 1 changed
+~ ^tool 2$
+
+@ in-sync-again
+$ fluxion diff -c "$S/v2.yaml" --exit-code
+~ No changes

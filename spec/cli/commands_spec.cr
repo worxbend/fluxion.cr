@@ -149,6 +149,34 @@ describe Fluxion::CLI::ValidateCommand do
     result.stdout.should contain("not valid for target debian")
   end
 
+  it "says which line of the file each problem is on" do
+    profile = <<-YAML
+      apiVersion: fluxion.dev/v1alpha1
+      kind: WorkstationProfile
+      metadata:
+        name: placed
+      spec:
+        target:
+          os:
+            distribution: fedora
+        phases:
+          - name: base
+            steps:
+              - name: tools
+                kind: dnf-packages
+                spec:
+                  packages: [git, "bad name"]
+      YAML
+
+    text = invoke("validate", profile: profile)
+    text.stdout.should match(/spec\.phases\[0\]\.steps\[0\]\.spec\.packages\[1\]: .*\n +at line 15, column 29$/m)
+
+    issue = invoke("validate", "--format", "json", profile: profile).json["issues"].as_a.first
+    issue["path"].as_s.should eq("spec.phases[0].steps[0].spec.packages[1]")
+    issue["line"].as_i.should eq(15)
+    issue["column"].as_i.should eq(29)
+  end
+
   it "suggests the closest step kind for a typo" do
     result = invoke("validate", profile: <<-YAML)
       apiVersion: initkit.io/v1alpha1

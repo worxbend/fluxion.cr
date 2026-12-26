@@ -58,6 +58,9 @@ spec:
                   words=(alpha beta)
                   name="report.txt"
                   echo "${#words[@]} ${words[1]} ${name%.txt} ${OUT_DIR##*/}" > "${OUT_DIR}/script"
+                  # In a script the escape is not Fluxion's to remove: these
+                  # four characters reach bash as they are written here.
+                  printf '%s\n' '$${x}' > "${OUT_DIR}/escape"
             probeCommand: "test -f $HOME/e2e-interp/script"
         - name: dotfile
           kind: file-writes

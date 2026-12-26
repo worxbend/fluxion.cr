@@ -7,7 +7,7 @@ Patterns worth copying, and why they are shaped the way they are.
 Let host facts choose, with a `when` rule on each step:
 
 ```yaml
-apiVersion: initkit.io/v1alpha1
+apiVersion: fluxion.dev/v1alpha1
 kind: WorkstationProfile
 metadata:
   name: workstation

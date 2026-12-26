@@ -180,7 +180,7 @@ module Fluxion::TUI
         row.detail = result.reason
       when StepResult::DryRun
         row.state = RunTree::ItemState::Preview
-        row.detail = result.would_execute.join(' ')
+        row.detail = result.commands.join("; ", &.join(' '))
       when StepResult::Paused
         row.state = RunTree::ItemState::Paused
         # One row: the message's lines are printed as lines when the screen

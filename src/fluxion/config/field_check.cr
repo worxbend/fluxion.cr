@@ -16,17 +16,23 @@ module Fluxion::Config
     def check(node : Node, fields : Fields) : Nil
       return unless node.mapping?
 
-      node.non_string_keys.each do |key|
-        # `on: x` and `yes: x` are the YAML 1.1 booleans, not the words.
-        @context.error(node.path, "has a key that is not a string: #{key}", "quote it if it is meant literally")
-      end
-
+      ReadAudit.current.try(&.checked.[]=(node.path, fields))
+      named_keys(node)
       node.each_entry do |key, value|
         if field = fields[key]
           check_value(value, field)
         else
           unknown(value, key, fields)
         end
+      end
+    end
+
+    # No reader ever sees an entry whose key is not a string, so a mapping
+    # holding one would lose it without a word — in a free-key mapping (`env`,
+    # `vars`) as much as in one with declared fields.
+    private def named_keys(node : Node) : Nil
+      node.non_string_keys.each do |key|
+        @context.error(node.path, "has a key that is not a string: #{key}", "a key is a single name")
       end
     end
 
@@ -77,6 +83,7 @@ module Fluxion::Config
 
     private def check_text_map(value : Node) : Nil
       return unless expect(value, value.mapping?, "must be an object of string values")
+      named_keys(value)
       value.each_entry { |_, entry| expect(entry, entry.scalar?, "must be a string") }
     end
 
@@ -92,6 +99,7 @@ module Fluxion::Config
 
     private def check_entries(value : Node, fields : Fields?) : Nil
       return unless expect(value, value.mapping?, "must be an object")
+      named_keys(value)
       value.each_entry { |_, entry| check_nested(entry, fields) }
     end
 

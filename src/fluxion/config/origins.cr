@@ -12,10 +12,41 @@ module Fluxion::Config
   class Origins
     # A document a profile was composed from. `label` is nil when it is the
     # only one, so a single-file profile reports the bare paths it always has.
-    record Document, label : String?, expansion : Sugar::Expansion do
+    record Document, label : String?, expansion : Sugar::Expansion,
+      locations : Config::Document::Locations = Config::Document::Locations.new do
       def written(path : String) : String
         located = expansion.written_path(path)
         label.try { |name| "#{name}: #{located}" } || located
+      end
+
+      # `found`, reported against a path of the expanded document, as its
+      # author wrote it and where.
+      def written(found : Diagnostic) : Diagnostic
+        Diagnostic.new(found.severity, written(found.path), found.message, found.hint, found.rule)
+          .at(position(expansion.written_path(found.path)))
+      end
+
+      # Line and column of `path` as it was written, or of the nearest thing
+      # around it that was: a field that is required and missing has no line
+      # of its own, and the mapping it is missing from does.
+      def position(path : String) : {Int32, Int32}?
+        until path.empty?
+          locations[path]?.try { |found| return found }
+          path = parent(path)
+        end
+        nil
+      end
+
+      # `path` without its last segment, in the syntax of `Node.child_path`.
+      private def parent(path : String) : String
+        cut = if path.ends_with?("']")
+                path.rindex(".['")
+              elsif path.ends_with?(']')
+                path.rindex('[')
+              else
+                path.rindex('.')
+              end
+        cut ? path[0...cut] : ""
       end
     end
 
@@ -32,11 +63,18 @@ module Fluxion::Config
 
     # `path`, a location in the merged document, as its author wrote it.
     def locate(path : String) : String
+      document, written = source_of(path)
+      document.written(written)
+    end
+
+    # The document `path` of the merged document came from, and its path in
+    # that document's expanded form.
+    private def source_of(path : String) : {Document, String}
       prefix = longest_prefix(path)
-      return @base.written(path) unless prefix
+      return {@base, path} unless prefix
 
       contribution = @contributions[prefix]
-      contribution.document.written(contribution.path + path[prefix.size..])
+      {contribution.document, contribution.path + path[prefix.size..]}
     end
 
     # The label of the document that contributed `path`, for `fluxion render`.
@@ -45,7 +83,8 @@ module Fluxion::Config
     end
 
     def locate(diagnostic : Diagnostic) : Diagnostic
-      Diagnostic.new(diagnostic.severity, locate(diagnostic.path), diagnostic.message, diagnostic.hint, diagnostic.rule)
+      document, written = source_of(diagnostic.path)
+      document.written(Diagnostic.new(diagnostic.severity, written, diagnostic.message, diagnostic.hint, diagnostic.rule))
     end
 
     # A prefix has to end where a path segment ends: `spec.phases[1]` is not a

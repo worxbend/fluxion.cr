@@ -14,6 +14,9 @@ file_content "$out/shell" "/home/tester fallback default
 "
 file_content "$out/script" "2 beta report e2e-interp
 "
+# shellcheck disable=SC2016
+file_content "$out/escape" '$${x}
+'
 
 # The literal ${...} is the whole point: it must reach the file unexpanded.
 # shellcheck disable=SC2016

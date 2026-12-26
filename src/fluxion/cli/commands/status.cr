@@ -30,8 +30,8 @@ module Fluxion::CLI
 
       def title : String
         case self
-        in .installed?     then "Already installed"
-        in .missing?       then "Would install"
+        in .installed?     then "Already applied"
+        in .missing?       then "Would apply"
         in .state_only?    then "Only in state"
         in .unknown?       then "Needs review"
         in .version_drift? then "Version drift"
@@ -52,7 +52,41 @@ module Fluxion::CLI
       classification : Classification,
       detail : String,
       state_version : String?,
-      live_version : String?
+      live_version : String? do
+      REMOVAL = ItemType::PackageRemoval.json_name
+      CHECK   = ItemType::Assert.json_name
+
+      # What a person reads next to the item. The classification is the
+      # machine's word and stays one of five; but "missing" beside a package
+      # that is to be removed, and is very much there, says the opposite of
+      # what was found.
+      def label : String
+        return classification.label unless classification.installed? || classification.missing?
+
+        case type
+        when REMOVAL then classification.installed? ? "absent" : "to remove"
+        when CHECK   then classification.installed? ? "passing" : "failing"
+        else              classification.label
+        end
+      end
+
+      # Every heading `diff` prints, in the order it prints them.
+      HEADINGS = ["Would apply", "Would remove", "Failing checks", "Only in state", "Needs review", "Version drift"]
+
+      # The heading `diff` lists it under. `apply` carries out most of what
+      # is missing, removes a package declared absent, and can do nothing
+      # about a check that fails — three different things to be told is
+      # coming, and "Would install: remove tree" was the opposite of one.
+      def heading : String
+        return classification.title unless classification.missing?
+
+        case type
+        when REMOVAL then "Would remove"
+        when CHECK   then "Failing checks"
+        else              classification.title
+        end
+      end
+    end
 
     getter profile : Profile
     getter entries : Array(Entry)
@@ -147,6 +181,17 @@ module Fluxion::CLI
 
       classification, detail, live = probeable ? probed(status, item, document) : unprobed(item, document)
 
+      # `apply` runs an item recorded under content that has since changed
+      # before it asks any probe (`Traversal#decide_skip`): the binaries an
+      # older binstaller config installed satisfy the probe, and are not what
+      # the profile now asks for. Reporting on the probe alone called such a
+      # profile in sync while `apply` was about to change the machine.
+      if outdated?(item, recorded)
+        classification = Classification::Missing
+        detail = "declared content changed since it was applied"
+        live = nil
+      end
+
       # An assert is a check, not something installed, so its detail says
       # which way the check went — and, when it fails, what the profile says
       # to do about it, which is the one thing worth reading next to it.
@@ -171,6 +216,19 @@ module Fluxion::CLI
 
       Entry.new(item.step_name, item.key, item.display_name, item.item_type.json_name,
         classification, detail, recorded.try(&.version), live)
+    end
+
+    # The rule of `Executor::Orchestrator::Recorder#outdated?`, with the two
+    # kinds of item `decide_skip` settles before it gets that far.
+    private def self.outdated?(item : StepItem, recorded : State::ItemRecord?) : Bool
+      step = item.step
+      return false unless step && recorded
+      return false if item.item_type.package_action? || step.repeats_every_apply?
+
+      # The item's own digest, which is what a run records: the step-wide one
+      # differs from it for every kind that lists independent items.
+      expected = item.content_digest
+      !expected.nil? && recorded.checksum != expected
     end
 
     # The three outcomes a probe can report: where the host can be asked, the
@@ -301,6 +359,18 @@ module Fluxion::CLI
         deps.host_facts)
     end
 
+    # A state-only entry stays listed on every run until something is done
+    # about it, and nothing said what could be: `apply` leaves the package
+    # where it is on purpose.
+    protected def state_only_hint(report : StatusReport) : Nil
+      return if report.count(StatusReport::Classification::StateOnly).zero?
+
+      puts
+      puts Style.dim("State-only entries were applied once and are no longer declared; apply leaves them alone.")
+      puts Style.dim("  To remove a package, declare it again with state: absent.")
+      puts Style.dim("  To drop the record and keep what is installed: fluxion state forget --item KEY")
+    end
+
     protected def colour_for(classification : StatusReport::Classification, text : String) : String
       case classification
       in .installed?     then Style.green(text)
@@ -411,7 +481,7 @@ module Fluxion::CLI
           entries.each do |entry|
             label = Style.pad(Style.truncate("#{entry.step}/#{entry.display}", width), width)
             puts "#{colour_for(entry.classification, symbol_for(entry.classification))} " \
-                 "#{label}  #{colour_for(entry.classification, entry.classification.label)}  " \
+                 "#{label}  #{colour_for(entry.classification, entry.label)}  " \
                  "#{Style.dim(entry.detail)}"
           end
         end
@@ -425,6 +495,7 @@ module Fluxion::CLI
       puts "#{Style.dim("State-only:")}    #{counts["stateOnly"]}"
       puts "#{Style.magenta("Unknown:")}       #{counts["unknown"]}"
       puts "#{Style.cyan("Version drift:")} #{counts["versionDrift"]}"
+      state_only_hint(report)
     end
 
     private def render_json(report : StatusReport, entries : Array(StatusReport::Entry)) : Nil
@@ -482,19 +553,24 @@ module Fluxion::CLI
         return
       end
 
-      # Grouped by classification so the answer to "what will this do" is one
-      # block rather than scattered through a list.
-      StatusReport::Classification.each do |classification|
-        next if classification.installed?
-        group = changes.select(&.classification.== classification)
+      # Grouped by what `apply` would do about it, so the answer to "what
+      # will this do" is one block rather than scattered through a list.
+      StatusReport::Entry::HEADINGS.each do |heading|
+        group = changes.select(&.heading.== heading)
         next if group.empty?
 
-        puts colour_for(classification, "#{classification.title}:")
+        puts colour_for(group.first.classification, "#{heading}:")
         group.each do |entry|
           puts "  #{Symbols.bullet} #{entry.display} #{Style.dim("(#{entry.type})")}: #{Style.dim(entry.detail)}"
         end
         puts
       end
+
+      # The verdict `--exit-code` gives, said in words: a record of something
+      # no longer declared is listed above and is nothing `apply` would act on.
+      return unless in_sync?(report)
+      puts "#{Style.green(Symbols.success)} Nothing to apply: the host matches the profile."
+      state_only_hint(report)
     end
 
     private def render_json(report : StatusReport) : Nil

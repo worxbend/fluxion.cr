@@ -150,25 +150,45 @@ module Fluxion::CLI
     end
 
     # Foreign packages go in an `aur-packages` step when there is a helper to
-    # install them with. Without one the step could not run at all, so the
-    # same lines are written commented out with the reason above them — the
-    # list is still there to keep, and the profile still applies.
+    # install them with, behind the `aur-helper` step that makes sure of it:
+    # the profile is for the next machine, which has no helper yet. Without a
+    # helper here the steps could not be chosen at all, so the same lines are
+    # written commented out with the reason above them — the list is still
+    # there to keep, and the profile still applies.
     private def foreign_step(io : IO, foreign : Array(String), helper : PackageManager?) : Nil
       return if foreign.empty?
 
       io << '\n'
-      prefix = helper ? "" : "# "
       unless helper
         io << "        # Not in any configured repository — usually the AUR or a local build.\n"
         io << "        # No AUR helper (paru or yay) is installed, so they are listed here rather\n"
         io << "        # than in a step that could not run. Install a helper, then uncomment:\n"
+        return aur_packages(io, "# ", PackageManager::Paru, foreign)
       end
+
+      # The helper is itself a foreign package where no repository carries
+      # it. It is the helper step's to install — from the package this
+      # machine got it from — and cannot be installed by a helper that is
+      # not there yet.
+      own, others = foreign.partition(&.matches?(/\A#{helper.command}(-bin|-git)?\z/))
+      io << "        - name: aur-helper\n"
+      io << "          kind: aur-helper\n"
+      io << "          spec:\n"
+      io << "            helper: " << helper.config_name << '\n'
+      own.first?.try { |package| io << "            package: " << package << '\n' }
+      return if others.empty?
+
+      io << '\n'
+      aur_packages(io, "", helper, others)
+    end
+
+    private def aur_packages(io : IO, prefix : String, helper : PackageManager, packages : Array(String)) : Nil
       io << "        " << prefix << "- name: foreign-packages\n"
       io << "        " << prefix << "  kind: aur-packages\n"
       io << "        " << prefix << "  spec:\n"
-      io << "        " << prefix << "    packageManager: " << (helper || PackageManager::Paru).config_name << '\n'
+      io << "        " << prefix << "    packageManager: " << helper.config_name << '\n'
       io << "        " << prefix << "    packages:\n"
-      foreign.each { |name| io << "        " << prefix << "      - " << ImportDocument.scalar(name) << '\n' }
+      packages.each { |name| io << "        " << prefix << "      - " << ImportDocument.scalar(name) << '\n' }
     end
 
     # Quoted only when it has to be, so the common case stays readable. A

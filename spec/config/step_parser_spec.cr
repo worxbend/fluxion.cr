@@ -1061,10 +1061,13 @@ describe "a shell command's confirm field" do
     item.confirm.should eq("really delete the cache?")
   end
 
-  it "keeps a string that happens to spell a boolean" do
-    # `confirm: "yes"` is a prompt reading "yes", not the shorthand: a quoted
-    # scalar is a string and is taken at its word.
-    command_step(%("yes")).commands.first.confirm.should eq("yes")
+  it "reads the YAML 1.1 words as the flag they have always been" do
+    # The profile parser keeps `yes` and `no` as the words that were written,
+    # so that an argv holding one is not rewritten; here they still have to
+    # mean what they say, and `confirm: no` above all.
+    command_step("yes").commands.first.confirm.should eq("confirm")
+    command_step("no").commands.first.confirmation_required?.should be_false
+    command_step("off").commands.first.confirmation_required?.should be_false
   end
 
   it "rejects a value that is neither a boolean nor a non-blank string" do
@@ -1078,5 +1081,152 @@ describe "a shell command's confirm field" do
       STEPS
 
     result.error_messages.any?(&.includes?("must be a boolean or non-blank string")).should be_true
+  end
+end
+
+private def step_errors(steps : String) : Array(String)
+  ProfileHelpers.parse(ProfileHelpers.manifest(steps), ProfileHelpers.fedora_host).error_messages
+end
+
+describe "what a commands item runs" do
+  it "hands the program the words that were written" do
+    result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS), ProfileHelpers.fedora_host)
+      - name: radio
+        kind: commands
+        spec:
+          commands:
+            - [nmcli, radio, wifi, off]
+            - {argv: [timedatectl, set-local-rtc, no]}
+            - {command: tail, args: [-n, +3, 1_000]}
+            - {run: [xset, s, on]}
+      STEPS
+
+    result.error_messages.should be_empty
+    result.step("radio").as(Fluxion::ShellCommandStep).commands.map(&.argv).should eq([
+      %w[nmcli radio wifi off], %w[timedatectl set-local-rtc no], %w[tail -n +3 1_000], %w[xset s on],
+    ])
+  end
+
+  it "refuses a null in an argv instead of leaving the argument out" do
+    # `[ls, -la, ~]` used to run `ls -la`.
+    errors = step_errors(<<-STEPS)
+      - name: listing
+        kind: commands
+        spec:
+          commands:
+            - [ls, -la, ~]
+            - {name: second, run: [ls, null]}
+      STEPS
+
+    errors.join('\n').should contain("commands[0][2]: must be a string")
+    errors.join('\n').should contain("commands[1].run[1]: must be a string")
+  end
+
+  it "refuses two spellings of the command on one item" do
+    errors = step_errors(<<-STEPS)
+      - name: twice
+        kind: commands
+        spec:
+          commands:
+            - {name: a, argv: [echo, a], command: echo}
+            - {name: b, shellCommand: "echo a", run: "echo b"}
+      STEPS
+
+    errors.join('\n').should contain("commands[0]: says what to run 2 times: argv, command")
+    errors.join('\n').should contain("commands[1]: says what to run 2 times: shellCommand, run")
+  end
+
+  it "refuses args beside anything but command" do
+    # `{argv: [pacman, -S, --needed], args: [git]}` ran pacman with no target.
+    errors = step_errors(<<-STEPS)
+      - name: stray
+        kind: commands
+        spec:
+          commands:
+            - {name: a, argv: [echo, a], args: [b]}
+            - {name: b, run: make, args: [install]}
+      STEPS
+
+    errors.join('\n').should contain("commands[0].args: is only read beside command (append the arguments to argv)")
+    errors.join('\n').should contain("commands[1].args: is only read beside command (append the arguments to run)")
+  end
+end
+
+describe "a shell-scripts spec that lists scripts" do
+  it "refuses the item fields nothing reads there" do
+    # Each of these validated and did nothing: the guard guarded nothing,
+    # `sudo` ran nothing as root and `confirm` asked for nothing.
+    errors = step_errors(<<-STEPS)
+      - name: setup
+        kind: shell-scripts
+        spec:
+          when: {distribution: fedora}
+          sudo: true
+          confirm: true
+          timeout: 45m
+          env: {MODE: prod}
+          creates: /nonexistent
+          content: echo hi
+          scripts:
+            - {content: "echo a", shell: sh}
+      STEPS
+
+    %w[when sudo confirm timeout env creates content].each do |field|
+      errors.join('\n').should contain("steps[0].spec.#{field}: applies to a single script written on the spec")
+    end
+    errors.find!(&.includes?("spec.when")).should contain("write when on the step, beside kind")
+  end
+
+  it "still takes the step's shell and workingDir as defaults for the list" do
+    result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS), ProfileHelpers.fedora_host)
+      - name: setup
+        kind: shell-scripts
+        spec:
+          shell: bash
+          workingDir: /tmp
+          scripts:
+            - {content: "echo a"}
+      STEPS
+
+    result.error_messages.should be_empty
+    result.step("setup").as(Fluxion::ShellScriptStep).scripts.first.working_dir.should eq("/tmp")
+  end
+
+  it "still reads every item field for one script written on the spec" do
+    result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS), ProfileHelpers.fedora_host)
+      - name: setup
+        kind: shell-scripts
+        spec:
+          shell: sh
+          content: echo hi
+          sudo: true
+          timeout: 45m
+      STEPS
+
+    result.error_messages.should be_empty
+    script = result.step("setup").as(Fluxion::ShellScriptStep).scripts.first
+    script.sudo?.should be_true
+    script.timeout.should eq(45.minutes)
+  end
+end
+
+describe "exports written without a list" do
+  it "exports one path or one file as it does a list of one" do
+    # The schema has always accepted the scalar; the parser read nothing from
+    # it, so the step exported nothing and the next one could not find the tool.
+    result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS), ProfileHelpers.fedora_host)
+      - name: go
+        kind: commands
+        spec:
+          commands: ["true"]
+          exports:
+            path: ~/.go/bin
+            source: ~/.go/env.sh
+      STEPS
+
+    result.error_messages.should be_empty
+    exports = result.step("go").as(Fluxion::ShellCommandStep).exports
+    exports.path.should eq([File.join(Fluxion::Host.home, ".go", "bin")])
+    exports.files.should eq([File.join(Fluxion::Host.home, ".go", "env.sh")])
   end
 end

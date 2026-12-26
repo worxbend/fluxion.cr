@@ -70,6 +70,35 @@ describe "fluxion generate" do
   end
 end
 
+describe "fluxion generate --preset desktop" do
+  it "writes a profile that can install its own Flatpak" do
+    # The starter held a flatpak-packages step and neither the flatpak
+    # package nor the remote, so its first apply failed on a fresh Arch
+    # install, where neither exists.
+    result = CliHelpers.run(["generate", "--output", "-", "--os", "arch", "--preset", "desktop"])
+    result.exit_code.success?.should be_true
+
+    parsed = ProfileHelpers.parse(result.stdout, ProfileHelpers.arch_host)
+    parsed.errors.should be_empty
+    profile = parsed.profile.not_nil!
+
+    result.stdout.should match(/kind: pacman-packages\n\s+spec:\n\s+packages:\n(\s+- \S+\n)*\s+- flatpak\n/)
+    # Under spec.sources, so it is added just before the step that needs it.
+    remote = profile.source_setups.map(&.step).compact_map(&.as?(Fluxion::FlatpakRemoteStep)).first
+    apps = profile.steps.compact_map(&.as?(Fluxion::FlatpakStep)).first
+    remote.remote.should eq(apps.remote)
+    remote.scope.should eq(apps.scope)
+  end
+end
+
+describe "the apiVersion a generated profile carries" do
+  it "is the one the documentation calls current" do
+    Fluxion::Config::Manifest::SUPPORTED_API_VERSION.should eq("fluxion.dev/v1alpha1")
+    result = CliHelpers.run(["generate", "--output", "-", "--os", "arch"])
+    YAML.parse(result.stdout)["apiVersion"].should eq("fluxion.dev/v1alpha1")
+  end
+end
+
 describe "fluxion import" do
   it "keeps foreign packages out of the pacman step" do
     # `pacman -S` on an AUR name is "target not found" and fails the batch.
@@ -87,6 +116,29 @@ describe "fluxion import" do
       native.items.map(&.key).should eq(%w[git zsh])
       foreign.item_package_manager.should eq(Fluxion::PackageManager::Paru)
       foreign.items.map(&.key).should eq(%w[visual-studio-code-bin])
+    end
+  end
+
+  it "puts the step that installs the helper ahead of the packages that need it" do
+    # The profile is for the next machine, where no helper is installed yet.
+    result = CliHelpers.run(["import", "packages", "-o", "-"], CliHelpers.offline_deps(arch_runner.available("paru")))
+    result.stdout.should contain("- name: aur-helper\n          kind: aur-helper\n          spec:\n            helper: paru\n")
+    result.stdout.index!("kind: aur-helper").should be < result.stdout.index!("kind: aur-packages")
+  end
+
+  it "has the helper step install the helper's own package, not the helper itself" do
+    # On plain Arch the helper is a foreign package too, and `paru -S
+    # paru-bin` cannot be what installs paru.
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").available("paru")
+      .on("pacman -Qqen", 0, "git\n")
+      .on("pacman -Qqem", 0, "paru-bin\nvisual-studio-code-bin\n")
+    CliHelpers.in_directory do |directory|
+      target = File.join(directory, "imported.yaml")
+      CliHelpers.run(["import", "packages", "--output", target], CliHelpers.offline_deps(runner))
+
+      profile = load(target)
+      profile.steps.find!(&.name.== "aur-helper").as(Fluxion::AurHelperStep).package.should eq("paru-bin")
+      profile.steps.find!(&.name.== "foreign-packages").items.map(&.key).should eq(%w[visual-studio-code-bin])
     end
   end
 
@@ -179,6 +231,31 @@ describe "fluxion snapshot" do
       snapshot = JSON.parse(File.read(target))
       snapshot["explicitPackages"].as_a.map(&.as_s).should eq(%w[git zsh])
       snapshot["foreignPackages"].as_a.map(&.as_s).should eq(%w[visual-studio-code-bin])
+    end
+  end
+
+  it "prints the document, and nothing else, when no file is named or the file is -" do
+    # `--output -` is stdout for generate and import; here it wrote a file
+    # called `-` and sent "Snapshot written" down the pipe.
+    CliHelpers.in_directory do |directory|
+      Dir.cd(directory) do
+        [["snapshot"], ["snapshot", "--output", "-"], ["snapshot", "-o", "-"]].each do |arguments|
+          result = CliHelpers.run(arguments, CliHelpers.offline_deps(arch_runner))
+          result.exit_code.success?.should be_true
+          result.json["explicitPackages"].as_a.map(&.as_s).should eq(%w[git zsh])
+        end
+        Dir.children(directory).should be_empty
+      end
+    end
+  end
+end
+
+describe "fluxion generate --name" do
+  it "names the new profile, as --profile still does" do
+    %w[--name --profile].each do |flag|
+      result = CliHelpers.run(["generate", "--output", "-", "--os", "arch", flag, "laptop"])
+      result.exit_code.success?.should be_true
+      result.stdout.should contain("metadata:\n  name: laptop\n")
     end
   end
 end

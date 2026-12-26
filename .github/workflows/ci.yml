@@ -41,41 +41,54 @@ jobs:
 
       # The example profiles exercise every step kind against the real schema,
       # so a regression in any parser shows up here even if a spec missed it.
+      #
+      # Validated only. A dry run asks the host and the delegated tools what
+      # is already there, and this container is Alpine: binstaller's release
+      # binary cannot start on musl and there is no pacman to ask. The examples
+      # are previewed where that means something, in the e2e job below
+      # (example-arch-dry-run, cachyos-workstation-dry-run,
+      # tools-full-list-dry-run, example-composed-directory).
       - name: Validate the example profiles
         run: |
-          for profile in examples/*.yaml; do
+          for profile in examples/*.yaml examples/cachyos-workstation/; do
             echo "validating $profile"
             ./bin/fluxion validate -c "$profile" --no-color
           done
 
-      - name: Preview the example profiles
-        run: |
-          for profile in examples/*.yaml; do
-            ./bin/fluxion dry-run -c "$profile" --no-color > /dev/null
-          done
-
   # The specs above never spawn a package manager. This job does: every
   # scenario under e2e/scenarios applies a real profile with the real binary,
-  # as an unprivileged user with sudo, against pacman in a fresh CachyOS
-  # container — then applies it again and requires that nothing changed.
-  # `./dev` builds the binary and the image itself; the runner needs only
-  # Docker.
+  # as an unprivileged user with sudo, against pacman in a fresh container —
+  # then applies it again and requires that nothing changed. `./dev` builds
+  # the binary and the image itself; the runner needs only Docker.
+  #
+  # Once on CachyOS, the primary target, and once on plain Arch, where the
+  # image ships less (no git, no compiler, no AUR helper in a repository) and
+  # the other half of several code paths runs.
+  #
+  # The two scenarios marked HEAVY=1 — cachyos-workstation-apply and
+  # example-arch-apply — are left out by `./dev e2e` unless named. They
+  # download gigabytes and take a quarter of an hour; run them by name before
+  # a release (docs/development.md, Releasing).
   e2e:
-    name: End to end (CachyOS)
+    name: End to end (${{ matrix.os }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [cachyos, arch]
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Run the scenarios
-        run: ./dev e2e --jobs 4
+        run: ./dev e2e --os ${{ matrix.os }} --jobs 4
 
       - name: Keep the scenario logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-logs
+          name: e2e-logs-${{ matrix.os }}
           path: .dev/e2e/
           # .dev is a dot-directory, which upload-artifact skips by default.
           include-hidden-files: true

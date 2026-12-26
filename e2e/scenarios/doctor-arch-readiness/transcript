@@ -16,8 +16,10 @@ $ fluxion doctor -c "$S/ready.yaml"
 ~ \[pass\] pacman command
 !~ \[fail\]
 
+# "host gpu" is left out of the count: a machine with no graphics card (a CI
+# runner) is warned about, and is not unhealthy.
 @ healthy-host-json
-$ fluxion doctor -c "$S/ready.yaml" --format json | jq -c '[.ok, (.checks | map(select(.level != "pass")) | length), (.checks | map(.name) | index("pacman lock") != null)]'
+$ fluxion doctor -c "$S/ready.yaml" --format json | jq -c '[.ok, (.checks | map(select(.level != "pass" and .name != "host gpu")) | length), (.checks | map(.name) | index("pacman lock") != null)]'
 ~ ^\[true,0,true\]$
 
 # An interrupted pacman leaves its lock behind; nothing is running.

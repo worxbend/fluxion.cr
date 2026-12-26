@@ -1,0 +1,9 @@
+# Trimmed: the owner's file lists 42 families, some 3 GB of downloads. The
+# profile under test names this path, not these families.
+release: latest
+destination: ~/.local/share/fonts/NerdFonts
+refresh_font_cache: true
+families:
+  - JetBrainsMono
+  - FiraCode
+  - NerdFontsSymbolsOnly

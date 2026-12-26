@@ -28,6 +28,12 @@ A profile kept somewhere else — a dotfiles repository, say — is found as
 `./fluxion.yaml` in the current directory, or through `FLUXION_CONFIG`, or
 named with `-c`.
 
+To see where a profile ends up, read
+[`examples/cachyos-workstation/`](https://github.com/worxbend/fluxion.cr/tree/main/examples/cachyos-workstation):
+a whole workstation — packages, toolchains, Flatpak applications, dotfiles,
+fonts — in a dozen short files, with a README that walks through running it
+on a fresh install.
+
 If you use zsh, bash or fish, load the completions once:
 
 ```bash

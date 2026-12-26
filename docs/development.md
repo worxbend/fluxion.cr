@@ -155,6 +155,12 @@ The shipped example profiles are the parser's end-to-end check:
 any parser surfaces there first. What the commands do once they run is the
 business of the scenarios under `e2e/`.
 
+`examples/cachyos-workstation/` is the acceptance test of the whole product:
+a real workstation's bootstrap. The suite dry-runs it on every run
+(`cachyos-workstation-dry-run`) and `./dev e2e cachyos-workstation-apply`
+applies all of it in a systemd container. A change that makes either fail
+has broken something a user would meet on the first day.
+
 ## Adding a step kind
 
 Seven places, in order:

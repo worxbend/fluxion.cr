@@ -11,6 +11,8 @@ cmd_ok "and is a well-formed draft-07 schema" \
 shopt -s nullglob
 count=0
 for example in /repo/examples/*.yaml /repo/examples/composed/*.yaml /repo/examples/composed/hosts/*.yaml \
+  /repo/examples/cachyos-workstation/*.yaml /repo/examples/cachyos-workstation/parts/*.yaml \
+  /repo/examples/cachyos-workstation/hosts/*.yaml \
   /repo/examples/registry/profiles/*.yaml "$E2E_PROFILE"; do
   count=$((count + 1))
   if out="$(python validate.py "$schema" "$example" 2>&1)"; then
@@ -19,7 +21,7 @@ for example in /repo/examples/*.yaml /repo/examples/composed/*.yaml /repo/exampl
     fail "schema rejects ${example#/repo/}: $out"
   fi
 done
-if ((count >= 14)); then ok "checked $count files"; else fail "only $count files found"; fi
+if ((count >= 26)); then ok "checked $count files"; else fail "only $count files found"; fi
 
 # Every scenario profile that Fluxion validates is one the schema must take
 # too, which is several hundred more fields than the examples use.

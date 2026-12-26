@@ -46,6 +46,19 @@ describe Fluxion::Executor::RunEnvironment do
     end
   end
 
+  it "has ~/.local/bin on PATH before anything has created it" do
+    # dotenvx's installer, told to install there, first checks that the
+    # directory is on PATH and only then creates it.
+    with_home do |home|
+      Fluxion::Executor::RunEnvironment.refresh
+
+      Dir.exists?(File.join(home, ".local", "bin")).should be_false
+      path_entries.should contain(File.join(home, ".local", "bin"))
+      # No other directory is promised ahead of time.
+      path_entries.should eq([File.join(home, ".local", "bin"), "/usr/bin", "/bin"])
+    end
+  end
+
   it "follows CARGO_HOME and GOPATH rather than assuming the defaults" do
     with_home do |home|
       ENV["CARGO_HOME"] = File.join(home, "rust")

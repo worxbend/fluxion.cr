@@ -1,0 +1,108 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# scripts/cli-tools.sh, install_golang.sh, cargo-packages.sh and
+# sdkman-packages.sh: language toolchains, then what is installed with them.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: toolchains
+spec:
+  phases:
+    - name: toolchains
+      description: Language toolchains and their version managers
+      dependsOn: [packages]
+      steps:
+        # Seven of the script's curl-to-shell installers are ordinary Arch
+        # packages, and so is Go, which install_golang.sh unpacked into ~/.go.
+        # They come from the repositories and are upgraded with the system.
+        - name: packaged-tools
+          pacman-packages: [go, pyenv, python-poetry, uv, pnpm, starship, helm, kustomize]
+
+        # The rest have no package that leaves them where ~/.zshrc looks for
+        # them, so their own installers run, each at a pinned digest. Those
+        # that would append to ~/.zshrc are told not to: it is a link into
+        # the dotfiles, which already set these tools up. rustup is not one
+        # of them — it writes ~/.zshenv, and that is what puts ~/.cargo/bin
+        # on the PATH.
+        #   fluxion pin -c examples/cachyos-workstation/          # anything moved?
+        #   fluxion pin -c examples/cachyos-workstation/ --write  # read it, then re-pin
+        - name: rustup
+          toolchain:
+            kind: RUSTUP
+            installScriptUrl: https://raw.githubusercontent.com/rust-lang/rustup/1.29.4/rustup-init.sh
+            sha256: ebecdaf415e016c8f33721c5f8fddcd6bfb50e35a571113ff581baa9de4283a1
+
+        - name: cargo-binstall
+          toolchain:
+            kind: GENERIC
+            installScriptUrl: https://raw.githubusercontent.com/cargo-bins/cargo-binstall/v1.31.0/install-from-binstall-release.sh
+            sha256: 6e4d2df1a14d00bab151248fca123d1dea1d3bc72f333879684947c741e34d68
+            creates: ~/.cargo/bin/cargo-binstall
+
+        - name: sdkman
+          toolchain:
+            kind: SDKMAN
+            installScriptUrl: https://get.sdkman.io?rcupdate=false
+            sha256: 26ab700709ba5ed8eff1ec0e303da57ff4c4124b3508594baea171f76438c37b
+
+        - name: nvm
+          toolchain:
+            kind: NVM
+            installScriptUrl: https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh
+            sha256: 045932fe05f0d4247c946f2ec0ec4026dbfd8ce88a5f67ea28d8ea833227f48b
+            env:
+              PROFILE: /dev/null
+
+        - name: juliaup
+          toolchain:
+            kind: JULIAUP
+            installScriptUrl: https://install.julialang.org
+            sha256: 1d511625586b747272a9ce7008d38a622ed38ca58431cee8d42452e457ae5168
+            installArgs: [--add-to-path, "no"]
+
+        # A 130 MB self-extracting installer. -b takes the licence and the
+        # defaults without asking; -p is where ~/.zshrc expects conda.
+        - name: miniforge
+          toolchain:
+            kind: GENERIC
+            installScriptUrl: https://github.com/conda-forge/miniforge/releases/download/26.11.0-0/Miniforge3-26.11.0-0-Linux-x86_64.sh
+            sha256: 40056e9f80834988db372dd68fe3c62d1dde98ea1d83d47c68e3850e64d188d7
+            shell: bash
+            installArgs: [-b, -p, "${HOME}/.miniforge3"]
+            creates: ~/.miniforge3/bin/conda
+
+        - name: dotenvx
+          toolchain:
+            kind: GENERIC
+            installScriptUrl: https://raw.githubusercontent.com/dotenvx/dotenvx.sh/v2.38.2/install.sh
+            sha256: 8245a20cd038cd6b5c814fe9ff54f53af6f7bbb6bca25a8bdc238f7e7b784dc6
+            installArgs: ["--directory=${HOME}/.local/bin"]
+            creates: ~/.local/bin/dotenvx
+
+    - name: dev-tools
+      description: What cargo-binstall and SDKMAN install
+      dependsOn: [toolchains]
+      steps:
+        - name: rust-tools
+          tool-packages:
+            backend: cargo-binstall
+            packages:
+              - eza
+              - lsd
+              - fd-find
+              - ripgrep
+              - bingrep
+              - hx
+              - just
+              - sd
+              - procs
+              - du-dust
+              - gping
+              - tree-sitter-cli
+              - macchina
+              - multibg-wayland
+              - bottom
+              - broot
+
+        - name: jvm
+          sdkman-packages: [java, gradle, maven, sbt, scala, micronaut, vertx, visualvm]

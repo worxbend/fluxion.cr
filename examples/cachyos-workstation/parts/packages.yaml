@@ -1,0 +1,128 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# scripts/arch/02-base-packages.sh: everything pacman installs, grouped as
+# the script groups it, then the daemons that come with it.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: packages
+spec:
+  phases:
+    - name: packages
+      description: Repository packages
+      dependsOn: [system]
+      steps:
+        - name: terminal
+          pacman-packages:
+            [alacritty, kitty, tmux, bat, jq, yq, hyperfine, asciinema, wl-clipboard, net-tools, xsensors, stress]
+
+        # In the cachyos repository only; on plain Arch it is an AUR package.
+        - name: system-monitor
+          when: {distribution: cachyos}
+          pacman-packages: [stacer]
+
+        - name: media
+          pacman-packages:
+            - vlc
+            - mpv
+            - ffmpeg
+            - ffmpegthumbs
+            - gstreamer
+            - gst-plugins-base
+            - gst-plugins-good
+            - gst-plugins-bad
+            - gst-plugins-ugly
+            - gst-plugin-pipewire
+            - gst-libav
+            - libva
+            - libva-utils
+            - libvdpau-va-gl
+            - v4l2loopback-dkms
+
+        - name: gpu-amd
+          when: {gpu: amd}
+          pacman-packages: [radeontop]
+
+        - name: gpu-intel
+          when: {gpu: intel}
+          pacman-packages: [intel-media-driver]
+
+        - name: desktop
+          pacman-packages: [gnome-tweaks]
+
+        # clang-tools-extra is part of clang now.
+        - name: build-tools
+          pacman-packages:
+            - base-devel
+            - gcc
+            - make
+            - cmake
+            - ninja
+            - meson
+            - llvm
+            - clang
+            - lld
+            - lldb
+            - ccache
+            - flex
+            - bison
+            - gperf
+            - openssl
+            - libffi
+            - readline
+            - dfu-util
+            - zip
+            - unzip
+
+        # mesa-libgl is part of mesa now, and mesa-vdpau is gone: Mesa dropped
+        # its VDPAU drivers, and libvdpau-va-gl (under media) covers VDPAU.
+        - name: gui-development
+          pacman-packages:
+            - gtk3
+            - gtk4
+            - gobject-introspection
+            - libx11
+            - libxext
+            - libxft
+            - libxrender
+            - libxfixes
+            - libxrandr
+            - libxi
+            - libxinerama
+            - libxcursor
+            - libxxf86vm
+            - mesa
+            - mesa-utils
+
+        # ttf-font-awesome was replaced by woff2-font-awesome.
+        - name: fonts
+          pacman-packages: [ttf-fira-code, woff2-font-awesome, noto-fonts, noto-fonts-emoji]
+
+        # texlive-core was renamed texlive-basic.
+        - name: documents
+          pacman-packages: [zathura, zathura-pdf-mupdf, mupdf, texlive-basic, texlive-bin, texlive-xetex]
+
+        - name: virtualization
+          pacman-packages: [qemu-full, virt-manager, libvirt, dnsmasq, vde2, openbsd-netcat]
+
+        # Docker itself, not podman-docker: the two own /usr/bin/docker.
+        - name: containers
+          pacman-packages: [docker, docker-compose, docker-buildx]
+
+        - name: daemons
+          systemd-unit:
+            - {name: libvirtd.service, state: started}
+            - {name: docker.service, state: started}
+
+    # Commented out in the script because CachyOS has no AUR helper until one
+    # is installed; `aur-helper` installs it. Off, as the script leaves it.
+    - name: aur
+      description: AUR packages the script keeps disabled
+      enabled: false
+      dependsOn: [packages]
+      steps:
+        - aur-helper:
+            helper: paru
+        - aur-packages:
+            packageManager: paru
+            packages: [crystal, visual-studio-code-bin]

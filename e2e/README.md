@@ -35,6 +35,17 @@ A directory under `e2e/scenarios/`, named for what it proves:
 
 ¹ unless `scenario.conf` sets `PROFILE`, or the scenario is a `transcript` alone.
 
+A tree that more than one scenario needs lives under `e2e/fixtures/` and is
+copied into place by each `setup.sh`. `fixtures/system-bootstrap/` is the
+checkout `examples/cachyos-workstation` reads its dotfiles, binstaller profile
+and font list from: the dotbot configs and the binstaller profile are the real
+ones, the font list is cut to three families, and the files the dotbot configs
+link are stand-ins — apart from `.zshrc` and `.tmux.conf`, which the
+assertions start a shell and install plugins from. The one change to a real
+file is in `.files/arch/install.conf.yaml`: its three `for …; do; …` loops are
+zsh syntax, which dotbot's `/bin/sh` rejects (`tools-dotfiles-shell-failure`
+pins that), so the fixture has them as `for …; do …`.
+
 The scenario runs as user `tester` (uid 1000, passwordless `sudo` unless
 `scenario.conf` says `SUDO=password`) in a container of its own. The repository is mounted read-only at `/repo`, so the
 scenario directory is `/repo/e2e/scenarios/<name>` and Fluxion runs with that
@@ -142,7 +153,7 @@ available. Everything is optional:
 | `STAGES` | see below | Space-separated subset of `validate dry-run apply assert reapply drift transcript`. |
 | `APPLY_ARGS` | empty | Extra arguments for every `apply`, e.g. `--yes` or `--phase base`. |
 | `TIMEOUT` | `900` | Seconds for the whole scenario. |
-| `HEAVY` | `0` | `1` for a scenario that downloads gigabytes. A plain `./dev e2e` leaves it out; it runs when named (`./dev e2e example-arch-apply`) or with `FLUXION_E2E_HEAVY=1`. |
+| `HEAVY` | `0` | `1` for a scenario that downloads gigabytes. A plain `./dev e2e` leaves it out; it runs when named (`./dev e2e example-arch-apply`) or with `FLUXION_E2E_HEAVY=1`. `cachyos-workstation-apply` is the largest: a whole workstation, tens of minutes and some 20 GB of disk while it runs. |
 | `EXPECT_VALIDATE_EXIT` | `0` | |
 | `EXPECT_DRYRUN_EXIT` | `0` | |
 | `EXPECT_APPLY_EXIT` | `0` | |
@@ -345,8 +356,9 @@ What does not:
   build-export`, an application and a runtime of a few hundred bytes), which
   goes through the same install, dependency and listing code. Real Flathub is
   used for the remote descriptor and for one tiny runtime extension
-  (`org.gtk.Gtk3theme.Adwaita-dark`); `example-arch-apply` (`HEAVY=1`)
-  installs real applications.
+  (`org.gtk.Gtk3theme.Adwaita-dark`); `example-arch-apply` and
+  `cachyos-workstation-apply` (`HEAVY=1`) install real applications, the
+  second with OBS Studio's plugins, which are runtime extensions.
 - On Arch the `flatpak` package preconfigures Flathub system-wide, so a
   scenario that wants to see a system remote *added* has to name it something
   else.

@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# scripts/apply-dotfiles.sh and scripts/oh-tmux-plugin-manager.sh.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: dotfiles
+spec:
+  phases:
+    # After `shell`, so the ~/.zshrc Oh My Zsh writes on a new machine is
+    # replaced by the link, not the other way round.
+    - name: dotfiles
+      description: Dotfiles, linked by dotbot from the system-bootstrap checkout
+      dependsOn: [shell]
+      steps:
+        # The shared links, then the Arch overlay, each resolved from its own
+        # directory. Both force-link: `fluxion dry-run` lists what they replace.
+        - name: link-dotfiles
+          dotfiles-apply:
+            configs:
+              - ${bootstrap}/.files/install.conf.yaml
+              - ${bootstrap}/.files/arch/install.conf.yaml
+
+    - name: tmux
+      description: The tmux plugin manager and the plugins ~/.tmux.conf lists
+      dependsOn: [packages, dotfiles]
+      steps:
+        # The script cloned TPM's default branch and fast-forwarded it on
+        # every run. Here it is a commit, moved on purpose:
+        #   fluxion pin -c examples/cachyos-workstation/ --upgrade --write
+        - name: tpm
+          git-repo:
+            - url: https://github.com/tmux-plugins/tpm
+              dest: ~/.tmux/plugins/tpm
+              ref: e261deb1b47614eed3400089ce7197dc68acc4eb
+
+        # TPM's own installer, reading the @plugin lines of ~/.tmux.conf.
+        # Once: a plugin added later is installed from tmux, with prefix + I.
+        - name: tmux-plugins
+          commands:
+            - name: install-plugins
+              argv: ["${HOME}/.tmux/plugins/tpm/bin/install_plugins"]
+              creates: ~/.tmux/plugins/tmux-sensible

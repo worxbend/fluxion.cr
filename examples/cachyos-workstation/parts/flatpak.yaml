@@ -1,0 +1,120 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# scripts/flatpak.sh, a step per section of the script, and
+# scripts/flatpak-obs-plugins.sh. Installed system-wide from Flathub, as
+# `flatpak install` without --user does.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: flatpak
+spec:
+  phases:
+    - name: apps
+      description: Flatpak applications
+      dependsOn: [system]
+      steps:
+        - name: browsers
+          flatpak-packages:
+            - io.gitlab.librewolf-community
+            - com.google.Chrome
+            - com.brave.Browser
+            - app.zen_browser.zen
+            - dev.zed.Zed
+
+        - name: communication
+          flatpak-packages:
+            - org.telegram.desktop
+            - com.discordapp.Discord
+            - org.zulip.Zulip
+            - dev.vencord.Vesktop
+
+        - name: media-and-audio
+          flatpak-packages:
+            - com.spotify.Client
+            - org.audacityteam.Audacity
+            - org.kde.audiotube
+            - io.github.hrkfdn.ncspot
+            - org.gnome.Decibels
+            - io.bassi.Amberol
+            - com.github.neithern.g4music
+
+        - name: video-and-graphics
+          flatpak-packages:
+            - org.kde.kdenlive
+            - org.inkscape.Inkscape
+            - org.kde.krita
+            - org.blender.Blender
+            - org.freecad.FreeCAD
+            - org.godotengine.Godot
+            - org.librecad.librecad
+            - com.bambulab.BambuStudio
+
+        - name: writing
+          flatpak-packages:
+            - io.gitlab.liferooter.TextPieces
+            - org.gnome.gitlab.somas.Apostrophe
+            - org.gnome.gitlab.ilhooq.Bookup
+            - page.codeberg.censor.Censor
+            - com.logseq.Logseq
+
+        - name: terminals
+          flatpak-packages:
+            - app.devsuite.Ptyxis
+            - org.wezfurlong.wezterm
+
+        # com.oguzhaninan.Stacer has left Flathub; the pacman package (under
+        # packages) is the one that still exists.
+        - name: system-utilities
+          flatpak-packages:
+            - com.mattjakeman.ExtensionManager
+            - com.github.tchx84.Flatseal
+            - io.github.giantpinkrobots.flatsweep
+            - io.github.flattool.Warehouse
+            - net.nokyan.Resources
+            - page.tesk.Refine
+            - io.missioncenter.MissionCenter
+            - be.alexandervanhee.gradia
+            - io.github.mrvladus.List
+            - com.belmoussaoui.Authenticator
+            - org.gnome.Polari
+            - org.gnome.dspy
+            - io.github.swordpuffin.rewaita
+            - org.gnome.design.Emblem
+            - org.mozilla.vpn
+            - io.github.zingytomato.netpeek
+
+        - name: productivity
+          flatpak-packages:
+            - com.pojtinger.felicitas.Sessions
+            - com.rafaelmardojai.Blanket
+            - io.github.nozwock.Packet
+            - org.localsend.localsend_app
+
+        - name: development
+          flatpak-packages:
+            - com.vscodium.codium
+
+        - name: news-and-health
+          flatpak-packages:
+            - io.gitlab.news_flash.NewsFlash
+            - io.github.diegopvlk.Dosage
+            - dev.Cogitri.Health
+            - io.github.nokse22.Exhibit
+
+        # `just install-obs` is its own recipe and not part of
+        # arch-full-install, so it is off here too. A host file turns it on:
+        # see hosts/e2e.yaml.
+        - name: obs-studio
+          enabled: false
+          flatpak-packages:
+            - com.obsproject.Studio
+            - com.obsproject.Studio.Plugin.DroidCam
+            - com.obsproject.Studio.Plugin.BackgroundRemoval
+            - com.obsproject.Studio.Plugin.Gstreamer
+            - com.obsproject.Studio.Plugin.GStreamerVaapi
+            - com.obsproject.Studio.Plugin.OBSPWVideo
+            - com.obsproject.Studio.Plugin.AitumMultistream
+            - com.obsproject.Studio.Plugin.CompositeBlur
+            - com.obsproject.Studio.Plugin.AdvancedMasks
+            - com.obsproject.Studio.Plugin._3DEffect
+            - com.obsproject.Studio.Plugin.Shaderfilter

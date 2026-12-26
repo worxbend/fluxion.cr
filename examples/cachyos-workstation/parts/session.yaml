@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# The two changes that only a new login session sees: group membership
+# (`usermod -aG` in 02-base-packages.sh) and the login shell (`chsh` in
+# 00-system-update.sh).
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: session
+spec:
+  phases:
+    # Last, behind every other phase, so the request to log out is the end of
+    # the run and not a stop in the middle of it.
+    - name: session
+      description: Groups and login shell
+      dependsOn: [dev-tools, binaries, fonts, apps, tmux]
+      restartPolicy:
+        type: prompt-logout
+        message: Log out and back in to get zsh as the login shell, and docker and libvirt without sudo.
+      steps:
+        - name: groups
+          user-groups: [libvirt, docker]
+
+        - name: login-shell
+          default-shell:
+            shell: /usr/bin/zsh

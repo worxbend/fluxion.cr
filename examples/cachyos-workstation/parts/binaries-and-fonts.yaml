@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/worxbend/fluxion.cr/main/schema/fluxion.v1alpha1.schema.json
+#
+# scripts/binary-dist.sh and scripts/nerd-fonts.p0.sh. Both lists stay where
+# they are maintained — in the system-bootstrap checkout — and are handed to
+# the tools that read them.
+apiVersion: fluxion.dev/v1alpha1
+kind: ProfileOverlay
+metadata:
+  name: binaries-and-fonts
+spec:
+  phases:
+    - name: binaries
+      description: Portable binaries in ~/.apps, installed by binstaller
+      # unzip and tar's helpers come with the packages.
+      dependsOn: [packages]
+      steps:
+        - name: developer-binaries
+          binstaller-profile:
+            config: ${bootstrap}/.files/.config/binstaller/config.yaml
+
+    - name: fonts
+      description: Nerd Fonts in ~/.local/share/fonts
+      dependsOn: [packages]
+      steps:
+        - name: nerd-fonts
+          nerd-fonts:
+            config: ${bootstrap}/.files/.config/nerd-fonts-installer/config.yaml

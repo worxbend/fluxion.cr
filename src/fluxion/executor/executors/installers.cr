@@ -10,7 +10,7 @@ module Fluxion::Executor
     include DownloadSupport
 
     protected def fetch_pinned(url : String, destination : String, pinned : Checksum) : Nil
-      served = downloader(Downloader::MAX_TEXT_BYTES).download(url, destination)
+      served = downloader(Downloader::MAX_SCRIPT_BYTES).download(url, destination)
       return if pinned.matches?(served)
 
       File.delete(destination) rescue nil

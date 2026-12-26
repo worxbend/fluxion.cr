@@ -309,6 +309,8 @@ file and `-c` that file to get the same plan. Variables are left as written.
 
 `examples/composed/` is a working directory profile: a base, an overlay per
 distribution and chassis, and a per-host include.
+`examples/cachyos-workstation/` is a complete workstation: a profile that
+includes its parts in order, an overlay for containers, and a host file.
 
 ---
 
@@ -717,7 +719,9 @@ Three things feed it:
    `~/.deno/bin`, and `candidates/*/current/bin` under `$SDKMAN_DIR`
    (`~/.sdkman`). So `rustup` followed by `cargo-packages`, or `uv` followed by
    `tool-packages` with `backend: uv-tool`, works in one run with nothing
-   declared. A directory already on your `PATH` keeps its place.
+   declared. A directory already on your `PATH` keeps its place. `~/.local/bin`
+   is the one that does not wait to exist: an installer told to install there
+   may check that it is on `PATH` before creating it (dotenvx does).
 2. **`exports:`** on a `toolchain`, `shell-scripts` or `commands` step, for
    anything nobody could guess:
 
@@ -1922,7 +1926,17 @@ Fetching the commit itself, rather than a branch, keeps the pin reachable after
 the upstream default branch has moved past a shallow `depth`. The legacy
 `update` field is accepted only as `none`. Recursive submodule checkout allows
 HTTPS only. Branches and tags are not accepted as `ref`: there is no "track
-the latest" mode.
+the latest" mode, because an apply that pulled whatever a branch held that day
+could not be previewed, repeated or reported as drift.
+
+Following upstream is a step you take, not one `apply` takes for you:
+
+```bash
+fluxion pin -c profile.yaml --upgrade           # which checkouts are behind their default branch?
+fluxion pin -c profile.yaml --upgrade --write   # move the refs; the next apply moves the checkouts
+```
+
+See [`fluxion pin`](commands.md#pin).
 
 ### `systemd-unit`
 
@@ -2200,6 +2214,22 @@ non-interactive flag in `installArgs`.
 
 A `GENERIC` step without `creates` or a `probeCommand` can never be seen to be
 installed, and runs on every apply.
+
+The installer may be up to 512 MiB. Most are a few kilobytes, but a
+self-extracting one carries its payload behind the shell header — Miniforge's
+is 130 MB — and it is fetched, checked against `sha256` and run like any other:
+
+```yaml
+- name: miniforge
+  kind: toolchain
+  spec:
+    kind: GENERIC
+    installScriptUrl: https://github.com/conda-forge/miniforge/releases/download/26.11.0-0/Miniforge3-26.11.0-0-Linux-x86_64.sh
+    sha256: 40056e9f80834988db372dd68fe3c62d1dde98ea1d83d47c68e3850e64d188d7
+    shell: bash
+    installArgs: [-b, -p, "${HOME}/.miniforge3"]   # -b: accept the licence, ask nothing
+    creates: ~/.miniforge3/bin/conda
+```
 
 What the toolchain installs is on `PATH` for the following steps of the same
 run. `--no-modify-path` (rustup) or `?rcupdate=false` (SDKMAN) keep the

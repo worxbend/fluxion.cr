@@ -872,7 +872,8 @@ is downloaded to a scratch directory for the length of the command.
 
 Computes, checks and refreshes the pins a profile carries: the `sha256` of every
 remote script (`toolchain`, `oh-my-zsh`, `shell-scripts` items with a `url`) and,
-with `--upgrade`, the commits of `oh-my-zsh` and its plugins and themes.
+with `--upgrade`, the commits: `oh-my-zsh`, its plugins and themes, and every
+`git-repo` checkout.
 
 ```bash
 fluxion pin https://sh.rustup.rs        # print the sha256 of a URL
@@ -912,6 +913,19 @@ prints what to set by hand.
 
 Writing a new digest is you saying you read the new script. `pin` reports that
 something changed; it cannot tell you whether the change is one you want.
+
+`--upgrade` is how a pinned checkout follows its upstream. A `git-repo` `ref`
+is always a commit, and no apply moves it; `pin --upgrade` asks each
+repository what its default branch is at now, and `--write` puts the answer in
+the profile, where the change is a diff you can read before the next apply
+acts on it:
+
+```
+tpm checkout ~/.tmux/plugins/tpm  changed
+    https://github.com/tmux-plugins/tpm
+    pinned commit: 99469c4a9b1ccf77fade25842dc7bafbc8ce9946
+    served commit: e261deb1b47614eed3400089ce7197dc68acc4eb
+```
 
 Steps a `when` guard excludes on this host are not checked.
 

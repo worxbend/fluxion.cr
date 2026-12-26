@@ -258,6 +258,26 @@ True of the product today, and deliberate or unresolved rather than untested.
   package in between, `reapply:pacman-unchanged` fails. That is the
   distribution moving, not Fluxion.
 
+## The last full run
+
+Measured once, on one `x86_64` CachyOS machine with a warm pacman package
+cache, on the commit that merged the work described in `CHANGELOG.md` under
+*Unreleased* (`6f23da1`). Numbers go stale; the commands do not.
+
+| Command | Result |
+|---|---|
+| `./dev all` | format, lint and build clean; 1951 specs, 0 failures, 1 pending; 124 scenarios passed on CachyOS, none failed, none excused |
+| `./dev e2e --os arch` | 124 passed on Arch, none failed, none excused |
+| `./dev shellcheck` | clean |
+| `./dev e2e cachyos-workstation-apply` | passed in 14 minutes. First apply: 179 changed, 4 unchanged, 12 skipped, 0 failed, exit 75 for the logout. 223 assertions held after it and again at the end. Second apply: 1 changed (`system-update`), 182 unchanged, exit 0. No drift. |
+| `./dev e2e example-arch-apply` | passed in 3 minutes |
+
+The two `HEAVY` scenarios ran on CachyOS only, and three commits earlier
+(`b85f15a`); nothing under `src/`, the harness or the examples' YAML changed
+in between. Of the 179 items the first apply of the workstation changed, 31
+were `pacman -D --asexplicit` for listed packages that were present only as
+dependencies.
+
 ## Keeping this page true
 
 A change in behaviour comes with a spec, and with a scenario when it changes

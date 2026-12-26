@@ -409,12 +409,12 @@ module Fluxion::Executor
             end
           end
 
-          step_failed = step_failed?(step)
+          outcome = run_step(step)
 
           # Asked after every step, including the last, because the check at the
           # top of the loop cannot see a cancellation that arrived *during* a
-          # step: `step_failed?` abandons its item loop on the signal and
-          # reports `false` — nothing failed — which is indistinguishable from
+          # step: `run_step` abandons its item loop on the signal and
+          # reports success — nothing failed — which is indistinguishable from
           # every item having run. Without this the phase would be announced and
           # recorded as completed.
           #
@@ -424,7 +424,7 @@ module Fluxion::Executor
           # while a phase stopped part-way through has to be resumable from
           # itself.
           return PhaseOutcome::Cancelled if @cancellation.cancelled?
-          next unless step_failed
+          next unless outcome.failed?
 
           if required?(step) || !phase.continue_on_step_error?
             failed = true
@@ -539,11 +539,12 @@ module Fluxion::Executor
         report_single_item(step.name, StepResult::Paused.new(step.name, message, step.exit_code))
       end
 
-      # Returns true when the step should be treated as failed.
-      private def step_failed?(step : Step) : Bool
+      # Carries out a step's items. `Failed` when the step should be treated as
+      # failed.
+      private def run_step(step : Step) : StepOutcome
         executor = @executors.for(step)
         return report_missing_executor(step.name, "step", step.kind) unless executor
-        return true if blocked_by_source?(step)
+        return StepOutcome::Failed if block_on_failed_source(step)
 
         @listener.on_event(ExecutionEvent.step_started(step.name))
         any_failed = false
@@ -570,7 +571,7 @@ module Fluxion::Executor
           @listener.on_event(ExecutionEvent.step_completed(step.name))
         end
 
-        any_failed
+        any_failed ? StepOutcome::Failed : StepOutcome::Succeeded
       end
 
       # `later` is the rest of the step's items, which a batch may take on.
@@ -747,18 +748,17 @@ module Fluxion::Executor
       end
 
       # Reports a kind nothing can carry out as a failed step of one item, and
-      # returns true so a caller asking "did this fail?" can hand it straight
-      # back. Both callers — an unknown step kind and an unknown source-setup
+      # returns that outcome so a caller can hand it straight back. Both callers — an unknown step kind and an unknown source-setup
       # kind — reported this identically before; the only thing that differed
       # was the noun in the message.
-      private def report_missing_executor(name : String, noun : String, kind : String) : Bool
+      private def report_missing_executor(name : String, noun : String, kind : String) : StepOutcome
         result = StepResult::Failure.new(name, "no executor for #{noun} kind '#{kind}'", 1)
 
         @listener.on_event(ExecutionEvent.step_started(name))
         @listener.on_event(ExecutionEvent.item_completed(name, name, result))
         @listener.on_event(ExecutionEvent.step_completed(name))
         @summary.record(result)
-        true
+        StepOutcome::Failed
       end
 
       # An interrupt: a control step whose whole existence is one result. It is
@@ -777,6 +777,11 @@ module Fluxion::Executor
         Stopped
         # Not reached, because the phase had failures before it.
         Refused
+      end
+
+      private enum StepOutcome
+        Succeeded
+        Failed
       end
 
       private enum Traversal

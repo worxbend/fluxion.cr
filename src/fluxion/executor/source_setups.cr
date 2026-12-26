@@ -23,13 +23,13 @@ module Fluxion::Executor
         @failed_sources.clear
       end
 
-      # Runs the setups `step` depends on and answers whether one of them —
+      # Runs the setups `step` depends on and returns whether one of them —
       # now or for an earlier step — failed, in which case the step is
       # reported as failed without running: the packages it names would come
       # from a repository that was never configured.
       #
       # A preview has nothing to block on; it describes the setup and moves on.
-      private def blocked_by_source?(step : Step) : Bool
+      private def block_on_failed_source(step : Step) : Bool
         manager = step.item_package_manager.try { |value| source_manager(value) }
         return false unless manager
 
@@ -46,7 +46,7 @@ module Fluxion::Executor
 
         due.each do |setup|
           break if @cancellation.cancelled? || @failed_sources.has_key?(manager)
-          next unless source_failed?(setup)
+          next unless run_source(setup).failed?
 
           # A setup that failed *because* the user interrupted it is a
           # cancellation, which the phase loop owns, not a failure.
@@ -54,8 +54,8 @@ module Fluxion::Executor
         end
       end
 
-      private def source_failed?(setup : SourceSetup) : Bool
-        return step_failed?(setup.step) if @executors.for(setup.step)
+      private def run_source(setup : SourceSetup) : StepOutcome
+        return run_step(setup.step) if @executors.for(setup.step)
 
         report_missing_executor(setup.name, "source", setup.step.kind)
       end

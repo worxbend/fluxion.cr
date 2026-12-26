@@ -13,6 +13,17 @@ module Fluxion::Executor
   #
   # Redirects are reported rather than followed, because deciding whether a hop
   # is acceptable is policy and belongs with the rest of it.
+  # A response that says "not now" rather than "no": the server or something in
+  # front of it was busy. Raised before any of the body is handed over, so the
+  # request can simply be made again.
+  class TransientHttpError < TrustError
+    STATUSES = {429, 500, 502, 503, 504}
+
+    def self.status?(code : Int32) : Bool
+      STATUSES.includes?(code)
+    end
+  end
+
   abstract class HttpTransport
     # Yields the response body and its declared length, and returns nil. For a
     # redirect, yields nothing and returns the `Location` header instead.
@@ -39,8 +50,9 @@ module Fluxion::Executor
           end
 
           unless response.status.success?
-            raise TrustError.new(
-              "Download failed with HTTP #{response.status_code} for #{PublicUrl.from(uri.to_s)}")
+            message = "Download failed with HTTP #{response.status_code} for #{PublicUrl.from(uri.to_s)}"
+            raise TransientHttpError.new(message) if TransientHttpError.status?(response.status_code)
+            raise TrustError.new(message)
           end
 
           declared = response.headers["Content-Length"]?.try(&.to_i64?)
@@ -105,8 +117,14 @@ module Fluxion::Executor
     # Read in chunks rather than whole so the ceiling is enforced continuously.
     CHUNK_BYTES = 64 * 1024
 
+    # The waits before asking again after a transient answer. A CDN's 503 is
+    # usually gone in a second or two, and one of them used to fail a step that
+    # a second `apply` then ran without complaint.
+    RETRY_DELAYS = [1.second, 4.seconds]
+
     def initialize(@max_bytes : Int64 = MAX_ARTIFACT_BYTES,
-                   @transport : HttpTransport = SystemHttpTransport.new)
+                   @transport : HttpTransport = SystemHttpTransport.new,
+                   @retry_delays : Array(Time::Span) = RETRY_DELAYS)
     end
 
     # Downloads to `destination` and returns the SHA-256 of what was written.
@@ -212,9 +230,7 @@ module Fluxion::Executor
       current = uri
 
       MAX_REDIRECTS.times do
-        redirect = @transport.get(current, CONNECT_TIMEOUT, READ_TIMEOUT) do |body, declared|
-          yield body, declared
-        end
+        redirect = get_patiently(current) { |body, declared| yield body, declared }
         return unless redirect
 
         # Re-validated rather than merely resolved: a redirect that downgrades
@@ -223,6 +239,21 @@ module Fluxion::Executor
       end
 
       raise TrustError.new("Too many redirects for #{PublicUrl.from(uri.to_s)}")
+    end
+
+    # One hop, asked again after a transient answer. Safe because the transport
+    # raises `TransientHttpError` before it yields any of the body: nothing has
+    # been written or digested when the request is repeated.
+    private def get_patiently(uri : URI, & : IO, Int64? ->) : String?
+      attempt = 0
+      loop do
+        return @transport.get(uri, CONNECT_TIMEOUT, READ_TIMEOUT) { |body, declared| yield body, declared }
+      rescue error : TransientHttpError
+        delay = @retry_delays[attempt]?
+        raise error unless delay
+        attempt += 1
+        sleep delay
+      end
     end
   end
 
@@ -241,7 +272,17 @@ module Fluxion::Executor
       @bodies = {} of String => String
       @redirects = {} of String => String
       @declared = {} of String => Int64?
+      @busy = {} of String => Int32
     end
+
+    # Answers the next `times` requests for `url` with a transient failure.
+    def busy(url : String, times : Int32, status : Int32 = 503) : self
+      @busy[url] = times
+      @busy_status = status
+      self
+    end
+
+    @busy_status = 503
 
     # Serves `body` for `url`. By default the declared length matches what is
     # served; pass `declared` to simulate a truncated or lying response.
@@ -261,6 +302,11 @@ module Fluxion::Executor
             & : IO, Int64? ->) : String?
       url = uri.to_s
       @requested << url
+
+      if (left = @busy[url]?) && left > 0
+        @busy[url] = left - 1
+        raise TransientHttpError.new("Download failed with HTTP #{@busy_status} for #{PublicUrl.from(url)}")
+      end
 
       if location = @redirects[url]?
         return location

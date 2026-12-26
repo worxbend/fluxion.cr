@@ -37,6 +37,38 @@ describe "Downloader over an injected transport" do
       end
     end
 
+    it "asks again after a transient answer, and keeps what finally arrives" do
+      with_tempdir do |directory|
+        transport = FakeTransport.new.on("https://example.test/rg", "ripgrep-bytes")
+          .busy("https://example.test/rg", times: 2)
+        destination = File.join(directory, "rg")
+        downloader = Downloader.new(transport: transport, retry_delays: [0.seconds, 0.seconds])
+
+        digest = downloader.download("https://example.test/rg", destination)
+
+        transport.requested.size.should eq(3)
+        File.read(destination).should eq("ripgrep-bytes")
+        digest.should eq(sha256("ripgrep-bytes"))
+      end
+    end
+
+    it "gives up on a server that stays busy, with the status, and leaves no file behind" do
+      with_tempdir do |directory|
+        transport = FakeTransport.new.on("https://example.test/rg", "ripgrep-bytes")
+          .busy("https://example.test/rg", times: 3)
+        destination = File.join(directory, "rg")
+        downloader = Downloader.new(transport: transport, retry_delays: [0.seconds, 0.seconds])
+
+        error = expect_raises(Fluxion::TrustError, /HTTP 503/) do
+          downloader.download("https://example.test/rg", destination)
+        end
+
+        error.should be_a(Fluxion::Executor::TransientHttpError)
+        transport.requested.size.should eq(3)
+        File.exists?(destination).should be_false
+      end
+    end
+
     it "refuses a body larger than the ceiling, and leaves no file behind" do
       # Enforced while streaming rather than after, so a hostile server cannot
       # exhaust the disk before the check runs.

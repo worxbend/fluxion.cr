@@ -162,41 +162,46 @@ module Fluxion::Executor
           raise TrustError.new("#{asset} does not contain an executable named #{spec.executable}")
         end
 
-        # The executable is staged beside its destination rather than inside
-        # the workspace. The workspace lives under `TMPDIR`, which on a host
-        # with a tmpfs `/tmp` — the systemd default — is a different filesystem
-        # from the cache root, and renaming across filesystems fails with
-        # EXDEV. That failure arrived as a `File::Error`, which is outside
-        # Fluxion's own error set, so it slipped past every per-item
-        # `rescue error : Error` and aborted the entire run instead of failing
-        # one step.
-        staged = "#{destination}.fluxion-#{Random::Secure.hex(8)}"
-        begin
-          # Only now, with a verified archive in hand: a download that fails
-          # leaves no empty directory behind to look like a half-installed
-          # tool. Inside the `begin` because a cache root that cannot be
-          # created — something else already sits at that path, or the
-          # directory above it is not writable — is a `File::Error` too.
-          Dir.mkdir_p(File.dirname(destination), 0o700)
-          Archive.extract(archive, member.path, staged)
-          File.chmod(staged, 0o700)
-          # Rename last, and within the destination's own directory: the
-          # publish is atomic, so a concurrent reader sees either no tool at
-          # all or the whole one.
-          File.rename(staged, destination)
-        rescue error
-          File.delete(staged) rescue nil
-          # A trust failure keeps its own type so its message stays truthful
-          # about which thing went wrong: "this archive is not what the catalog
-          # describes" is a different answer than "the filesystem refused the
-          # write". Both reach the same exit code today, so the distinction is
-          # for whoever reads the message.
-          raise error if error.is_a?(Error)
-          raise ExecutionError.new("Failed to install #{spec.name}: #{error.message}")
-        end
+        place(spec, archive, member.path, destination)
       end
 
       destination
+    end
+
+    # Extracts `member` of a verified archive to `destination`, atomically.
+    #
+    # The executable is staged beside its destination rather than inside the
+    # workspace. The workspace lives under `TMPDIR`, which on a host with a
+    # tmpfs `/tmp` — the systemd default — is a different filesystem from the
+    # cache root, and renaming across filesystems fails with EXDEV. That
+    # failure arrived as a `File::Error`, which is outside Fluxion's own error
+    # set, so it slipped past every per-item `rescue error : Error` and aborted
+    # the entire run instead of failing one step.
+    #
+    # The directory is created only now, with a verified archive in hand: a
+    # download that fails leaves no empty directory behind to look like a
+    # half-installed tool. Creating it is inside the `rescue` because a cache
+    # root that cannot be created — something else already sits at that path,
+    # or the directory above it is not writable — is a `File::Error` too.
+    private def place(spec : KnownTools::Spec, archive : String, member : String,
+                      destination : String) : Nil
+      staged = "#{destination}.fluxion-#{Random::Secure.hex(8)}"
+      Dir.mkdir_p(File.dirname(destination), 0o700)
+      Archive.extract(archive, member, staged)
+      File.chmod(staged, 0o700)
+      # Rename last, and within the destination's own directory: the publish is
+      # atomic, so a concurrent reader sees either no tool at all or the whole
+      # one.
+      File.rename(staged, destination)
+    rescue error
+      File.delete(staged) rescue nil if staged
+      # A trust failure keeps its own type so its message stays truthful about
+      # which thing went wrong: "this archive is not what the catalog
+      # describes" is a different answer than "the filesystem refused the
+      # write". Both reach the same exit code today, so the distinction is for
+      # whoever reads the message.
+      raise error if error.is_a?(Error)
+      raise ExecutionError.new("Failed to install #{spec.name}: #{error.message}")
     end
 
     # The fetch, with the way out said next to the failure.

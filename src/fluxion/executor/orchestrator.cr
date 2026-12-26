@@ -238,54 +238,63 @@ module Fluxion::Executor
             next
           end
 
-          fingerprint = State::Fingerprint.of(phase)
-          outcome = run_phase(phase)
-          settle_logout(phase, outcome)
-          case outcome
-          in PhaseOutcome::Completed
-            @recorder.phase_completed(phase, fingerprint)
-            next
-          in PhaseOutcome::Degraded
-            # Ran to its end with failures the profile said to tolerate. Not
-            # recorded as completed, because it is not; not in `failed_phases`
-            # either, because nothing that depends on it is blocked.
-            @recorder.phase_failed(phase, fingerprint)
-            next
-          in PhaseOutcome::Failed
-            @recorder.phase_failed(phase, fingerprint)
-            @summary.failed_phases << phase.name
-            @listener.on_event(ExecutionEvent.phase_failed(phase.name))
-            next
-          in PhaseOutcome::LogoutRequired
-            # The phase ran to the end, so it is recorded like any other that
-            # did — completed, unless it carried failures it tolerated.
-            if @phase_tolerated_failures
-              @recorder.phase_failed(phase, fingerprint)
-            else
-              @recorder.phase_completed(phase, fingerprint)
-            end
-            # A preview says that the apply would stop here and carries on,
-            # as it does at an interrupt: stopping would leave every phase
-            # after this one undescribed, on the fresh machine where the
-            # preview matters most.
-            next if @options.read_only?
-
-            @summary.logout_required = true
-            stop_before_next(phases, phase)
-            break
-          in PhaseOutcome::Halted
-            # An interrupt step. The checkpoint itself is on record as passed,
-            # so the resume point is this same phase: the next run walks it
-            # again, skips what is done, passes the checkpoint and reaches the
-            # steps after it.
-            @summary.next_phase = phase.name
-            @recorder.resume_at(phase.name)
-            break
-          in PhaseOutcome::Cancelled
-            cancel_at(phase.name)
-            break
-          end
+          break if settle_phase(phases, phase) == Traversal::Stop
         end
+      end
+
+      # Runs a phase that is due and applies what its outcome means: what is
+      # recorded, what is reported, and whether later phases still run.
+      private def settle_phase(phases : Array(Phase), phase : Phase) : Traversal
+        fingerprint = State::Fingerprint.of(phase)
+        outcome = run_phase(phase)
+        settle_logout(phase, outcome)
+
+        case outcome
+        in .completed?
+          @recorder.phase_completed(phase, fingerprint)
+        in .degraded?
+          # Ran to its end with failures the profile said to tolerate. Not
+          # recorded as completed, because it is not; not in `failed_phases`
+          # either, because nothing that depends on it is blocked.
+          @recorder.phase_failed(phase, fingerprint)
+        in .failed?
+          @recorder.phase_failed(phase, fingerprint)
+          @summary.failed_phases << phase.name
+          @listener.on_event(ExecutionEvent.phase_failed(phase.name))
+        in .logout_required?
+          return settle_logout_required(phases, phase, fingerprint)
+        in .halted?
+          # An interrupt step. The checkpoint itself is on record as passed,
+          # so the resume point is this same phase: the next run walks it
+          # again, skips what is done, passes the checkpoint and reaches the
+          # steps after it.
+          @summary.next_phase = phase.name
+          @recorder.resume_at(phase.name)
+          return Traversal::Stop
+        in .cancelled?
+          cancel_at(phase.name)
+          return Traversal::Stop
+        end
+        Traversal::Continue
+      end
+
+      private def settle_logout_required(phases : Array(Phase), phase : Phase, fingerprint) : Traversal
+        # The phase ran to the end, so it is recorded like any other that
+        # did — completed, unless it carried failures it tolerated.
+        if @phase_tolerated_failures
+          @recorder.phase_failed(phase, fingerprint)
+        else
+          @recorder.phase_completed(phase, fingerprint)
+        end
+        # A preview says that the apply would stop here and carries on,
+        # as it does at an interrupt: stopping would leave every phase
+        # after this one undescribed, on the fresh machine where the
+        # preview matters most.
+        return Traversal::Continue if @options.read_only?
+
+        @summary.logout_required = true
+        stop_before_next(phases, phase)
+        Traversal::Stop
       end
 
       private def stop_before_next(phases : Array(Phase), phase : Phase) : Nil
@@ -413,7 +422,7 @@ module Fluxion::Executor
           #
           # It comes before the failure handling because a signal that arrives
           # during a step which also had a failed item is still a stop the user
-          # asked for: the `Failed` arm in `run_phases` records no resume point,
+          # asked for: the `failed?` arm in `settle_phase` records no resume point,
           # while a phase stopped part-way through has to be resumable from
           # itself.
           return PhaseOutcome::Cancelled if @cancellation.cancelled?
@@ -433,24 +442,32 @@ module Fluxion::Executor
 
         @listener.on_event(ExecutionEvent.phase_completed(phase.name))
 
-        # A phase that ran nothing has nothing for the user to log out of:
-        # every item skipped on a probe or on state, or only asserts
-        # re-checked. Asking anyway would stop a converged host at the
-        # checkpoint with exit 75 on every run. Unless an earlier run changed
-        # the host and stopped before the end of the phase: that logout is
-        # still owed (see `settle_logout`).
-        policy = phase.restart_policy
-        if policy.is_a?(RestartPolicy::PromptLogout) && (@phase_changed_host || @recorder.logout_owed?(phase))
-          message = policy.message
-          if @options.read_only?
-            message += "\nAn apply stops after this phase and is run again after the logout; " \
-                       "the phases after it are previewed below."
-          end
-          @listener.on_event(ExecutionEvent.restart_required(phase.name, message))
-          return PhaseOutcome::LogoutRequired
-        end
+        return PhaseOutcome::LogoutRequired if prompt_logout(phase)
 
         @phase_tolerated_failures ? PhaseOutcome::Degraded : PhaseOutcome::Completed
+      end
+
+      # Asks for the logout a finished phase declares, when one is due. Returns
+      # whether it asked.
+      #
+      # A phase that ran nothing has nothing for the user to log out of:
+      # every item skipped on a probe or on state, or only asserts
+      # re-checked. Asking anyway would stop a converged host at the
+      # checkpoint with exit 75 on every run. Unless an earlier run changed
+      # the host and stopped before the end of the phase: that logout is
+      # still owed (see `settle_logout`).
+      private def prompt_logout(phase : Phase) : Bool
+        policy = phase.restart_policy
+        return false unless policy.is_a?(RestartPolicy::PromptLogout)
+        return false unless @phase_changed_host || @recorder.logout_owed?(phase)
+
+        message = policy.message
+        if @options.read_only?
+          message += "\nAn apply stops after this phase and is run again after the logout; " \
+                     "the phases after it are previewed below."
+        end
+        @listener.on_event(ExecutionEvent.restart_required(phase.name, message))
+        true
       end
 
       # Whether a failure in this step fails its phase. A kind nothing can
@@ -564,27 +581,17 @@ module Fluxion::Executor
         @listener.on_event(ExecutionEvent.item_started(step.name, item.key))
 
         # Done by a batch an earlier item ran, or described by its preview.
-        if @batch.covers?(item)
-          result = @options.read_only? ? StepResult::DryRun.new(item.key, [] of String) : StepResult::Success.new(item.key, Time::Span.zero)
-          return completed(step.name, item.key, result)
-        end
+        return completed(step.name, item.key, covered_result(item)) if @batch.covers?(item)
 
         if decision = skip_decision(item)
           return completed(step.name, item.key, StepResult::Skipped.new(item.key, decision))
         end
 
         batch = plan_batch(step, item, executor, later)
+        return preview_run(step, item, executor, batch) if @options.read_only?
 
-        if @options.read_only?
-          if step.requires_approval?(item.key) && !@options.approved?
-            @listener.on_event(ExecutionEvent.item_output(step.name, item.key,
-              "declares `confirm`: an apply runs this only with --yes, and refuses to start without it"))
-          end
-          preview = batch ? StepResult::DryRun.new(item.key, batch[0].preview) : preview_item(step, item, executor)
-          @batch.cover(batch[1]) if batch
-          return completed(step.name, item.key, preview)
-        end
-
+        # Fluxion does not prompt for `confirm` items in either plain or TUI
+        # mode: a run that waits for input is a run that hangs unattended.
         if step.requires_approval?(item.key) && !@options.approved?
           return completed(step.name, item.key, StepResult::Failure.new(item.key,
             "explicit confirmation required; re-run with --yes", 2))
@@ -594,14 +601,34 @@ module Fluxion::Executor
           return completed(step.name, item.key, installed)
         end
 
-        # The one place a `Fluxion::Error` from an executor becomes a failed
-        # item.
-        #
-        # Twelve executors rescue it themselves and return a Failure, while the
-        # base `execute` does not — so whether a trust or execution error failed
-        # one item or unwound the whole run depended on whether that kind
-        # happened to override `execute`. Catching it here gives every kind the
-        # same contract, and leaves the ones that already rescue doing no harm.
+        execute_item(step, item, executor)
+      end
+
+      private def covered_result(item : StepItem) : StepResult
+        return StepResult::DryRun.new(item.key, [] of String) if @options.read_only?
+        StepResult::Success.new(item.key, Time::Span.zero)
+      end
+
+      # What a dry run says about an item, or about the batch it starts.
+      private def preview_run(step : Step, item : StepItem, executor : StepExecutor, batch) : StepResult
+        if step.requires_approval?(item.key) && !@options.approved?
+          @listener.on_event(ExecutionEvent.item_output(step.name, item.key,
+            "declares `confirm`: an apply runs this only with --yes, and refuses to start without it"))
+        end
+        preview = batch ? StepResult::DryRun.new(item.key, batch[0].preview) : preview_item(step, item, executor)
+        @batch.cover(batch[1]) if batch
+        completed(step.name, item.key, preview)
+      end
+
+      # The one place a `Fluxion::Error` from an executor becomes a failed
+      # item.
+      #
+      # Twelve executors rescue it themselves and return a Failure, while the
+      # base `execute` does not — so whether a trust or execution error failed
+      # one item or unwound the whole run depended on whether that kind
+      # happened to override `execute`. Catching it here gives every kind the
+      # same contract, and leaves the ones that already rescue doing no harm.
+      private def execute_item(step : Step, item : StepItem, executor : StepExecutor) : StepResult
         result = begin
           executor.execute(step, item, @runner) do |line|
             @listener.on_event(ExecutionEvent.item_output(step.name, item.key, line))
@@ -721,10 +748,6 @@ module Fluxion::Executor
         @batch.step_probe ||= @probes.probe(item, @runner)
       end
 
-      # `confirm` items need explicit approval. Fluxion does not prompt for them
-      # in either plain or TUI mode: a run that waits for input is a run that
-      # hangs unattended.
-
       # Reports a kind nothing can carry out as a failed step of one item, and
       # returns true so a caller asking "did this fail?" can hand it straight
       # back. Both callers — an unknown step kind and an unknown source-setup
@@ -756,6 +779,11 @@ module Fluxion::Executor
         Stopped
         # Not reached, because the phase had failures before it.
         Refused
+      end
+
+      private enum Traversal
+        Continue
+        Stop
       end
 
       private enum PhaseOutcome

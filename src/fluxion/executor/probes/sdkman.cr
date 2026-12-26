@@ -15,14 +15,16 @@ module Fluxion::Executor
     end
 
     def probe(item : StepItem, runner : ShellRunner) : InstallationStatus
-      root = File.join(SdkmanProbe.directory, "candidates", item.key)
-      pin = item.step.as?(SdkmanPackagesStep)
-        .try(&.candidates.find { |candidate| candidate.candidate == item.key })
-        .try(&.version)
+      # The key is the candidate's name, or `name@version` when its step
+      # lists several versions of it.
+      entry = item.step.as?(SdkmanPackagesStep).try(&.candidate_for(item.key))
+      name = entry.try(&.candidate) || item.key
+      pin = entry.try(&.version)
+      root = File.join(SdkmanProbe.directory, "candidates", name)
 
       # Validation keeps both operands inert, but "." and ".." are inert too
       # and would walk out of the candidate's directory.
-      if {item.key, pin}.any?(&.in?(".", ".."))
+      if {name, pin}.any?(&.in?(".", "..")) || name.includes?('/')
         return InstallationStatus::Unknown.new(item.key, "not a SDKMAN candidate path")
       end
 

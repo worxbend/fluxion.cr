@@ -103,6 +103,17 @@ module Fluxion::Executor
     # outranks `LANG`, `LANGUAGE` and every `LC_*`, and sudo passes it on.
     PARSED_OUTPUT_ENV = {"LC_ALL" => "C"}
 
+    # An AUR helper is not only a package manager: it runs `makepkg`, and so
+    # every build and test suite of every package. Under `LC_ALL=C` those run
+    # with an ASCII character set, and a build that reads a UTF-8 file with
+    # the locale's encoding — Python's `open()`, a Ruby gemspec, a test that
+    # prints a non-ASCII name — fails under Fluxion and passes from a shell.
+    # `C.UTF-8` keeps the messages English and the character set UTF-8; glibc
+    # has it built in on every Arch system. `LANGUAGE` is cleared by name
+    # because, unlike plain `C`, it is not ignored under `C.UTF-8`.
+    BUILDING_OUTPUT_ENV = {"LC_ALL" => "C.UTF-8", "LANGUAGE" => "C"}
+    BUILDERS            = ["paru", "yay"]
+
     getter waited : Time::Span = Time::Span.zero
 
     # `pause` replaces the real sleep, and `stale_lock` the look at the host's
@@ -130,7 +141,8 @@ module Fluxion::Executor
       messages = LockWaitingRunner.lock_messages(command.argv)
       return @inner.run(command) { |line| sink.call(line) } unless messages
 
-      command = command.with_env(PARSED_OUTPUT_ENV)
+      builds = BUILDERS.includes?(LockWaitingRunner.target(command.argv))
+      command = command.with_env(builds ? BUILDING_OUTPUT_ENV : PARSED_OUTPUT_ENV)
       result = @inner.run(command) { |line| sink.call(line) }
 
       pause = FIRST_PAUSE

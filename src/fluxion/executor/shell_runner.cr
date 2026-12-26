@@ -180,7 +180,7 @@ module Fluxion::Executor
       # command in a session of its own, so a group made here would hold sudo
       # and nothing else; they are stopped through the process tree alone.
       launcher = Sudo.invocation?(command.argv) ? nil : @group_launcher
-      if launcher && !startable?(argv.first)
+      if launcher && !startable?(command, argv.first)
         return ProcessResult.new(127, "", "Failed to start process: #{argv.first}: not found or not executable",
           Time.instant - started)
       end
@@ -379,9 +379,26 @@ module Fluxion::Executor
     # With the launcher in front, a missing command would start successfully —
     # as the launcher — and only then fail, losing the plain "could not start"
     # answer callers rely on. So the question is asked before spawning.
-    private def startable?(executable : String) : Bool
-      return !Host.resolve_command(executable).nil? unless executable.includes?('/')
-      File.file?(executable) && File::Info.executable?(executable)
+    #
+    # Asked the way the child will answer it: a path is relative to the
+    # command's own directory, and a bare name is looked up on the command's
+    # own PATH when it declares one. Asked of Fluxion's directory and PATH
+    # instead, `argv: ["./install.sh"]` with `workingDir: ~/dotfiles` was
+    # refused from anywhere but ~/dotfiles.
+    private def startable?(command : Command, executable : String) : Bool
+      if executable.includes?('/')
+        path = command.working_dir.try { |directory| File.expand_path(executable, directory) } || executable
+        return File.file?(path) && File::Info.executable?(path)
+      end
+
+      path = command.env["PATH"]?
+      return !Host.resolve_command(executable).nil? unless path
+
+      path.split(Process::PATH_DELIMITER).any? do |directory|
+        candidate = File.join(directory.presence || ".", executable)
+        candidate = File.expand_path(candidate, command.working_dir) if command.working_dir
+        File.file?(candidate) && File::Info.executable?(candidate)
+      end
     end
 
     # Waits for the command to exit, for as long as its timeout allows — and,

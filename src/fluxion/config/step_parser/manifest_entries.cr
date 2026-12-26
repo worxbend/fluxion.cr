@@ -100,7 +100,8 @@ module Fluxion::Config
       end
       report_duplicates(context, ids_node.path, app_ids, "application")
       if removal?(context, spec)
-        return package_removal(context, spec, PackageManager::Flatpak, app_ids, name, description, probe)
+        return package_removal(context, spec, PackageManager::Flatpak, app_ids, name, description, probe,
+          flatpak_scope(context, spec))
       end
 
       FlatpakStep.new(
@@ -167,6 +168,11 @@ module Fluxion::Config
         context.error(packages_node.path, "must contain at least one item")
         return
       end
+
+      # Several versions of one candidate are several items; the same entry
+      # twice is one.
+      report_duplicates(context, packages_node.path, candidates.map(&.to_s), "candidate")
+      candidates = candidates.uniq(&.to_s)
 
       SdkmanPackagesStep.new(
         name, candidates,

@@ -1,0 +1,14 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-git-config-multiple-values
+spec:
+  steps:
+    - name: git
+      git-config:
+        scope: global
+        entries:
+          credential.helper: store
+          user.email: e2e@example.invalid
+          # Declared empty, and empty is what it then is.
+          core.pager: ""

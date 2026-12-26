@@ -1,0 +1,15 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-pacman-declared-dependency-is-kept
+spec:
+  steps:
+    # Declared: this profile wants the library for its own sake.
+    - name: wanted
+      pacman-packages: [fluxion-e2e-lib]
+    # And the one package that depended on it goes. `pacman -Rns` takes the
+    # dependencies nothing else needs with it.
+    - name: debloat
+      pacman-packages:
+        state: absent
+        packages: [fluxion-e2e-app]

@@ -1,7 +1,8 @@
 require "../spec_helper"
 
-private def removal(manager : Fluxion::PackageManager, packages : Array(String)) : Fluxion::PackageRemovalStep
-  Fluxion::PackageRemovalStep.new("debloat", manager, packages)
+private def removal(manager : Fluxion::PackageManager, packages : Array(String),
+                    scope : Fluxion::FlatpakScope = Fluxion::FlatpakScope::System) : Fluxion::PackageRemovalStep
+  Fluxion::PackageRemovalStep.new("debloat", manager, packages, scope: scope)
 end
 
 private def item_of(step : Fluxion::PackageRemovalStep, key : String) : Fluxion::StepItem
@@ -30,9 +31,26 @@ describe Fluxion::PackageRemovalStep do
     end
   end
 
-  it "uninstalls a flatpak without asking" do
+  it "removes a repository-qualified name by the name the local database has" do
+    removal(Fluxion::PackageManager::Pacman, %w[extra/tree]).removal_argv("extra/tree")
+      .should eq(%w[sudo pacman -Rns --noconfirm tree])
+  end
+
+  # Unscoped and unprivileged, the uninstall went to polkit for a system
+  # application — "Unable to connect to system bus" anywhere without an agent —
+  # and could not choose at all when the application was in both installations.
+  it "uninstalls a flatpak from the installation it names, the system one through sudo" do
     removal(Fluxion::PackageManager::Flatpak, %w[org.example.App]).removal_argv("org.example.App")
-      .should eq(%w[flatpak uninstall -y --noninteractive org.example.App])
+      .should eq(%w[sudo flatpak uninstall --system --noninteractive -y org.example.App])
+    removal(Fluxion::PackageManager::Flatpak, %w[org.example.App], Fluxion::FlatpakScope::User)
+      .removal_argv("org.example.App")
+      .should eq(%w[flatpak uninstall --user --noninteractive -y org.example.App])
+  end
+
+  it "fingerprints a user-scope removal apart from a system one" do
+    removal(Fluxion::PackageManager::Flatpak, %w[org.example.App]).items.map(&.fingerprint_tag).should eq(%w[absent])
+    removal(Fluxion::PackageManager::Flatpak, %w[org.example.App], Fluxion::FlatpakScope::User)
+      .items.map(&.fingerprint_tag).should eq(%w[absent-user])
   end
 end
 
@@ -40,7 +58,7 @@ describe Fluxion::Executor::PackageRemovalProbe do
   probe = Fluxion::Executor::PackageRemovalProbe.new
 
   it "is satisfied when pacman does not know the package" do
-    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 1)
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qq tree", 1)
 
     probe.probe(item_of(removal(Fluxion::PackageManager::Pacman, %w[tree]), "tree"), runner)
       .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
@@ -48,14 +66,14 @@ describe Fluxion::Executor::PackageRemovalProbe do
 
   # The status is what a converging apply prints as the skip reason.
   it "words a satisfied removal as absent, not as installed" do
-    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 1)
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qq tree", 1)
 
     probe.probe(item_of(removal(Fluxion::PackageManager::Pacman, %w[tree]), "tree"), runner)
       .to_s.should eq("already absent")
   end
 
   it "has work to do while the package is installed" do
-    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 0, "tree 2.2.1-1\n")
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qq tree", 0, "tree\n")
 
     probe.probe(item_of(removal(Fluxion::PackageManager::Pacman, %w[tree]), "tree"), runner)
       .should be_a(Fluxion::InstallationStatus::NotInstalled)
@@ -64,7 +82,7 @@ describe Fluxion::Executor::PackageRemovalProbe do
   it "does not claim absence it could not establish" do
     # Exit 127 from the query is not "not installed", and reading it as
     # satisfied would report a removal that never happened.
-    broken = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 127)
+    broken = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qq tree", 127)
     missing = Fluxion::Executor::FakeShellRunner.new
 
     item = item_of(removal(Fluxion::PackageManager::Pacman, %w[tree]), "tree")
@@ -72,29 +90,59 @@ describe Fluxion::Executor::PackageRemovalProbe do
     probe.probe(item, missing).should be_a(Fluxion::InstallationStatus::Unknown)
   end
 
-  it "reads the flatpak listing for an app" do
-    step = removal(Fluxion::PackageManager::Flatpak, %w[org.example.App org.example.Gone])
+  # `pacman -Q pulseaudio` answers "pipewire-pulse 1.4" on a machine where
+  # that package provides the name, and `pacman -R pulseaudio` then says
+  # "target not found" — on every apply, for a state that already holds.
+  it "is satisfied when only another package provides the name" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+      .on("pacman -Qq pulseaudio", 0, "pipewire-pulse\n")
+      .on("pacman -Qgq pulseaudio", Fluxion::ProcessResult.new(1, "error: group 'pulseaudio' was not found"))
+
+    probe.probe(item_of(removal(Fluxion::PackageManager::Pacman, %w[pulseaudio]), "pulseaudio"), runner)
+      .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+  end
+
+  it "has work to do while any member of a group is installed" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
+      .on("pacman -Qq xorg-apps", Fluxion::ProcessResult.new(1, "error: package 'xorg-apps' was not found"))
+      .on("pacman -Qgq xorg-apps", 0, "xorg-xrandr\n")
+
+    probe.probe(item_of(removal(Fluxion::PackageManager::Pacman, %w[xorg-apps]), "xorg-apps"), runner)
+      .should be_a(Fluxion::InstallationStatus::NotInstalled)
+  end
+
+  it "asks the local database for a repository-qualified name without the repository" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qq tree", 0, "tree\n")
+
+    probe.probe(item_of(removal(Fluxion::PackageManager::Pacman, %w[extra/tree]), "extra/tree"), runner)
+      .should be_a(Fluxion::InstallationStatus::NotInstalled)
+  end
+
+  it "reads the flatpak listing of the installation the step names" do
+    step = removal(Fluxion::PackageManager::Flatpak, %w[org.example.App org.example.Gone], Fluxion::FlatpakScope::User)
     runner = Fluxion::Executor::FakeShellRunner.new.available("flatpak")
-      .on("flatpak list", 0, "org.example.App\norg.freedesktop.Platform\n")
+      .on("flatpak list --user", 0, "org.example.App\norg.freedesktop.Platform\n")
 
     probe.probe(item_of(step, "org.example.App"), runner).should be_a(Fluxion::InstallationStatus::NotInstalled)
     probe.probe(item_of(step, "org.example.Gone"), runner).should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    runner.ran?("flatpak list --user --columns").should be_true
   end
 
   it "is the probe the registry picks for a removal, and only for one" do
     registry = Fluxion::Executor::ProbeRegistry.default
-    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 1)
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qq tree", 1)
 
     registry.probe(item_of(removal(Fluxion::PackageManager::Pacman, %w[tree]), "tree"), runner)
       .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
     package = Fluxion::StepItem.new("tools", "tree", Fluxion::ItemType::Package, package_manager: Fluxion::PackageManager::Pacman)
+    runner.on("pacman -Q tree", 1)
     registry.probe(package, runner).should be_a(Fluxion::InstallationStatus::NotInstalled)
   end
 end
 
 describe Fluxion::Executor::PackageRemovalExecutor do
   it "removes a package that is installed" do
-    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 0, "tree 2.2.1-1\n")
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qq tree", 0, "tree\n")
 
     run(removal(Fluxion::PackageManager::Pacman, %w[tree]), "tree", runner).should be_a(Fluxion::StepResult::Success)
     runner.ran?("sudo pacman -Rns --noconfirm tree").should be_true
@@ -103,7 +151,7 @@ describe Fluxion::Executor::PackageRemovalExecutor do
   it "runs nothing for a package that is already absent" do
     # pacman exits 1 with "target not found", which would fail the second
     # apply of a profile whose first apply did exactly what it asked.
-    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q tree", 1)
+    runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Qq tree", 1)
 
     result = run(removal(Fluxion::PackageManager::Pacman, %w[tree]), "tree", runner)
 
@@ -114,7 +162,7 @@ describe Fluxion::Executor::PackageRemovalExecutor do
 
   it "fails the item when pacman refuses, as it does for a package others depend on" do
     runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
-      .on("pacman -Q glibc", 0, "glibc 2.40-1\n")
+      .on("pacman -Qq glibc", 0, "glibc\n")
       .on("pacman -Rns", Fluxion::ProcessResult.new(1, "error: failed to prepare transaction (could not satisfy dependencies)"))
 
     result = run(removal(Fluxion::PackageManager::Pacman, %w[glibc]), "glibc", runner)
@@ -165,6 +213,7 @@ describe "state: absent in a profile" do
     result.errors.should be_empty
     %w[debloat aur-gone apps-gone].each { |name| result.step(name).should be_a(Fluxion::PackageRemovalStep) }
     result.step("apps-gone").as(Fluxion::PackageRemovalStep).package_manager.should eq(Fluxion::PackageManager::Flatpak)
+    result.step("apps-gone").as(Fluxion::PackageRemovalStep).scope.should eq(Fluxion::FlatpakScope::System)
     result.step("kept").should be_a(Fluxion::PackagesStep)
   end
 
@@ -210,6 +259,40 @@ describe "state: absent in a profile" do
 
     messages.should eq(["error spec.phases: step 'debloat' removes tree, which step 'tools' installs " \
                         "(a package is either present or absent; guard one of the steps with when)"])
+  end
+
+  it "sees through a repository prefix" do
+    messages = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS, distribution: "arch"), ProfileHelpers.arch_host).error_messages
+      - name: tools
+        kind: pacman-packages
+        spec:
+          packages: [extra/tree]
+      - name: debloat
+        kind: pacman-packages
+        spec:
+          state: absent
+          packages: [tree]
+      STEPS
+
+    messages.join.should contain("step 'debloat' removes tree, which step 'tools' installs")
+  end
+
+  it "keeps the two Flatpak installations apart" do
+    result = ProfileHelpers.parse(ProfileHelpers.manifest(<<-STEPS, distribution: "arch"), ProfileHelpers.arch_host)
+      - name: for-everyone
+        kind: flatpak-packages
+        spec:
+          apps: [org.example.App]
+      - name: not-mine
+        kind: flatpak-packages
+        spec:
+          state: absent
+          scope: user
+          apps: [org.example.App]
+      STEPS
+
+    result.errors.should be_empty
+    result.step("not-mine").as(Fluxion::PackageRemovalStep).scope.should eq(Fluxion::FlatpakScope::User)
   end
 
   it "allows it when a guard keeps the two apart on this host" do

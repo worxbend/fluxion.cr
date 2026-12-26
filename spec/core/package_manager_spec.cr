@@ -27,12 +27,6 @@ describe Fluxion::PackageManager do
     Fluxion::PackageManager::Dnf.query_argv("a/b").should eq(["rpm", "-q", "a/b"])
   end
 
-  it "refreshes, upgrades and installs in one pacman transaction" do
-    Fluxion::PackageManager::Pacman.sync_install_argv(%w[git curl])
-      .should eq(["sudo", "pacman", "-Syu", "--noconfirm", "--needed", "git", "curl"])
-    expect_raises(Fluxion::ExecutionError) { Fluxion::PackageManager::Apt.sync_install_argv(["git"]) }
-  end
-
   it "never refreshes pacman's databases without upgrading" do
     Fluxion::PackageManager::Pacman.supported_actions.each do |name|
       argv, _ = Fluxion::PackageManager::Pacman.action_argv(Fluxion::PackageAction.new(name))
@@ -128,7 +122,7 @@ describe Fluxion::ToolBackend do
     Fluxion::ToolBackend::Cargo.install_argv(pinned)
       .should eq(["cargo", "install", "--locked", "--version", "14.1.0", "ripgrep"])
     Fluxion::ToolBackend::Pipx.install_argv(pinned)
-      .should eq(["pipx", "install", "ripgrep==14.1.0"])
+      .should eq(["pipx", "install", "--force", "ripgrep==14.1.0"])
     Fluxion::ToolBackend::Snap.install_argv(pinned)
       .should eq(["sudo", "snap", "install", "ripgrep", "--channel", "14.1.0"])
   end

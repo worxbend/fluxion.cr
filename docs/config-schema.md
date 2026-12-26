@@ -779,10 +779,18 @@ Three things feed it:
    again whenever it changes; whatever it sets — exported or not — is exported
    to later steps. A file that fails or takes longer than ten seconds is
    ignored.
+
+   Sourcing a file runs it. That happens when Fluxion first asks the host
+   something — a probe, a `when` check, a command — so `apply`, `dry-run`,
+   `status`, `diff` and a probing `plan` see what the file sets, and
+   `validate`, `plan --no-probe`, `graph`, `list` and `lint`, which only read
+   the profile, source nothing.
 3. **The toolchain kinds' own files**: an `NVM` toolchain sources
    `~/.nvm/nvm.sh` and an `SDKMAN` one `~/.sdkman/bin/sdkman-init.sh`, so
-   `npm` and `mvn` are found once a version is installed. `postInstallEnvSource`
-   is the older spelling of one `exports.source` entry.
+   `npm` and `mvn` are found once a version is installed. `nvm.sh` is sourced
+   again when nvm's default alias or its set of installed versions changes,
+   so a Node installed by one step is on PATH for the next.
+   `postInstallEnvSource` is the older spelling of one `exports.source` entry.
 
 Exports are declared for the whole profile, not replayed step by step: a step
 that is skipped because its work is already done still leaves its directory on
@@ -1086,14 +1094,26 @@ it as recorded but no longer declared, and it stays installed. To have it
 gone, here and on every other machine the profile is applied to, name it in a
 `state: absent` step and leave it there.
 
-- Each package is asked about first (`pacman -Q`, `flatpak list`). One that is
-  not installed is left alone and reported `skipped: already absent`; applying
-  the profile again changes nothing.
+- Each package is asked about first. One that is not installed is left alone
+  and reported `skipped: already absent`; applying the profile again changes
+  nothing.
+- pacman is asked about the name exactly as `pacman -R` would take it: a
+  package of that name, or a group of that name with any member still
+  installed (the installed members are what is removed). A name that is only
+  *provided* by another package is absent already — `pulseaudio` on a machine
+  where `pipewire-pulse` stands in for it — and the provider is not touched;
+  name the provider to remove it. A repository prefix (`extra/nano`) is
+  ignored: the local database has no such thing.
 - An installed one is removed with `sudo pacman -Rns --noconfirm NAME` — the
-  package, the dependencies nothing else needs, and its config backups — or
-  `flatpak uninstall -y --noninteractive ID`. AUR packages are removed with
-  pacman too: once built they are ordinary pacman packages, and the helper is
-  not involved.
+  package, the dependencies nothing else needs, and its config backups. AUR
+  packages are removed with pacman too: once built they are ordinary pacman
+  packages, and the helper is not involved.
+- A Flatpak application is removed from one installation, named by `scope`
+  as on the installing kind: `system` (the default) runs
+  `sudo flatpak uninstall --system --noninteractive -y ID`, `user` runs
+  `flatpak uninstall --user --noninteractive -y ID`. Only that installation
+  is asked whether the application is there, so the user's copy can be
+  removed while the system's stays, or the other way round.
 - pacman refuses to remove a package another installed package depends on.
   That item then fails with pacman's message; Fluxion does not cascade.
 - `plan` lists the items as `remove NAME`, under a step of type
@@ -1101,7 +1121,9 @@ gone, here and on every other machine the profile is applied to, name it in a
   removal cannot be mistaken for an installation. `status` reports `absent`
   or `still installed`.
 - A package that one selected step installs and another removes is a
-  validation error: the two would undo each other on every apply. Steps a
+  validation error: the two would undo each other on every apply. `extra/tree`
+  and `tree` are the same package for this; a Flatpak application in the user
+  installation and the same one in the system installation are not. Steps a
   `when` leaves out on this machine are not compared, so a profile can install
   a package on one machine and remove it on another.
 - `actions` cannot be combined with `state: absent`, and the other package
@@ -1169,6 +1191,17 @@ and time are shown against the first package in it.
 
 #### pacman specifics
 
+**A declared package is an explicitly installed one.** pacman records why each
+package is on the machine: asked for by name, or pulled in as a dependency. A
+dependency nothing needs any more is an orphan, and `pacman -Rns` — what
+`state: absent` runs, and what `pacman -Rns $(pacman -Qdtq)` cleans up with —
+removes orphans. So a package listed under `pacman-packages` or `aur-packages`
+that is installed, but as a dependency, is not converged: `status` and `diff`
+show it as `drifted: installed as a dependency…`, and `apply` runs
+`pacman -D --asexplicit NAME` for it rather than installing it again. The
+reason is read from pacman's local database in `/var/lib/pacman/local`; with a
+`DBPath` elsewhere the check is not made.
+
 - **Installs are `pacman -S --needed --noconfirm`.** A package that is already
   current is left alone, so applying the same profile again reinstalls nothing
   and runs no hooks.
@@ -1178,15 +1211,35 @@ and time are shown against the first package in it.
   is; a qualified name is looked up under the package's own name.
 - **There is no `pacman -Sy` on its own.** Refreshing the databases without
   upgrading leaves the next install running against a system older than its
-  databases, which Arch does not support. The actions are all `pacman -Syu`,
-  and `system-update` does not accept `refreshOnly` for pacman.
-- **Stale databases are answered with one `pacman -Syu --needed <packages>`.**
-  When the install fails because the mirror no longer has a file the local
-  sync database names (`failed retrieving file … 404`), Fluxion says so and
-  runs the install again as refresh + upgrade + install in a single
-  transaction. That upgrades the whole system, which is the only supported way
-  to install anything at that point. To choose when the upgrade happens, put a
-  `system-update` step ahead of the packages.
+  databases, which Arch does not support. The actions are all the full
+  upgrade, and `system-update` does not accept `refreshOnly` for pacman.
+- **Every upgrade is keyrings first.** Wherever Fluxion refreshes and
+  upgrades — a `syu` action, the stale-database retry below, the sync after a
+  `pacman-repository` change, `system-update` — it runs the two commands
+  described under [`system-update`](#system-update): the installed keyring
+  packages with `pacman -Sy --needed`, then `pacman -Su`. On a host with no
+  keyring package from a configured repository it is one `pacman -Syu`.
+- **Stale databases are answered with refresh + upgrade + install.** When the
+  install fails because the mirror no longer has a file the local sync
+  database names (`failed retrieving file … 404`), Fluxion says so and runs
+  the install again as `pacman -Su --needed <packages>` behind the keyring
+  refresh (or one `pacman -Syu --needed <packages>`). That upgrades the whole
+  system, which is the only supported way to install anything at that point.
+  To choose when the upgrade happens, put a `system-update` step ahead of the
+  packages. `aur-helper` answers the same failure the same way for the
+  packages it installs with pacman.
+- **A failed upgrade stops every later pacman install of the run.** The
+  refresh can succeed and the upgrade after it fail — a file or package
+  conflict, a signature, a full disk. The system is then older than its
+  databases, and `pacman -S` from there is a partial upgrade. Fluxion asks
+  `pacman -Qu` after any upgrade of its own that failed; while that lists
+  something (packages held back with `IgnorePkg` do not count), every
+  `pacman-packages` and `aur-packages` item and the `aur-helper` step fail
+  with `not installing against databases newer than the system` instead of
+  installing, and nothing is installed one at a time behind a failed retry.
+  Get `sudo pacman -Syu` through and apply again. An upgrade that failed
+  before the databases moved (no network) leaves nothing pending and blocks
+  nothing.
 - **A prompt `--noconfirm` cannot answer fails the item at once.** pacman's
   stdin is closed, and `--noconfirm` answers a conflict ("Remove cronie?
   [y/N]") with no. The item fails with pacman's own explanation — which two
@@ -1235,6 +1288,8 @@ yay  -S --needed --noconfirm --answerclean None --answerdiff None --answeredit N
 - A package counts as installed when `pacman -Q NAME` knows it, whichever way
   it got there. That includes `-git` packages: Fluxion does not rebuild one
   because its upstream moved. Upgrading is the helper's job (`paru -Syu`).
+  One that pacman holds as a dependency is marked as explicitly installed —
+  see [pacman specifics](#pacman-specifics).
 
 **PKGBUILD review.** There is none during a run. Fluxion runs the helper
 unattended, with its input closed, so the review, diff and edit prompts are
@@ -1343,6 +1398,11 @@ Nothing is asked. Installing a second version of a candidate makes SDKMAN ask
 whether it should become the default; Fluxion answers yes, so of several
 versions of one candidate the last one listed ends up as `current`. A candidate
 that is already installed is left as it is.
+
+One step may list several versions of a candidate — `{candidate: java,
+version: "17.0.12-tem"}` and `{candidate: java, version: "21.0.4-tem"}` — and
+each is an item of its own, shown and recorded as `java@17.0.12-tem` and
+`java@21.0.4-tem`. A candidate listed once is the item `java`, pinned or not.
 
 Candidates have a built-in probe that reads SDKMAN's directory (`SDKMAN_DIR`,
 or `~/.sdkman` when it is unset, as `sdkman-init.sh` does): an unpinned
@@ -1478,7 +1538,9 @@ skipped on the record of that run. The record is of that item's own input: an
 inline body, the bytes of a local `script:` file, a remote script's `sha256`,
 the command or argv, and the item's `args`, `env`, `sudo`, `shell` and working
 directory. Editing any of them runs that item again on the next apply.
-Editing or adding a different item of the same step does not.
+Editing or adding a different item of the same step does not. A variable
+whose name marks it as a secret counts by name, so rotating a token does not
+run anything again.
 
 `creates` and `unless` are asked of the host before every run, and by
 `status`, `diff`, `plan` and `dry-run`: they are the item's probe. An item
@@ -1524,9 +1586,13 @@ environment it is started with, so the item's `env` is handed across explicitly,
 as `sudo env NAME=value … <interpreter> <script>`. Three consequences:
 
 - the script sees the declared variables and root's own `HOME`, not yours;
-- the values are masked in previews and output, but they are arguments of a
-  process for as long as it runs, visible in the process list — do not give a
-  secret to a `sudo` item if other users share the machine;
+- a variable that is a secret — `sensitive: true`, or a name that says so, like
+  `API_TOKEN` — is never an argument: its value would be in the process list
+  for as long as the script runs, and in sudo's log afterwards. Secrets are
+  written to a file only you and root can read, which root's shell sources
+  before it becomes the command, and which is removed when the command ends:
+  `sudo sh -c '…' fluxion-env <file> <interpreter> <script>`. The other
+  variables are arguments, visible to anyone who can list processes;
 - `unless:` is always evaluated as you, not as root, with the same `env`.
 
 #### Timeouts and failures
@@ -1662,6 +1728,12 @@ it `0644` — and a new file is created `0644`, owned by you where you can write
 and by `root:root` under a root-owned directory. The `0644` default does not
 depend on the umask, so the same profile writes the same file from any shell.
 
+A file sudo reads as policy — `/etc/sudoers`, or anything in
+`/etc/sudoers.d/` — is parsed by `visudo -cf` before it is written. Content
+visudo rejects fails the item and nothing is written: one syntax error in any
+of those files stops sudo from working at all, for you too. Give such a file
+`mode: "0440"`.
+
 Applying is a comparison first. A destination that already has the declared
 content, and the declared mode and ownership where they are named, is not
 opened for writing: same inode, same mtime. When only the mode or ownership is
@@ -1755,7 +1827,7 @@ plan and checks it against the filesystem:
 A probe sees presence, not versions: binaries from an older revision of a
 binstaller profile satisfy it. What covers that is the config digest. Fluxion
 hashes the referenced file's bytes — and, for binstaller, `only`, `skip`,
-`locked` and `lockFile` — into state when the step succeeds, and a step whose
+`locked`, `lockFile` and the lock file's bytes — into state when the step succeeds, and a step whose
 digest no longer matches its record runs again whatever the probe says. It
 never parses the file to decide what runs.
 
@@ -1940,9 +2012,17 @@ but useless group hides that.
 Every key must be `section.key`; a bare key is rejected here because
 `git config` would reject it too, and a config diagnostic is easier to read than
 a runtime failure. Each key is set individually and probed with
-`git config --get`, so `status` and `diff` report drift per key, with both
+`git config --get-all`, so `status` and `diff` report drift per key, with both
 values: `drifted: is old@example.com, want you@example.com`. `system` scope
 writes `/etc/gitconfig` and uses sudo.
+
+A key has the one value the profile gives it. It is written with
+`git config --replace-all`, so a key that had collected several values — a
+hand edit, a tool that appends to `credential.helper` or `safe.directory` —
+ends up with the declared one, and until then reads as
+`drifted: has 2 values (…)`. There is no way to declare a key with several
+values; write those with a `commands` step. An empty value (`core.pager: ""`)
+is a value, and is satisfied once git has it.
 
 `global` and `system` are read and written from `/`, not from the directory
 Fluxion was started in: git looks for a repository even for those scopes, and
@@ -2136,8 +2216,11 @@ The first names whichever keyring packages the host has installed
 `archlinuxarm-keyring`). On a system that has not been upgraded for a while,
 new packages are signed with keys the installed keyring does not hold yet, and
 a plain `pacman -Syu` stops at "signature is unknown trust" before it reaches
-the keyring package that would have fixed it. A host with none of them
-installed gets a single `pacman -Syu --noconfirm`.
+the keyring package that would have fixed it. Only a keyring package that a
+configured repository still carries is named (`pacman -Qqn`); a host with none
+gets a single `pacman -Syu --noconfirm`. If either command fails with
+upgrades left pending, the pacman and AUR installs later in the run are
+refused — see [pacman specifics](#pacman-specifics).
 
 `refreshOnly: true` is a validation error for pacman: a refresh without the
 upgrade is a partial upgrade. `distUpgrade` has no effect there, since
@@ -2232,7 +2315,12 @@ one on `PATH`, else the one rustup installs into `$CARGO_HOME/bin`
 gets an answer; with neither, the answer is unknown. The other backends have no built-in probe: their items
 run once and are then skipped on the record of that run (`status` shows them
 as applied, from state) unless the step has a `probeCommand`, which then
-answers for every package in the step.
+answers for every package in the step. The record includes the version pin:
+move `cowsay@5.0` to `cowsay@6.0` and that package is installed again at the
+new version (`pipx install --force` for pipx, which otherwise leaves an
+installed package alone). The exception is `snap`, where `snap install` does
+not move an installed snap to another channel: run `snap refresh --channel`
+yourself.
 
 ### `toolchain`
 
@@ -2580,15 +2668,25 @@ file copied to `/etc/pacman.conf.fluxion-backup` and the staged one renamed
 over it — one atomic rename, so pacman never reads a half-written file. If the
 check fails, `/etc/pacman.conf` is not touched.
 
-**Synchronising.** After adding or changing an enabled repository Fluxion runs
-`sudo pacman -Syu --noconfirm`: the new database has to be fetched before
+**Synchronising.** After adding or changing an enabled repository Fluxion
+refreshes and upgrades (`pacman -Syu`, keyrings first as `system-update` does
+it): the new database has to be fetched before
 anything can be installed from it, and refreshing without upgrading
 (`pacman -Sy`) would be a partial upgrade. If pacman cannot synchronise with
 the repository configured — an unreachable server, a signature it does not
 trust — the backup is put back and the step fails, because a repository pacman
 cannot use fails every later sync of every repository. If the sync succeeds
-and only the upgrade after it fails, the repository stays and the step fails
-with pacman's output. A step that had nothing to change runs no pacman at all.
+and only the upgrade after it fails, the repository stays, the step fails
+with pacman's output, and later pacman installs in the run are refused until
+the upgrade goes through. A step that had nothing to change runs no pacman at all.
+
+A section is not the whole of it: pacman can install nothing from a repository
+until it has fetched its database. A repository whose section is in place but
+which has no `<name>.db` under pacman's `sync` directory (`DBPath`, by default
+`/var/lib/pacman`) — a run was stopped, or its upgrade failed, between the two —
+shows in `status` as `drifted: configured, but pacman has no database for it
+yet`, and the next apply synchronises (`pacman -Syu`) without writing
+`pacman.conf` again.
 
 **`signingKey`** makes pacman trust the key the repository signs with, before
 the section is written. The 40-hex `fingerprint` is required. With `url`

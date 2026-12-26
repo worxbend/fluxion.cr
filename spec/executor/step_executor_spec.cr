@@ -92,11 +92,78 @@ describe "packages" do
     result = executor.execute(erase(step), executor.items(erase(step)).first, runner) { |line| lines << line }
 
     result.should be_a(Fluxion::StepResult::Success)
-    runner.argv.should eq([
+    runner.argv.reject { |argv| argv[1]? == "-Qqn" }.should eq([
       ["sudo", "pacman", "-S", "--needed", "--noconfirm", "tree"],
       ["sudo", "pacman", "-Syu", "--noconfirm", "--needed", "tree"],
     ])
     lines.any?(&.includes?("older than the mirrors")).should be_true
+  end
+
+  # Stale databases and an old keyring come together: the machine that was
+  # last synchronised months ago is the one whose keyring lacks the new keys.
+  it "refreshes the installed keyrings before that upgrade, as system-update does" do
+    stale = "warning: failed to retrieve some files\n"
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .on("pacman -S --needed", 1, stale)
+      .on("pacman -Qqn", 1, "archlinux-keyring\ncachyos-keyring\n")
+    step = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, ["tree"])
+
+    run_item(step, runner).should be_a(Fluxion::StepResult::Success)
+
+    runner.argv.last(2).should eq([
+      ["sudo", "pacman", "-Sy", "--needed", "--noconfirm", "archlinux-keyring", "cachyos-keyring"],
+      ["sudo", "pacman", "-Su", "--noconfirm", "--needed", "tree"],
+    ])
+  end
+
+  it "runs a syu action keyrings first, and previews it that way" do
+    step = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, ["tree"],
+      actions: [Fluxion::PackageAction.new("syu")])
+    runner = Fluxion::Executor::FakeShellRunner.new.on("pacman -Qqn", 0, "archlinux-keyring\n")
+
+    run_item(step, runner, "action[0]").should be_a(Fluxion::StepResult::Success)
+
+    runner.argv.last(2).should eq([
+      ["sudo", "pacman", "-Sy", "--needed", "--noconfirm", "archlinux-keyring"],
+      ["sudo", "pacman", "-Su", "--noconfirm"],
+    ])
+    executor = executor_for(step)
+    executor.commands(erase(step), executor.items(erase(step)).first).map(&.argv).should eq([
+      ["sudo", "pacman", "-Sy", "--needed", "--noconfirm", "<installed keyring packages>"],
+      ["sudo", "pacman", "-Su", "--noconfirm"],
+    ])
+  end
+
+  # The refresh half of -Syu worked, the upgrade half did not: installing the
+  # step's packages now would be against databases newer than the system.
+  it "installs nothing after a syu action that failed with upgrades left pending" do
+    step = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, ["tree"],
+      actions: [Fluxion::PackageAction.new("syu")])
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .on("pacman -Syu", 1, "error: failed to commit transaction (conflicting files)\n")
+      .on("pacman -Qu", 0, "glibc 2.40-1 -> 2.41-1\n")
+    executor = executor_for(step)
+    action, package = executor.items(erase(step))
+
+    executor.execute(erase(step), action, runner) { }.should be_a(Fluxion::StepResult::Failure)
+    refused = executor.execute(erase(step), package, runner) { }.should be_a(Fluxion::StepResult::Failure)
+
+    refused.error_message.should contain("not installing against databases newer than the system")
+    runner.ran?("pacman -S --needed").should be_false
+    executor.batch_command(erase(step), [package, package]).should be_nil
+  end
+
+  it "installs as usual after a syu action that failed before the databases moved" do
+    step = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, ["tree"],
+      actions: [Fluxion::PackageAction.new("syu")])
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .on("pacman -Syu", 1, "error: failed to synchronize all databases\n")
+      .on("pacman -Qu", 1)
+    executor = executor_for(step)
+    action, package = executor.items(erase(step))
+
+    executor.execute(erase(step), action, runner) { }.should be_a(Fluxion::StepResult::Failure)
+    executor.execute(erase(step), package, runner) { }.should be_a(Fluxion::StepResult::Success)
   end
 
   it "does not answer any other pacman failure with a system upgrade" do
@@ -179,7 +246,9 @@ end
 describe "git-config" do
   it "sets one key at a time so drift is reportable per key" do
     step = Fluxion::GitConfigStep.new("identity", {"user.email" => "me@example.test"})
-    argv_for(step).should eq([["git", "config", "--global", "user.email", "me@example.test"]])
+    # --replace-all: a key that had collected several values is otherwise
+    # refused by git, on every apply.
+    argv_for(step).should eq([["git", "config", "--global", "--replace-all", "user.email", "me@example.test"]])
   end
 
   it "escalates for system scope" do
@@ -492,6 +561,47 @@ describe "shell-reload" do
   end
 end
 
+describe Fluxion::Executor::PacmanUpgrades do
+  it "refuses nothing until an upgrade has failed" do
+    runner = Fluxion::Executor::FakeShellRunner.new.on("pacman -Qu", 0, "glibc 2.40-1 -> 2.41-1\n")
+
+    Fluxion::Executor::PacmanUpgrades.new.refusal(runner).should be_nil
+    runner.argv.should be_empty
+  end
+
+  it "does not count a package the user holds back" do
+    upgrades = Fluxion::Executor::PacmanUpgrades.new
+    runner = Fluxion::Executor::FakeShellRunner.new.on("pacman -Qu", 0, "linux 6.12.1-1 -> 6.12.4-1 [ignored]\n")
+
+    upgrades.failed(runner)
+
+    upgrades.standing?.should be_false
+  end
+
+  it "stands down once the upgrade has gone through" do
+    upgrades = Fluxion::Executor::PacmanUpgrades.new
+    runner = Fluxion::Executor::FakeShellRunner.new.on("pacman -Qu", 0, "glibc 2.40-1 -> 2.41-1\n")
+    upgrades.failed(runner)
+    upgrades.refusal(runner).should_not be_nil
+
+    runner.on("pacman -Qu", 1)
+
+    upgrades.refusal(runner).should be_nil
+    upgrades.standing?.should be_false
+  end
+
+  it "names only the keyrings a configured repository still carries" do
+    # One installed from a file is no target `pacman -S` can find.
+    runner = Fluxion::Executor::FakeShellRunner.new.on("pacman -Qqn", 1, "archlinux-keyring\nerror: package 'chaotic-keyring' was not found\n")
+
+    Fluxion::Executor::PacmanUpgrade.for_host(runner, 1.hour).map(&.argv).should eq([
+      ["sudo", "pacman", "-Sy", "--needed", "--noconfirm", "archlinux-keyring"],
+      ["sudo", "pacman", "-Su", "--noconfirm"],
+    ])
+    runner.argv.first.first(2).should eq(["pacman", "-Qqn"])
+  end
+end
+
 describe "system-update on pacman" do
   it "brings the installed keyrings up to date before upgrading anything else" do
     # On a system left alone for months the new packages are signed with keys
@@ -538,5 +648,68 @@ describe "system-update on pacman" do
 
   it "runs on every apply, whatever state says" do
     Fluxion::SystemUpdateStep.new("update", Fluxion::PackageManager::Pacman).repeats_every_apply?.should be_true
+  end
+end
+
+# pacman's local database, with one entry per package: name, version and
+# whether it is held as a dependency.
+private def with_pacman_database(entries : Array({String, String, Bool}), & : String ->)
+  directory = File.tempname("fluxion-pacman-local")
+  entries.each do |name, version, dependency|
+    Dir.mkdir_p(File.join(directory, "#{name}-#{version}"))
+    reason = dependency ? "%REASON%\n1\n\n" : ""
+    File.write(File.join(directory, "#{name}-#{version}", "desc"), "%NAME%\n#{name}\n\n%VERSION%\n#{version}\n\n#{reason}")
+  end
+  begin
+    yield directory
+  ensure
+    FileUtils.rm_rf(directory)
+  end
+end
+
+# A package the profile declares that arrived as somebody's dependency is an
+# orphan-to-be: `pacman -Rns` of the package that needed it takes it along.
+describe "a declared pacman package that is installed as a dependency" do
+  entries = [{"libfoo", "1.2-3", true}, {"libfoo-utils", "1.2-3", false}, {"git", "2.45.2-1", false}]
+
+  it "is told apart by name, from pacman's own record" do
+    with_pacman_database(entries) do |database|
+      reason = Fluxion::Executor::PacmanInstallReason
+      reason.dependency?("libfoo", database).should be_true
+      # Not by prefix: libfoo-utils-1.2-3 is another package.
+      reason.dependency?("libfoo-utils", database).should be_false
+      reason.dependency?("git", database).should be_false
+      reason.dependency?("absent", database).should be_false
+      reason.dependency?("libfoo", "/nonexistent/pacman/local").should be_false
+    end
+  end
+
+  it "reads as drift to the probe, with the reason" do
+    with_pacman_database(entries) do |database|
+      runner = Fluxion::Executor::FakeShellRunner.new.available("pacman").on("pacman -Q libfoo", 0, "libfoo 1.2-3\n")
+      step = Fluxion::PackagesStep.new("base", Fluxion::PackageManager::Pacman, ["libfoo", "extra/git"])
+      probe = Fluxion::Executor::PackageProbe.new(database)
+      statuses = Fluxion::Executor::PackagesExecutor.new.items(step).map { |item| probe.probe(item, runner) }
+
+      statuses[0].to_s.should contain("installed as a dependency")
+      statuses[1].should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+    end
+  end
+
+  it "is marked as explicitly installed instead of being installed again" do
+    with_pacman_database(entries) do |database|
+      step = Fluxion::PackagesStep.new("base", Fluxion::PackageManager::Pacman, ["extra/libfoo", "tree"])
+      executor = Fluxion::Executor::PackagesExecutor.new(Fluxion::Executor::PacmanUpgrades.new, database)
+      held, missing = executor.items(step)
+      runner = Fluxion::Executor::FakeShellRunner.new
+
+      # Not part of the one-transaction install, and previewed as what it is.
+      executor.batches?(step, held).should be_false
+      executor.batches?(step, missing).should be_true
+      executor.commands(step, held).map(&.argv).should eq([["sudo", "pacman", "-D", "--asexplicit", "libfoo"]])
+
+      executor.execute(step, held, runner) { }.should be_a(Fluxion::StepResult::Success)
+      runner.argv.should eq([["sudo", "pacman", "-D", "--asexplicit", "libfoo"]])
+    end
   end
 end

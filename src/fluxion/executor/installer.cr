@@ -119,9 +119,10 @@ module Fluxion::Executor
     # Writes text to a destination, honouring the same privilege split.
     def write(content : String, destination : String, mode : String = "0644",
               owner : String? = nil, group : String? = nil) : Nil
-      temporary = File.tempname("fluxion-write")
+      # Created exclusively, so the name cannot already be a link to a file
+      # the content would then be written through.
+      temporary = File.tempfile("fluxion-write", &.print(content)).path
       begin
-        File.write(temporary, content)
         File.chmod(temporary, mode.to_i(8))
 
         case privilege_for(destination)

@@ -133,6 +133,13 @@ module Fluxion::Executor
       ShellGuard.environment(item)
     end
 
+    # What root's shell is asked to do with a file of secrets: export what it
+    # assigns, drop the file's path from the arguments, and become the command.
+    SECRETS_HAND_OVER = %(set -a; . "$1"; set +a; shift; exec "$@")
+
+    # Stands in for the file's path where there is no file: in a preview.
+    SECRETS_PREVIEW = "<secret environment>"
+
     # The argv for an item, with its privilege applied.
     #
     # sudo resets the environment before it runs anything, so the variables a
@@ -141,22 +148,62 @@ module Fluxion::Executor
     # one way that survives the reset — `env NAME=value command`, with `env`
     # itself resolved by `Sudo` like any other privileged target.
     #
-    # `strict` resolves the command `env` will start to a trusted system path,
-    # because `env` would otherwise find it on PATH, and what runs as root must
-    # not be decided by PATH. It raises for a command that is not one, so the
-    # preview — which must be able to describe a shell an earlier step has yet
-    # to install — asks without it.
+    # Except a secret. As an argument its value was in the process list for
+    # every user of the machine for as long as the command ran, and in sudo's
+    # log — the journal, usually — for good. Naming it to sudo instead
+    # (`--preserve-env=NAME`) keeps it out of the process list and still puts
+    # `ENV=NAME=value` in the log. So secrets travel in a file only the user
+    # and root can read (`with_secrets`), which root's shell sources before
+    # it becomes the command; `secrets` is that file's path.
     #
-    # The values are masked in every preview and in the output, but they are
-    # arguments of a process for as long as it runs. A secret that must not be
-    # visible in the process list should not be given to a `sudo` item.
-    protected def privileged(item : ShellItemFields, argv : Array(String), strict : Bool) : Array(String)
+    # `strict` resolves the command that will be started to a trusted system
+    # path, because `env` and `exec` would otherwise find it on PATH, and what
+    # runs as root must not be decided by PATH. It raises for a command that
+    # is not one, so the preview — which must be able to describe a shell an
+    # earlier step has yet to install — asks without it.
+    protected def privileged(item : ShellItemFields, argv : Array(String), strict : Bool,
+                             secrets : String? = nil) : Array(String)
       return argv unless item.sudo?
       return ["sudo"] + argv if item.environment.empty? || argv.empty?
 
+      secret, plain = item.environment.partition(&.sensitive?)
       target = strict ? Sudo.resolve(argv.first) : argv.first
-      assignments = item.environment.map { |variable| "#{variable.name}=#{variable.value}" }
-      ["sudo", "env"] + assignments + [target] + argv[1..]
+      command = [target] + argv[1..]
+      unless plain.empty?
+        command = ["env"] + plain.map { |variable| "#{variable.name}=#{variable.value}" } + command
+      end
+      return ["sudo"] + command if secret.empty?
+
+      # `env` is no longer the word sudo is given, so nothing else resolves it.
+      command[0] = Sudo.resolve(command[0]) if strict
+      ["sudo", "sh", "-c", SECRETS_HAND_OVER, "fluxion-env", secrets || SECRETS_PREVIEW] + command
+    end
+
+    # Runs a block with the path of a file holding the item's secret
+    # variables, or with nil when it has none to hand across sudo.
+    #
+    # The file is `NAME='value'` lines, mode 0600, in a directory of its own
+    # that is created exclusively at 0700 and removed with the file when the
+    # block returns.
+    protected def with_secrets(item : ShellItemFields, & : String? -> T) : T forall T
+      secret = item.environment.select(&.sensitive?)
+      return yield nil if secret.empty? || !item.sudo?
+
+      directory = File.tempname("fluxion-env")
+      Dir.mkdir(directory, 0o700)
+      begin
+        path = File.join(directory, "env")
+        File.write(path, secret.join { |variable| "#{variable.name}=#{shell_quoted(variable.value)}\n" }, perm: 0o600)
+        yield path
+      ensure
+        FileUtils.rm_rf(directory) rescue nil
+      end
+    end
+
+    # Single quotes take everything literally but a single quote, which is
+    # closed over, escaped, and opened again.
+    private def shell_quoted(value : String) : String
+      "'#{value.gsub("'", "'\\''")}'"
     end
 
     # Runs the one command an item is, and says what it printed when it fails.
@@ -218,16 +265,18 @@ module Fluxion::Executor
       if skip = guard(command, runner)
         return skip
       end
-      run_item(item.key, command_for(command, strict: true), runner) { |line| sink.call(line) }
+      with_secrets(command) do |secrets|
+        run_item(item.key, command_for(command, strict: true, secrets: secrets), runner) { |line| sink.call(line) }
+      end
     end
 
     # One builder for the preview and the run, so they cannot describe
     # different things.
-    private def command_for(command : ShellCommandItem, strict : Bool) : Command
+    private def command_for(command : ShellCommandItem, strict : Bool, secrets : String? = nil) : Command
       unprivileged = command.sudo? ? command.command[1..] : command.command
 
       Command.new(
-        privileged(command, unprivileged, strict),
+        privileged(command, unprivileged, strict, secrets),
         env: environment(command),
         working_dir: command.working_dir,
         timeout: command.timeout,
@@ -280,8 +329,10 @@ module Fluxion::Executor
           return StepResult::Failure.new(item.key, "script not found: #{path}", 1)
         end
 
-        command = command_for(scripts, script, path, strict: true)
-        run_item(item.key, command, runner) { |line| sink.call(line) }
+        with_secrets(script) do |secrets|
+          command = command_for(scripts, script, path, strict: true, secrets: secrets)
+          run_item(item.key, command, runner) { |line| sink.call(line) }
+        end
       end
     rescue error : Error
       failure(item, error)
@@ -290,11 +341,11 @@ module Fluxion::Executor
     # One builder for the preview and the run, so they cannot describe
     # different things.
     private def command_for(step : ShellScriptStep, script : ShellScriptItem, path : String,
-                            strict : Bool) : Command
+                            strict : Bool, secrets : String? = nil) : Command
       argv = interpreter(step, script, path) + [path] + script.args
 
       Command.new(
-        privileged(script, argv, strict),
+        privileged(script, argv, strict, secrets),
         env: environment(script),
         working_dir: script.working_dir,
         timeout: script.timeout,

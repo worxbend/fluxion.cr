@@ -273,7 +273,8 @@ module Fluxion::Executor
     private def root : String
       @@root ||= begin
         directory = File.tempname("fluxion-tools")
-        Dir.mkdir_p(directory, 0o700)
+        # Exclusively: a directory already there would be somebody else's.
+        Dir.mkdir(directory, 0o700)
         at_exit { FileUtils.rm_rf(directory) rescue nil }
         directory
       end

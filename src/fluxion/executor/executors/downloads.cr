@@ -6,9 +6,13 @@ module Fluxion::Executor
   # installs it.
   module DownloadSupport
     # Runs a block with a private scratch directory that is always removed.
+    #
+    # `mkdir`, not `mkdir_p`: the second is content with a directory that is
+    # already there, and in /tmp that could be somebody else's. What is put
+    # here is run, some of it as root.
     protected def with_workspace(& : String -> T) : T forall T
       directory = File.tempname("fluxion")
-      Dir.mkdir_p(directory, 0o700)
+      Dir.mkdir(directory, 0o700)
       begin
         yield directory
       ensure

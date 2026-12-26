@@ -55,7 +55,11 @@ module Fluxion::Executor
       value = config.entries[key]?
       return [] of Command unless value
 
-      argv = ["git", "config", config.scope.flag, key, value]
+      # `--replace-all`: a key that already has several values — a hand edit,
+      # a tool that appended — makes a plain `git config key value` exit 5
+      # with "cannot overwrite multiple values with a single value", on every
+      # apply. One declared value means one value.
+      argv = ["git", "config", config.scope.flag, "--replace-all", key, value]
       argv.unshift("sudo") if config.scope.privileged?
       [Command.new(argv, working_dir: GitScope.working_dir(config.scope), timeout: TIMEOUT)]
     end

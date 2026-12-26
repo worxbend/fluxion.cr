@@ -1,0 +1,37 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-commands-start-like-a-shell-would
+spec:
+  steps:
+    - name: started
+      commands:
+        commands:
+          # `cd repo && ./script`: the path is relative to the item's
+          # directory, not to wherever fluxion was started.
+          - name: relative-to-its-directory
+            argv: ["./go.sh"]
+            workingDir: /tmp/e2e-tools
+            creates: /tmp/e2e-tools/relative.txt
+          # Found on the PATH the item declares.
+          - name: on-its-own-path
+            argv: [e2e-only-here]
+            env:
+              PATH: "/tmp/e2e-tools:/usr/bin:/bin"
+            creates: /tmp/e2e-tools/on-path.txt
+          # A command starts with the signal dispositions a shell would give
+          # it: `yes | head` ends with yes killed by SIGPIPE, quietly, not
+          # with a write error.
+          - name: default-signals
+            run: |
+              set -o pipefail
+              # The shell's own mask, by pid: awk ignores SIGPIPE itself.
+              ignored=$(grep '^SigIgn' "/proc/$$/status" | cut -f2)
+              yes | head -n1 >/dev/null
+              status=${PIPESTATUS[0]}
+              # Bit 13 of the mask is SIGPIPE.
+              if (( 0x$ignored & 0x1000 )); then pipe=ignored; else pipe=default; fi
+              printf 'sigpipe=%s yes=%s\n' "$pipe" "$status" > /tmp/e2e-tools/signals.txt
+            allowedExitCodes: [0, 141]
+            creates: /tmp/e2e-tools/signals.txt
+        probeCommand: "test -f /tmp/e2e-tools/relative.txt && test -f /tmp/e2e-tools/on-path.txt && test -f /tmp/e2e-tools/signals.txt"

@@ -154,6 +154,9 @@ spec:
                   - mkdir
                   - -p
                   - ${binDir}
+              # From a directory that is in no repository: git looks for one
+              # even for --global, and fails inside a checkout it cannot read.
+              # (`kind: git-config` does this for you.)
               - name: git-pull-policy
                 run:
                   - git
@@ -161,3 +164,4 @@ spec:
                   - --global
                   - pull.rebase
                   - "false"
+                cwd: /tmp

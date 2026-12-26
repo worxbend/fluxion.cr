@@ -26,6 +26,25 @@ module Fluxion::Executor
     def self.configured?(step : PacmanRepositoryStep, text : String) : Bool
       render(step, text) == text
     end
+
+    DEFAULT_DATABASE_PATH = "/var/lib/pacman"
+    DATABASE_PATH         = /^\s*DBPath\s*=\s*(\S.*?)\s*$/
+
+    # Whether pacman has ever fetched the repository's database.
+    #
+    # The section in pacman.conf is half of a configured repository. A run
+    # stopped after writing it, or whose upgrade then failed, leaves the
+    # section and no database, and `pacman -S` of anything in the repository
+    # answers "database file does not exist". Judged by the text alone that
+    # state read as done and was never repaired.
+    #
+    # Where there is no sync directory at all pacman has never synchronised
+    # with anything, and the question is not this repository's.
+    def self.synchronised?(step : PacmanRepositoryStep, text : String) : Bool
+      root = text.each_line.compact_map { |line| DATABASE_PATH.match(line).try(&.[1]) }.first? || DEFAULT_DATABASE_PATH
+      directory = File.join(root, "sync")
+      !Dir.exists?(directory) || File.exists?(File.join(directory, "#{step.repository}.db"))
+    end
   end
 
   # Whether pacman trusts a key: present in its keyring and valid there,
@@ -75,6 +94,9 @@ module Fluxion::Executor
     # the upgrade after it.
     SYNC_FAILED = "failed to synchronize"
 
+    def initialize(@upgrades : PacmanUpgrades = PacmanUpgrades.new)
+    end
+
     def supports?(step : Step) : Bool
       step.is_a?(PacmanRepositoryStep)
     end
@@ -104,13 +126,20 @@ module Fluxion::Executor
       if repository.enabled? && (key = repository.signing_key)
         trust(key, runner, sink)
       end
-      return StepResult::Success.new(item.key, Time.instant - started) if desired == current
+      if desired == current
+        done = !repository.enabled? || PacmanRepositoryState.synchronised?(repository, current)
+        return StepResult::Success.new(item.key, Time.instant - started) if done
+
+        # The section is there and its database is not. Nothing was written
+        # this time, so there is nothing of this run's to take back either.
+        return synchronise(repository, item, runner, started, sink, written: false)
+      end
 
       sink.call("writing #{repository.config}; the previous version is kept as #{backup_path(repository)}")
       replace_config(repository, desired, runner)
       return StepResult::Success.new(item.key, Time.instant - started) unless repository.enabled?
 
-      synchronise(repository, item, runner, started, sink)
+      synchronise(repository, item, runner, started, sink, written: true)
     rescue error : Error
       failure(item, error)
     end
@@ -123,16 +152,21 @@ module Fluxion::Executor
     # installing against databases newer than the system, which is the
     # partial upgrade Arch does not support; so the upgrade comes with it.
     private def synchronise(repository : PacmanRepositoryStep, item : StepItem, runner : ShellRunner,
-                            started : Time::Instant, sink : Proc(String, Nil)) : StepResult
+                            started : Time::Instant, sink : Proc(String, Nil), written : Bool) : StepResult
       sink.call("synchronising with the new repository and upgrading (pacman -Syu)")
-      result = runner.run(Command.new(PackageActionTable::PACMAN_SYU,
-        timeout: SystemUpdateStep::DEFAULT_TIMEOUT)) { |line| sink.call(line) }
-      return StepResult::Success.new(item.key, Time.instant - started) if result.success?
+      command, result = @upgrades.run(runner, SystemUpdateStep::DEFAULT_TIMEOUT) { |line| sink.call(line) }
+      return StepResult::Success.new(item.key, Time.instant - started) if command.success?(result.exit_code)
 
       unless result.stdout.downcase.includes?(SYNC_FAILED)
         return StepResult::Failure.new(item.key,
           "[#{repository.repository}] is configured, but the upgrade after it failed: #{result.detail}",
           result.exit_code, Time.instant - started)
+      end
+
+      unless written
+        return StepResult::Failure.new(item.key,
+          "pacman could not synchronise with [#{repository.repository}], which #{repository.config} " \
+          "already configures: #{result.detail}", result.exit_code, Time.instant - started)
       end
 
       # A repository pacman cannot reach or verify fails every later sync of
@@ -185,10 +219,10 @@ module Fluxion::Executor
     private def replace_config(repository : PacmanRepositoryStep, content : String, runner : ShellRunner) : Nil
       config = repository.config
       staged = config + STAGED_SUFFIX
-      temporary = File.tempname("fluxion-pacman-conf")
+      # Created exclusively: root copies this file over pacman.conf.
+      temporary = File.tempfile("fluxion-pacman-conf", &.print(content)).path
 
       begin
-        File.write(temporary, content)
         sudo!(runner, ["sudo", "install", "-m", "0644", "-o", "root", "-g", "root", "--", temporary, staged],
           "stage #{config}")
         validate(repository, staged, runner)

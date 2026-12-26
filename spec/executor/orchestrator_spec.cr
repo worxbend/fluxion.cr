@@ -729,12 +729,35 @@ describe Fluxion::Executor::Orchestrator do
       step = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, %w[git curl])
       summary, _, _ = run(profile([phase("base", [step] of Fluxion::Step)]), runner)
 
-      runner.argv.should eq([
+      runner.argv.reject { |argv| argv[1]? == "-Qqn" }.should eq([
         ["sudo", "pacman", "-S", "--needed", "--noconfirm", "git", "curl"],
         ["sudo", "pacman", "-Syu", "--noconfirm", "--needed", "git", "curl"],
       ])
       summary.succeeded.should eq(2)
       summary.failed.should eq(0)
+    end
+
+    # The retry refreshed the databases and then could not upgrade. One at a
+    # time, `pacman -S git` would now succeed — against a system older than
+    # its databases.
+    it "installs nothing one at a time when that retry failed with upgrades left pending" do
+      stale = "error: failed retrieving file 'git-2.52.0-1-x86_64.pkg.tar.zst' from mirror : error: 404\n"
+      runner = Fluxion::Executor::FakeShellRunner.new
+        .on("pacman -S --needed --noconfirm git curl", 1, stale)
+        .on("pacman -Syu", 1, "error: unresolvable package conflicts detected\n")
+        .on("pacman -Qu", 0, "glibc 2.40-1 -> 2.41-1\n")
+      tools = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Pacman, %w[git curl])
+      later = Fluxion::PackagesStep.new("later", Fluxion::PackageManager::Pacman, %w[jq])
+      summary, listener, _ = run(profile([phase("base", [tools, later] of Fluxion::Step)]), runner)
+
+      runner.argv.count(&.includes?("-S")).should eq(1)
+      summary.succeeded.should eq(0)
+      summary.failed.should eq(3)
+      failures = listener.results.compact_map(&.as?(Fluxion::StepResult::Failure)).uniq!(&.item)
+      failures.map(&.item).should eq(%w[git curl jq])
+      failures.all?(&.error_message.includes?("not installing against databases newer than the system")).should be_true
+      # What the upgrade said is quoted once, not once per package.
+      failures.count(&.error_message.includes?("unresolvable package conflicts detected")).should eq(1)
     end
 
     it "does not fall back to installing one at a time after the user cancelled the batch" do

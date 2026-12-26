@@ -363,7 +363,7 @@ describe "the words status and diff use" do
     with_state do |store|
       # tree is installed, bc is not, and the check fails.
       runner = Fluxion::Executor::FakeShellRunner.new.available("pacman")
-        .on("pacman -Q tree", 0, "tree 2.2.1-1\n").on("pacman -Q", 1).on("test -e /srv/ok", 1)
+        .on("pacman -Qq tree", 0, "tree\n").on("pacman -Q", 1).on("test -e /srv/ok", 1)
       deps = CliHelpers.offline_deps(runner, store: store)
 
       ProfileHelpers.with_profile(removal) do |path|

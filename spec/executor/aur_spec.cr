@@ -52,6 +52,8 @@ private class AurBuildRunner < Fluxion::Executor::FakeShellRunner
       destination = command.env["PKGDEST"]
       File.write(File.join(destination, "paru-bin-2.2.1-1-x86_64.pkg.tar.zst"), "")
       File.write(File.join(destination, "paru-bin-debug-2.2.1-1-x86_64.pkg.tar.zst"), "")
+      # What `BUILDENV=(... sign)` in makepkg.conf leaves beside the package.
+      File.write(File.join(destination, "paru-bin-2.2.1-1-x86_64.pkg.tar.zst.sig"), "")
     end
     result
   end
@@ -129,6 +131,34 @@ describe Fluxion::Executor::AurHelperExecutor do
       ["pacman", "-Si", "yay"],
       ["sudo", "pacman", "-S", "--needed", "--noconfirm", "yay"],
     ])
+  end
+
+  # `aur-helper` is often the first step of a profile, on a machine whose
+  # databases are days old: `pacman -Si paru` still answers from them, and
+  # the mirror no longer has the file they name.
+  it "answers stale databases the way a package step does" do
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .on("pacman -Si yay", 0)
+      .on("pacman -S --needed", 1, "error: failed retrieving file 'yay-12.5.0-1-x86_64.pkg.tar.zst' from mirror\n")
+
+    execute(Fluxion::AurHelperStep.new("helper", Fluxion::PackageManager::Yay), runner)
+      .should be_a(Fluxion::StepResult::Success)
+    runner.argv.last.should eq(["sudo", "pacman", "-Syu", "--noconfirm", "--needed", "yay"])
+  end
+
+  it "installs nothing with pacman while a failed system upgrade stands" do
+    upgrades = Fluxion::Executor::PacmanUpgrades.new
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .on("pacman -Si yay", 0)
+      .on("pacman -Qu", 0, "glibc 2.40-1 -> 2.41-1\n")
+    upgrades.failed(runner)
+    step = erase(Fluxion::AurHelperStep.new("helper", Fluxion::PackageManager::Yay))
+    executor = Fluxion::Executor::AurHelperExecutor.new(upgrades)
+
+    result = executor.execute(step, executor.items(step).first, runner) { }.should be_a(Fluxion::StepResult::Failure)
+
+    result.error_message.should contain("not installing against databases newer than the system")
+    runner.ran?("pacman -S ").should be_false
   end
 
   it "builds the -bin package from the AUR when no repository does" do

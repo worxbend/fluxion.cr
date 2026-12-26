@@ -342,6 +342,25 @@ describe "a command in its own process group" do
     result.stderr.should contain("Failed to start process")
   end
 
+  # `cd repo && ./install.sh`: whether it can start was asked of Fluxion's own
+  # directory and PATH, and the answer was no from anywhere but the repo.
+  it "starts a relative path from the command's own directory, and a name from its own PATH" do
+    directory = File.tempname("fluxion-relative")
+    Dir.mkdir_p(directory)
+    begin
+      File.write(File.join(directory, "go.sh"), "#!/bin/sh\necho started\n")
+      File.chmod(File.join(directory, "go.sh"), 0o755)
+      runner = Fluxion::Executor::SystemShellRunner.new(["/usr/bin/env"])
+
+      runner.run(command("./go.sh", working_dir: directory)).stdout.should eq("started\n")
+      runner.run(command("go.sh", env: {"PATH" => "#{directory}:/usr/bin:/bin"})).stdout.should eq("started\n")
+      runner.run(command("./go.sh")).exit_code.should eq(127)
+      runner.run(command("go.sh")).exit_code.should eq(127)
+    ensure
+      FileUtils.rm_rf(directory)
+    end
+  end
+
   it "does not group a privileged command" do
     # Its processes are root's: a new group would change nothing about who
     # may signal them, and would take sudo away from the terminal.

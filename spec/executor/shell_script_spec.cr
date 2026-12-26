@@ -19,6 +19,21 @@ private def run(step : Fluxion::ShellScriptStep,
   executor.execute(step, executor.items(step).first, runner) { }
 end
 
+# Reads the secrets file while the command "runs": it is gone afterwards.
+private class SecretsReadingRunner < Fluxion::Executor::FakeShellRunner
+  getter secrets : String?
+  getter mode : Int32?
+
+  def run(command : Fluxion::Executor::Command, &sink : String ->) : Fluxion::ProcessResult
+    if index = command.argv.index("fluxion-env")
+      path = command.argv[index + 1]
+      @secrets = File.read(path)
+      @mode = File.info(path).permissions.value.to_i
+    end
+    super(command, &sink)
+  end
+end
+
 describe Fluxion::Executor::ShellScriptExecutor do
   describe "interpreter selection" do
     it "uses the item's shell when it names one" do
@@ -172,7 +187,34 @@ describe Fluxion::Executor::ShellScriptExecutor do
         environment: [Fluxion::ShellEnvironmentVariable.new("API_TOKEN", "hunter2seekrit", true)])])
 
       argv_for(step).join(' ').should_not contain("hunter2seekrit")
-      argv_for(step).should contain("API_TOKEN=<redacted>")
+    end
+
+    # As an argument the value was in the process list while the script ran,
+    # and in sudo's log afterwards.
+    it "hands a secret over in a file instead of putting its value in the argv" do
+      step = script_step([Fluxion::ShellScriptItem.new(
+        name: "s", content: "echo hi\n", shell: Fluxion::ShellKind::Sh, sudo: true,
+        environment: [Fluxion::ShellEnvironmentVariable.new("MODE", "fast"),
+                      Fluxion::ShellEnvironmentVariable.new("API_TOKEN", "hunter2 'seekrit'", true)])])
+      executor = Fluxion::Executor::ShellScriptExecutor.new
+      hand_over = Fluxion::Executor::ShellItemSupport::SECRETS_HAND_OVER
+
+      executor.commands(step, executor.items(step).first).first.argv.should eq(
+        ["sudo", "sh", "-c", hand_over, "fluxion-env", "<secret environment>", "env", "MODE=fast", "sh", "<inline s>"])
+
+      runner = SecretsReadingRunner.new
+      run(step, runner).should be_a(Fluxion::StepResult::Success)
+
+      argv = runner.argv.first
+      argv.join(' ').should_not contain("hunter2")
+      argv.first(5).should eq(["sudo", "sh", "-c", hand_over, "fluxion-env"])
+      # Nothing root's shell is asked to start is left for PATH to decide.
+      argv[6..8].should eq([Fluxion::Executor::Sudo.resolve("env"), "MODE=fast", Fluxion::Executor::Sudo.resolve("sh")])
+      # What root's shell sources: quoted so the value is taken literally.
+      runner.secrets.should eq("API_TOKEN='hunter2 '\\''seekrit'\\'''\n")
+      runner.mode.should eq(0o600)
+      # Gone with the command.
+      File.exists?(argv[5]).should be_false
     end
 
     it "leaves an unprivileged script's environment out of its argv" do

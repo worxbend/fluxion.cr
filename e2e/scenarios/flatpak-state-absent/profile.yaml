@@ -1,0 +1,21 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-flatpak-state-absent
+spec:
+  steps:
+    # No scope named: the system installation, the same default the kind has
+    # when it installs. Removed through sudo — there is no polkit agent here,
+    # as there is none over ssh or on a console.
+    - name: not-for-everyone
+      flatpak-packages:
+        state: absent
+        apps: [org.fluxion.e2e.Hello]
+
+    # The system has this branch and the user does not. Asked of the user
+    # installation alone, there is nothing to remove.
+    - name: not-mine
+      flatpak-packages:
+        state: absent
+        scope: user
+        apps: [org.fluxion.e2e.Platform//2]

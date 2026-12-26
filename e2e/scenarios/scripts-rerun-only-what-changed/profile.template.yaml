@@ -1,0 +1,29 @@
+apiVersion: fluxion.dev/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-scripts-rerun-only-what-changed
+spec:
+  steps:
+    # One-offs: nothing to probe, so each runs once and is then skipped on
+    # the record of that run — until its own input changes.
+    - name: one-offs
+      shell-scripts:
+        scripts:
+          - name: first
+            shell: bash
+            content: |
+              echo "first v1" >> "$HOME/runs-first.txt"
+          - name: second
+            shell: bash
+            content: |
+              echo "second v1" >> "$HOME/runs-second.txt"
+          - name: local
+            script: local.sh
+            args: ["a"]
+    - name: named-commands
+      commands:
+        commands:
+          - name: alpha
+            run: 'echo "alpha v1" >> "$HOME/runs-alpha.txt"'
+          - name: beta
+            run: 'echo "beta v1" >> "$HOME/runs-beta.txt"'

@@ -49,8 +49,10 @@ Fluxion builds for a package manager are retried, and only on that manager's
 own lock message; a profile's own shell commands are never run twice.
 
 The lock message is matched as English text, so those commands run with
-`LC_ALL=C` whatever the session's locale is. A profile's own commands keep the
-locale they were started with.
+`LC_ALL=C` whatever the session's locale is. `paru` and `yay` get
+`LC_ALL=C.UTF-8` and `LANGUAGE=C` instead: they also build the packages, and
+a build that reads UTF-8 files must not be handed an ASCII locale. A
+profile's own commands keep the locale they were started with.
 
 pacman's lock is a file, `/var/lib/pacman/db.lck`, that an interrupted pacman
 leaves behind. When pacman reports the lock and no pacman, pamac, PackageKit,

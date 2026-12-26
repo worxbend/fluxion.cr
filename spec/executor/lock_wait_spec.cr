@@ -164,6 +164,18 @@ describe Fluxion::Executor::LockWaitingRunner do
     inner.commands[1].env.should eq({"DEBIAN_FRONTEND" => "noninteractive", "LC_ALL" => "C"})
   end
 
+  # paru runs makepkg, and so every build: English messages, but not an
+  # ASCII character set for a build that reads UTF-8 files.
+  it "keeps UTF-8 for an AUR helper, which also runs the builds" do
+    inner = Fluxion::Executor::FakeShellRunner.new
+    runner, _ = waiting(inner)
+
+    runner.run(Fluxion::Executor::Command.new(["paru", "-S", "--needed", "some-aur-package"]))
+    runner.run(Fluxion::Executor::Command.new(["yay", "-S", "--needed", "some-aur-package"]))
+
+    inner.commands.map(&.env).should eq([{"LC_ALL" => "C.UTF-8", "LANGUAGE" => "C"}] * 2)
+  end
+
   it "leaves the locale of a profile's own command alone" do
     inner = Fluxion::Executor::FakeShellRunner.new
     runner, _ = waiting(inner)

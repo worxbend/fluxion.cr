@@ -50,6 +50,12 @@ module Fluxion::Executor
       exit 127 if arguments.size < 2
 
       LibC.setpgid(0, 0)
+      # The Crystal runtime ignores SIGPIPE, and an ignored signal survives
+      # exec where a handler does not. Inherited, it turns the ordinary end
+      # of `yes | head -1` — the writer killed by the signal, quietly — into
+      # "write error: Broken pipe" and exit 1, which fails any script under
+      # `set -o pipefail` that runs fine from a shell.
+      Signal::PIPE.reset
       Process.exec(arguments[1], arguments[2..])
     rescue error : File::Error | RuntimeError
       STDERR.puts "Failed to start process: #{arguments[1]?}: #{error.message}"

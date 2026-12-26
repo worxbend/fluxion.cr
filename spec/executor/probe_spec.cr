@@ -408,6 +408,26 @@ describe Fluxion::Executor::GitConfigProbe do
       .to_s.should eq("drifted: is old@example.test, want me@example.test")
   end
 
+  # `--get` answers with the last value only, and the other one is still in
+  # effect for git.
+  it "reports a key with several values as drift, even when the last is the wanted one" do
+    runner = Fluxion::Executor::FakeShellRunner.new
+      .available("git")
+      .on("git config --global --get-all", 0, "old@example.test\nme@example.test\n")
+
+    Fluxion::Executor::GitConfigProbe.new
+      .probe(git_config_item("user.email", "me@example.test"), runner)
+      .to_s.should eq("drifted: has 2 values (old@example.test, me@example.test), want me@example.test")
+  end
+
+  it "is satisfied by an empty value when an empty value is what was declared" do
+    runner = Fluxion::Executor::FakeShellRunner.new.available("git").on("git config", 0, "\n")
+
+    Fluxion::Executor::GitConfigProbe.new
+      .probe(git_config_item("core.pager", ""), runner)
+      .should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+  end
+
   it "asks from / for the global scope" do
     runner = Fluxion::Executor::FakeShellRunner.new.available("git").on("git config", 1, "")
 
@@ -1012,6 +1032,32 @@ end
 # `sdkman-packages` had no probe, so `status` called every candidate unknown
 # and `--re-probe` ran `sdk install` for each one again.
 describe "sdkman-packages probe" do
+  # Keyed by the name alone, both versions were the first entry: 17 was asked
+  # about and installed twice, 21 never.
+  it "answers for each of several versions of one candidate in a step" do
+    with_sdkman_dir do |directory|
+      sdkman_candidate(directory, "java", ["17.0.12-tem"])
+      step = Fluxion::SdkmanPackagesStep.new("jvm", [
+        Fluxion::SdkmanCandidate.new("java", "17.0.12-tem"),
+        Fluxion::SdkmanCandidate.new("java", "21.0.4-tem"),
+        Fluxion::SdkmanCandidate.new("maven"),
+      ])
+      step.items.map(&.key).should eq(["java@17.0.12-tem", "java@21.0.4-tem", "maven"])
+      probe = Fluxion::Executor::SdkmanProbe.new
+      runner = Fluxion::Executor::FakeShellRunner.new
+      statuses = step.items.map do |ref|
+        probe.probe(Fluxion::StepItem.new("jvm", ref.key, Fluxion::ItemType::SdkmanPackage, ref.display, step: step), runner)
+      end
+
+      statuses[0].should be_a(Fluxion::InstallationStatus::InstalledByProbe)
+      statuses[1].should be_a(Fluxion::InstallationStatus::NotInstalled)
+
+      executor = Fluxion::Executor::SdkmanExecutor.new
+      executor.items(step).map { |item| executor.commands(step, item).first.argv.last(2) }
+        .should eq([["java", "17.0.12-tem"], ["java", "21.0.4-tem"], ["sdk-install", "maven"]])
+    end
+  end
+
   registry = Fluxion::Executor::ProbeRegistry.default
   runner = Fluxion::Executor::FakeShellRunner.new
 
@@ -1123,5 +1169,30 @@ describe Fluxion::Executor::PendingUpgradesProbe do
 
     Fluxion::Executor::ProbeRegistry.for_reports.probes.any?(&.supports?(item)).should be_true
     Fluxion::Executor::ProbeRegistry.default.probes.any?(&.supports?(item)).should be_false
+  end
+end
+
+describe Fluxion::Executor::ConfiguredProbeCommand do
+  step = Fluxion::ShellCommandStep.new("setup", [Fluxion::ShellCommandItem.shell("true")],
+    probe_command: "curl -fsS https://example.invalid/health")
+  item = Fluxion::StepItem.new("setup", "true", Fluxion::ItemType::ShellCommand, step: step)
+
+  it "takes a check that failed as the work being missing" do
+    runner = Fluxion::Executor::FakeShellRunner.new.on("curl", 22)
+
+    Fluxion::Executor::ConfiguredProbeCommand.new.probe(item, runner)
+      .should be_a(Fluxion::InstallationStatus::NotInstalled)
+  end
+
+  # A check that ran out of time has not answered, and "missing" would be
+  # reported as drift and run the step.
+  it "takes a check that ran out of time as no answer" do
+    timed_out = Fluxion::ProcessResult.new(Fluxion::Executor::SystemShellRunner::TIMEOUT_EXIT_CODE, "",
+      "timed out after 30s")
+    runner = Fluxion::Executor::FakeShellRunner.new.on("curl", timed_out)
+
+    status = Fluxion::Executor::ConfiguredProbeCommand.new.probe(item, runner)
+
+    status.as(Fluxion::InstallationStatus::Unknown).reason.should eq("probeCommand did not finish within 30s")
   end
 end

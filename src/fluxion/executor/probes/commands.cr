@@ -17,6 +17,8 @@ module Fluxion::Executor
   # The command belongs to the step, so its answer is the step's: every item
   # of the step is done, or none is.
   class ConfiguredProbeCommand < Probe
+    TIMEOUT = 30.seconds
+
     def supports?(item : StepItem) : Bool
       !item.step.try(&.probe_command).nil?
     end
@@ -29,8 +31,18 @@ module Fluxion::Executor
       command = item.step.try(&.probe_command)
       return InstallationStatus::Unknown.new(item.key, "no probeCommand configured") unless command
 
-      result = runner.run(Command.new(["/bin/bash", "-lc", command], timeout: 30.seconds))
-      result.success? ? InstallationStatus::InstalledByProbe.new(item.key) : InstallationStatus::NotInstalled.new(item.key)
+      result = runner.run(Command.new(["/bin/bash", "-lc", command], timeout: TIMEOUT))
+      return InstallationStatus::InstalledByProbe.new(item.key) if result.success?
+
+      # A check that ran out of time has not said the work is missing, and
+      # "not installed" would be reported as drift. The runner reports a
+      # timeout in `stderr`, which a finished process never fills.
+      if result.exit_code == SystemShellRunner::TIMEOUT_EXIT_CODE && !result.stderr.empty?
+        return InstallationStatus::Unknown.new(item.key,
+          "probeCommand did not finish within #{TIMEOUT.total_seconds.to_i}s")
+      end
+
+      InstallationStatus::NotInstalled.new(item.key)
     end
   end
 

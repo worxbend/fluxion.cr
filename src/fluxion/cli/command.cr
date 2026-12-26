@@ -193,7 +193,9 @@ module Fluxion::CLI
       profile = Config::Loader.load(announced_config_paths, deps.host_facts)
       # Here as well as in the orchestrator, so the probes `status` and `diff`
       # run see the directories the profile's steps export, as `apply` does.
-      Executor::RunEnvironment.declare(profile)
+      # Without sourcing: loading a profile runs nothing. The files it names
+      # are sourced when a command first asks the host something.
+      Executor::RunEnvironment.declare(profile, sourcing: false)
       profile
     rescue error : ValidationError
       raise Failure.configuration(error.message || "Config validation failed")

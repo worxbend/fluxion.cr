@@ -130,7 +130,7 @@ module Fluxion::Executor
     # The sha256 of what `url` serves. Downloaded under the same ceiling and
     # the same HTTPS-only rules as the run that will verify it.
     def digest(url : String) : String
-      path = File.tempname("fluxion-pin")
+      path = File.tempfile("fluxion-pin", &.itself).path
       begin
         Downloader.new(Downloader::MAX_SCRIPT_BYTES, @transport).download(url, path)
       ensure

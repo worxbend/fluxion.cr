@@ -88,8 +88,9 @@ module Fluxion
     #
     # Only what was set contributes, so an item that declares none of it
     # digests as it would without this. A sensitive variable contributes its
-    # name alone: state files get pasted into bug reports, and a digest over
-    # a short secret can be searched for the secret.
+    # name alone: a rotated token is not a reason to run a one-off again,
+    # state files get pasted into bug reports, and a digest over a short
+    # secret can be searched for the secret.
     def digest_inputs : Array(String)
       inputs = [] of String
       inputs << "sudo=true" if @sudo
@@ -279,42 +280,44 @@ module Fluxion
       item.shell || @shell
     end
 
-    # Inline bodies and remote `sha256` pins live in the profile but in no item
-    # key, so editing a body or re-pinning a URL would otherwise leave a
-    # completed phase looking unchanged and be skipped.
-    def content_digest : String?
-      Step.digest_of(@scripts.compact_map do |script|
-        digest = script.sha256
-        script.content.try { |body| "content=#{body}" } || digest.try { |sha| "sha256=#{sha.value}" }
-      end)
-    end
-
-    # Stands in for a script file that is not on disk, framed so that no
-    # file's contents can produce it.
+    # Stands in for a local script that is not on disk, framed so that no
+    # file's digest can produce it.
     MISSING_SCRIPT = "\0missing"
 
-    # One script: its body, wherever that lives, and what it is run with.
-    #
-    # A local `script:` file is read and its bytes hashed, the way a
-    # delegated tool's config is. The path alone said nothing: the file was
-    # edited, the record still matched, and the script was "already applied"
-    # until someone thought of `--force`.
-    def item_digest(key : String) : String?
-      script = @scripts.find { |candidate| candidate.name == key }
-      return unless script
+    # What decides the work is in no item key: an inline body, a remote
+    # `sha256` pin, the bytes of a local file, and how each is run. Every
+    # script's inputs, so that editing any of them changes the phase
+    # fingerprint.
+    def content_digest : String?
+      Step.digest_of(@scripts.flat_map { |script| inputs_of(script) })
+    end
 
+    # One script's own inputs: editing the second script of a step runs the
+    # second script again, not the one-off beside it.
+    def item_digest(key : String) : String?
+      @scripts.find { |script| script.name == key }.try { |script| Step.digest_of(inputs_of(script)) }
+    end
+
+    # A local `script:` is hashed by its bytes, like a delegated tool's
+    # config: it is the most common thing a migrated bootstrap repository
+    # consists of, and "I edited the script and apply said unchanged" is the
+    # failure this is here to prevent. The path alone said nothing. Its
+    # arguments, its interpreter and what it is run with (`digest_inputs`)
+    # are part of what running it means, so they count as well.
+    private def inputs_of(script : ShellScriptItem) : Array(String)
       inputs = [] of String
       script.content.try { |body| inputs << "content=#{body}" }
       script.sha256.try { |sha| inputs << "sha256=#{sha.value}" }
-      script.script.try { |path| inputs << "script=#{ShellScriptStep.file_bytes(path)}" }
+      script.script.try { |path| inputs << "script=#{file_digest(path)}" }
       script.args.each { |argument| inputs << "arg=#{argument}" }
       shell_for(script).try { |shell| inputs << "shell=#{shell.command}" }
-      Step.digest_of(inputs + script.digest_inputs)
+      inputs + script.digest_inputs
     end
 
-    protected def self.file_bytes(path : String) : String
-      File.file?(path) ? File.read(path) : MISSING_SCRIPT
-    rescue File::Error
+    private def file_digest(path : String) : String
+      return MISSING_SCRIPT unless File.file?(path)
+      Digest::SHA256.new.file(path).hexfinal
+    rescue File::Error | IO::Error
       MISSING_SCRIPT
     end
 
@@ -381,25 +384,23 @@ module Fluxion
     # boundary this file's header calls load-bearing while the name does not
     # move. Each element is inspected so the boundaries between them survive
     # the join.
+    #
+    # What a command is run with — as root, in another directory, with
+    # another value in its environment, under another shell — is part of
+    # what running it means, and counts the same way; a command that declares
+    # none of it digests exactly as it did before they counted.
     def content_digest : String?
-      Step.digest_of(@commands.compact_map do |command|
-        if argv = command.argv
-          next "argv=#{argv.map(&.inspect).join(' ')}"
-        end
-
-        executed = command.shell_command
-        next if executed.nil? || executed == command.name
-        "command=#{executed}"
-      end)
+      Step.digest_of(@commands.flat_map { |command| inputs_of(command) })
     end
 
-    # One command: what it runs, under the rules above, and what it is run
-    # with. A bare string that declares nothing else still has no digest —
-    # its key is the whole of it.
+    # One command's own inputs: editing the command behind one name runs that
+    # command again, not every one-off recorded beside it. A bare string that
+    # declares nothing else still has no digest — its key is the whole of it.
     def item_digest(key : String) : String?
-      command = @commands.find { |candidate| candidate.name == key }
-      return unless command
+      @commands.find { |command| command.name == key }.try { |command| Step.digest_of(inputs_of(command)) }
+    end
 
+    private def inputs_of(command : ShellCommandItem) : Array(String)
       inputs = [] of String
       if argv = command.argv
         inputs << "argv=#{argv.map(&.inspect).join(' ')}"
@@ -407,7 +408,7 @@ module Fluxion
         inputs << "command=#{executed}"
       end
       inputs << "shell=#{command.shell}" unless command.direct? || command.shell == DEFAULT_SHELL
-      Step.digest_of(inputs + command.digest_inputs)
+      inputs + command.digest_inputs
     end
 
     def requires_approval?(item_key : String) : Bool

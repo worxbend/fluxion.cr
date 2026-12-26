@@ -343,6 +343,18 @@ describe Fluxion::Executor::FileWriteExecutor do
     end
   end
 
+  # What is written there is parsed by visudo first: one syntax error in any
+  # of these files stops sudo for everyone.
+  it "knows which destinations sudo reads as policy" do
+    writer = Fluxion::Executor::FileWriter
+    writer.sudoers?("/etc/sudoers").should be_true
+    writer.sudoers?("/etc/sudoers.d/10-wheel").should be_true
+    writer.sudoers?("/etc/sudoers.d/../sudoers.d/10-wheel").should be_true
+    writer.sudoers?("/etc/sudoers.d/../motd").should be_false
+    writer.sudoers?("/etc/sudoers.conf").should be_false
+    writer.sudoers?("/home/me/etc/sudoers").should be_false
+  end
+
   it "replaces a root-owned destination by staging beside it and renaming" do
     # `install` straight onto the destination truncates and rewrites it, so a
     # reader could catch /etc/pacman.conf half-written. /etc is root's and

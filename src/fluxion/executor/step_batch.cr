@@ -42,14 +42,20 @@ module Fluxion::Executor
         started = Time.instant
         result = run_batch_command(step, item, command)
 
-        # One more attempt at the whole batch when the executor knows a
-        # command that gets past this particular failure. One at a time would
+        # One more attempt at the whole batch when the executor knows
+        # commands that get past this particular failure. One at a time would
         # only repeat it once per item.
         if !command.success?(result.exit_code) && !@cancellation.cancelled? &&
-           (recovery = executor.batch_recovery(step, members, result))
+           (recovery = executor.batch_recovery(step, members, result, @runner))
           @listener.on_event(ExecutionEvent.item_output(step.name, item.key, recovery.reason))
-          command = recovery.command
-          result = run_batch_command(step, item, command)
+          recovery.commands.each do |attempt|
+            command = attempt
+            result = run_batch_command(step, item, command)
+            break unless command.success?(result.exit_code)
+          end
+          unless command.success?(result.exit_code) || @cancellation.cancelled?
+            executor.batch_recovery_failed(step, result, @runner)
+          end
         end
 
         unless command.success?(result.exit_code)

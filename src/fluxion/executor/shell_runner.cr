@@ -181,47 +181,22 @@ module Fluxion::Executor
       # and nothing else; they are stopped through the process tree alone.
       launcher = Sudo.invocation?(command.argv) ? nil : @group_launcher
       if launcher && !startable?(command, argv.first)
-        return ProcessResult.new(127, "", "Failed to start process: #{argv.first}: not found or not executable",
-          Time.instant - started)
+        return start_failure(argv.first, "not found or not executable", started)
       end
-      spawned = launcher ? launcher + argv : argv
-
-      capture = BoundedCapture.new
-      sanitizer = Redaction::StreamingSanitizer.new(command.sensitive)
 
       reader, writer = IO.pipe
-
       @@starting += 1
       process = begin
-        Process.new(
-          spawned.first,
-          spawned[1..],
-          env: process_env(command),
-          # The parent's environment is inherited so package managers find
-          # their configuration; the command's own values overlay it.
-          clear_env: false,
-          chdir: command.working_dir,
-          input: Process::Redirect::Close,
-          output: writer,
-          # Merged into one stream: interleaving matters more for diagnosing a
-          # failure than knowing which descriptor a line came from.
-          error: writer,
-        )
+        launch(command, launcher ? launcher + argv : argv, writer)
       rescue error : File::Error | RuntimeError
         @@starting -= 1
         writer.close
         reader.close
-        return ProcessResult.new(127, "", "Failed to start process: #{argv.first}: #{error.message}",
-          Time.instant - started)
+        return start_failure(argv.first, error.message, started)
       end
-
       writer.close
 
-      # The block is captured in the signature rather than yielded through:
-      # the pump runs on its own fiber, and Crystal cannot forward a block
-      # across that boundary.
-      progress = Progress.new
-      pump = spawn_pump(reader, capture, sanitizer, sink, progress)
+      output = OutputCollector.new(reader, command.sensitive, sink)
       outcome = supervise(process, argv, command.timeout, grouped: !launcher.nil?)
 
       # Whatever the command installed is on PATH for the next one, and for
@@ -232,35 +207,39 @@ module Fluxion::Executor
       # holding the pipe is not reported as having taken the drain's time.
       elapsed = Time.instant - started
 
-      # The pump is allowed to reach the end of the stream before the reader is
-      # taken away from it. A process can exit with output still in the pipe the
-      # pump has not read yet; closing the reader at that point raises inside
-      # the pump and those bytes are lost, which is precisely the tail of the
-      # output a failure message exists to show.
-      unless drain(pump, progress, reader)
-        sink.call(TRUNCATED_DRAIN)
-        capture << TRUNCATED_DRAIN
-      end
+      result_for(outcome, output.finish, command.timeout, elapsed)
+    end
 
-      # Unconditional: reaching the end of the stream does not close the reader,
-      # so without this the read end of every command's pipe would leak. Closing
-      # twice on the path above is harmless, as closing a file descriptor that is
-      # already closed does nothing.
-      reader.close rescue nil
+    private def launch(command : Command, argv : Array(String), writer : IO::FileDescriptor) : Process
+      Process.new(
+        argv.first,
+        argv[1..],
+        env: process_env(command),
+        # The parent's environment is inherited so package managers find
+        # their configuration; the command's own values overlay it.
+        clear_env: false,
+        chdir: command.working_dir,
+        input: Process::Redirect::Close,
+        output: writer,
+        # Merged into one stream: interleaving matters more for diagnosing a
+        # failure than knowing which descriptor a line came from.
+        error: writer,
+      )
+    end
 
-      if trailing = sanitizer.finish.presence
-        sink.call(trailing)
-        capture << trailing
-      end
+    private def start_failure(executable : String, reason : String?, started : Time::Instant) : ProcessResult
+      ProcessResult.new(127, "", "Failed to start process: #{executable}: #{reason}", Time.instant - started)
+    end
 
+    private def result_for(outcome : Outcome, output : String, timeout : Time::Span,
+                           elapsed : Time::Span) : ProcessResult
       case outcome.ending
       in .exited?
-        ProcessResult.new(outcome.exit_code, capture.to_s, "", elapsed)
+        ProcessResult.new(outcome.exit_code, output, "", elapsed)
       in .timed_out?
-        ProcessResult.new(TIMEOUT_EXIT_CODE, capture.to_s,
-          timeout_message(command.timeout, outcome.survivors), elapsed)
+        ProcessResult.new(TIMEOUT_EXIT_CODE, output, timeout_message(timeout, outcome.survivors), elapsed)
       in .wanted_terminal?
-        ProcessResult.new(TERMINAL_EXIT_CODE, capture.to_s,
+        ProcessResult.new(TERMINAL_EXIT_CODE, output,
           left_running(WANTED_TERMINAL, outcome.survivors), elapsed)
       end
     end
@@ -277,85 +256,12 @@ module Fluxion::Executor
                       "`sudo: true` or set policy.requireSudo: true, so the password is asked for once, " \
                       "before the run starts."
 
-    # Waits for the pump to finish reading, for as long as it keeps making
-    # progress. Returns true when the stream ended on its own.
-    #
-    # Returns false when the reader had to be taken away instead: either the
-    # pump went quiet for `DRAIN_IDLE` with the pipe still held open by
-    # something that outlived the process, or it was still delivering when
-    # `DRAIN_LIMIT` ran out. Only the second of those loses anything, and the
-    # caller says so in the output.
-    private def drain(pump : Channel(Nil), progress : Progress, reader : IO) : Bool
-      deadline = Time.instant + DRAIN_LIMIT
-      truncated = false
-
-      loop do
-        delivered = progress.count
-
-        select
-        when pump.receive
-          return true
-        when timeout(DRAIN_IDLE)
-        end
-
-        break if progress.count == delivered
-
-        if Time.instant >= deadline
-          truncated = true
-          break
-        end
-      end
-
-      reader.close rescue nil
-      pump.receive
-      !truncated
-    end
-
-    # A line counter shared with the pump fiber, so the drain above can tell
-    # "still arriving" from "nothing more is coming". Fibers are cooperatively
-    # scheduled and neither side yields mid-increment, so a plain counter is
-    # enough; it never needs to be exact, only to change when work happens.
-    private class Progress
-      getter count = 0
-
-      def hit : Nil
-        @count += 1
-      end
-    end
-
     private def process_env(command : Command) : Hash(String, String)
       env = command.env.dup
       # Communicated through the environment as well as chdir, because a shell
       # started by the command reads PWD rather than asking the kernel.
       command.working_dir.try { |directory| env["PWD"] = directory }
       env
-    end
-
-    # Reads output on its own fiber so a process that writes more than a pipe
-    # buffer cannot deadlock against a parent waiting on exit.
-    private def spawn_pump(reader : IO, capture : BoundedCapture, sanitizer : Redaction::StreamingSanitizer,
-                           sink : Proc(String, Nil), progress : Progress) : Channel(Nil)
-      done = Channel(Nil).new
-
-      spawn do
-        reader.each_line do |raw|
-          progress.hit
-          line = raw.bytesize > MAX_LINE_BYTES ? TRUNCATED_LINE : sanitizer.line(raw)
-          next if line.empty?
-          capture << line
-          sink.call(line)
-        end
-      rescue IO::Error
-        # Most often the reader was closed to break this fiber out of a pipe
-        # that something outliving the command is still holding open. A genuine
-        # read error on the pipe, or one raised by the caller's own sink, lands
-        # here too; in every case whatever was read before it is still worth
-        # reporting, and the exit code is what decides the step's outcome.
-      ensure
-        done.send(nil)
-      end
-
-      done
     end
 
     # Waits for exit while the command is on record as running. Returns its
@@ -460,6 +366,102 @@ module Fluxion::Executor
       # lock with nothing to connect it to this one.
       "#{message}; still running and could not be stopped: " \
       "#{Text.singular_or_plural(survivors.size, "pid")} #{survivors.map(&.pid).join(", ")}"
+    end
+
+    # What one command writes, read on its own fiber so that a process writing
+    # more than a pipe buffer cannot deadlock against a parent waiting on exit.
+    private class OutputCollector
+      # Lines counted so far, so that `drain` can tell "still arriving" from
+      # "nothing more is coming". Fibers are cooperatively scheduled and neither
+      # side yields mid-increment, so a plain counter is enough; it never needs
+      # to be exact, only to change when work happens.
+      @delivered = 0
+
+      # The sink is taken as a proc rather than yielded to: the pump runs on its
+      # own fiber, and Crystal cannot forward a block across that boundary.
+      def initialize(@reader : IO::FileDescriptor, sensitive : Array(ShellEnvironmentVariable), @sink : Proc(String, Nil))
+        @capture = BoundedCapture.new
+        @sanitizer = Redaction::StreamingSanitizer.new(sensitive)
+        @done = Channel(Nil).new
+        spawn { pump }
+      end
+
+      # Call once the process is gone: collects what is left and returns the
+      # captured output.
+      def finish : String
+        # The pump is allowed to reach the end of the stream before the reader
+        # is taken away from it. A process can exit with output still in the
+        # pipe the pump has not read yet; closing the reader at that point
+        # raises inside the pump and those bytes are lost, which is precisely
+        # the tail of the output a failure message exists to show.
+        deliver(TRUNCATED_DRAIN) unless drain
+
+        # Unconditional: reaching the end of the stream does not close the
+        # reader, so without this the read end of every command's pipe would
+        # leak. Closing a second time does nothing.
+        @reader.close rescue nil
+
+        if trailing = @sanitizer.finish.presence
+          deliver(trailing)
+        end
+        @capture.to_s
+      end
+
+      private def deliver(line : String) : Nil
+        @sink.call(line)
+        @capture << line
+      end
+
+      private def pump : Nil
+        @reader.each_line do |raw|
+          @delivered += 1
+          line = raw.bytesize > MAX_LINE_BYTES ? TRUNCATED_LINE : @sanitizer.line(raw)
+          next if line.empty?
+          @capture << line
+          @sink.call(line)
+        end
+      rescue IO::Error
+        # Most often the reader was closed to break this fiber out of a pipe
+        # that something outliving the command is still holding open. A genuine
+        # read error on the pipe, or one raised by the caller's own sink, lands
+        # here too; in every case whatever was read before it is still worth
+        # reporting, and the exit code is what decides the step's outcome.
+      ensure
+        @done.send(nil)
+      end
+
+      # Waits for the pump to finish reading, for as long as it keeps making
+      # progress. Returns true when the stream ended on its own.
+      #
+      # Returns false when the reader had to be taken away while it was still
+      # delivering because `DRAIN_LIMIT` ran out — the one case that loses
+      # something. A pipe merely held open and quiet for `DRAIN_IDLE` by
+      # something that outlived the process is closed too, and returns true.
+      private def drain : Bool
+        deadline = Time.instant + DRAIN_LIMIT
+        truncated = false
+
+        loop do
+          seen = @delivered
+
+          select
+          when @done.receive
+            return true
+          when timeout(DRAIN_IDLE)
+          end
+
+          break if @delivered == seen
+
+          if Time.instant >= deadline
+            truncated = true
+            break
+          end
+        end
+
+        @reader.close rescue nil
+        @done.receive
+        !truncated
+      end
     end
 
     # Keeps the first and last of a stream, with a marker for what was dropped.

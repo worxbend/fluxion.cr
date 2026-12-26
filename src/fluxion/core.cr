@@ -22,7 +22,11 @@ require "./core/steps/aur"
 require "./core/steps/repositories"
 require "./core/steps/binaries"
 require "./core/steps/shell"
+require "./core/steps/control"
 require "./core/steps/system"
+require "./core/steps/git"
+require "./core/steps/systemd"
+require "./core/steps/file_writes"
 require "./core/phase"
 
 # The domain model: validated data describing what a profile asks for, with no

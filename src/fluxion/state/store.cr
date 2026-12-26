@@ -144,12 +144,24 @@ module Fluxion::State
     # whole step, or one migrated from the Java implementation, holds
     # something else and the item runs once more.
     def applied(item : StepItem) : ItemRecord?
-      record = find(item.step_name, item.key, item.item_type.json_name)
-      return unless record
+      outdated?(item) ? nil : recorded_for(item)
+    end
 
+    # Whether the item was applied from different input than it has now: a
+    # record exists, and the digest of what decides the item's work — see
+    # `Step#item_digest` — is no longer the one recorded with it. The one
+    # statement of that rule, for `apply` and for the reports alike.
+    def outdated?(item : StepItem) : Bool
       expected = item.content_digest
-      return if expected && record.checksum != expected
-      record
+      return false unless expected
+
+      record = recorded_for(item)
+      !record.nil? && record.checksum != expected
+    end
+
+    # The record of the item under any content, or nil.
+    def recorded_for(item : StepItem) : ItemRecord?
+      find(item.step_name, item.key, item.item_type.json_name)
     end
 
     def record(item : ItemRecord) : Nil

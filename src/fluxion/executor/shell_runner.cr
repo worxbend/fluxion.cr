@@ -22,6 +22,13 @@ module Fluxion::Executor
       !resolve_command(name).nil?
     end
 
+    # Why a `when` guard does not hold on `host` right now, or nil when it
+    # does (or there is none). Commands are looked up through this runner, so a
+    # guard on a tool sees what the run has installed so far.
+    def unmet_reason(condition : Condition?, host : HostFacts) : String?
+      condition.try(&.unmet_reason(host) { |command| command_exists?(command) })
+    end
+
     # Where the command would be found, or nil. Part of the seam so a caller
     # that needs the path gets it from the same place as the existence check,
     # rather than agreeing with a fake about one and the real host about the

@@ -97,9 +97,7 @@ module Fluxion::Executor
       return [] of String if options.approved? || options.read_only?
 
       host = @host || Host.facts
-      holds = ->(condition : Condition?) do
-        condition.nil? || condition.unmet_reason(host) { |command| @runner.command_exists?(command) }.nil?
-      end
+      holds = ->(condition : Condition?) { @runner.unmet_reason(condition, host).nil? }
       still_to_do = pending(options)
 
       steps = selected_phases(profile, options).select { |phase| holds.call(phase.condition) }.flat_map(&.steps)
@@ -336,7 +334,7 @@ module Fluxion::Executor
       # installed so far. The host facts in it were already checked when the
       # profile was loaded and cannot have changed since.
       private def unmet_reason(condition : Condition?) : String?
-        reason = condition.try(&.unmet_reason(@host) { |command| @runner.command_exists?(command) })
+        reason = @runner.unmet_reason(condition, @host)
         return unless reason
 
         # A preview installs nothing, so a tool an earlier step would have

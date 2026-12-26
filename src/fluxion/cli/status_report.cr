@@ -164,9 +164,7 @@ module Fluxion::CLI
     private def self.applies?(profile : Profile, step : Step, host : HostFacts,
                               runner : Executor::ShellRunner) : Bool
       phase = profile.phases.find(&.steps.includes?(step))
-      [phase.try(&.condition), step.condition].compact.all? do |condition|
-        condition.matches?(host) { |command| runner.command_exists?(command) }
-      end
+      [phase.try(&.condition), step.condition].all? { |condition| runner.unmet_reason(condition, host).nil? }
     end
 
     private def self.identity(step : String, key : String, type : String) : String
@@ -177,7 +175,7 @@ module Fluxion::CLI
 
     private def self.classify(item : StepItem, status : InstallationStatus,
                               document : State::Document, probeable : Bool) : Entry
-      recorded = document.find(item.step_name, item.key, item.item_type.json_name)
+      recorded = document.recorded_for(item)
 
       classification, detail, live = probeable ? probed(status, item, document) : unprobed(item, document)
 
@@ -186,7 +184,7 @@ module Fluxion::CLI
       # older binstaller config installed satisfy the probe, and are not what
       # the profile now asks for. Reporting on the probe alone called such a
       # profile in sync while `apply` was about to change the machine.
-      if outdated?(item, recorded)
+      if outdated?(item, document)
         classification = Classification::Missing
         detail = "declared content changed since it was applied"
         live = nil
@@ -218,17 +216,14 @@ module Fluxion::CLI
         classification, detail, recorded.try(&.version), live)
     end
 
-    # The rule of `Executor::Orchestrator::Recorder#outdated?`, with the two
-    # kinds of item `decide_skip` settles before it gets that far.
-    private def self.outdated?(item : StepItem, recorded : State::ItemRecord?) : Bool
+    # `State::Document#outdated?`, less the two kinds of item that
+    # `decide_skip` settles before it asks.
+    private def self.outdated?(item : StepItem, document : State::Document) : Bool
       step = item.step
-      return false unless step && recorded
+      return false unless step
       return false if item.item_type.package_action? || step.repeats_every_apply?
 
-      # The item's own digest, which is what a run records: the step-wide one
-      # differs from it for every kind that lists independent items.
-      expected = item.content_digest
-      !expected.nil? && recorded.checksum != expected
+      document.outdated?(item)
     end
 
     # The three outcomes a probe can report: where the host can be asked, the

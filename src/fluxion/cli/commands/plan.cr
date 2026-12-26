@@ -82,7 +82,7 @@ module Fluxion::CLI
       facts = deps.host_facts
       runner = deps.runner
       reason = ->(condition : Condition?) do
-        condition.try(&.unmet_reason(facts) { |command| runner.command_exists?(command) })
+        runner.unmet_reason(condition, facts)
       end
 
       profile.phases.each_with_object({} of String => String) do |phase, unmet|

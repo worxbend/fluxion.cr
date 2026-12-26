@@ -116,11 +116,7 @@ module Fluxion::Executor
       # Asked in every mode, unlike `recorded`. That one decides whether state
       # may stand in for a probe; this one is evidence a probe cannot have.
       def outdated?(item : StepItem) : Bool
-        expected = item.content_digest
-        return false unless expected
-
-        record = document.try(&.find(item.step_name, item.key, item.item_type.json_name))
-        !record.nil? && record.checksum != expected
+        document.try(&.outdated?(item)) || false
       end
 
       # Remembers the input an item was found already satisfied under: by its

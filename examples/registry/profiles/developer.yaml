@@ -1,4 +1,4 @@
-apiVersion: initkit.io/v1alpha1
+apiVersion: fluxion.dev/v1alpha1
 kind: WorkstationProfile
 metadata:
   name: developer

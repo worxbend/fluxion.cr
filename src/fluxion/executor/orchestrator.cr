@@ -82,6 +82,37 @@ module Fluxion::Executor
       phases
     end
 
+    # The items a run with these options would refuse for want of `--yes`,
+    # as `step/item`: those that declare `confirm` and still have work to do.
+    #
+    # Asked before the run so it can be refused whole. Found out on the way,
+    # the item failed where it stood — after everything ahead of it had been
+    # done, which for an item that needs a second look before it runs is the
+    # wrong moment to learn the run was never going to finish.
+    #
+    # A `when` that does not hold now leaves its step out, as the run would;
+    # should an earlier step make it hold, the item is still refused when the
+    # run reaches it.
+    def awaiting_approval(profile : Profile, options : RunOptions) : Array(String)
+      return [] of String if options.approved? || options.read_only?
+
+      host = @host || Host.facts
+      holds = ->(condition : Condition?) do
+        condition.nil? || condition.unmet_reason(host) { |command| @runner.command_exists?(command) }.nil?
+      end
+      still_to_do = pending(options)
+
+      steps = selected_phases(profile, options).select { |phase| holds.call(phase.condition) }.flat_map(&.steps)
+      steps.select { |step| holds.call(step.condition) }.flat_map do |step|
+        executor = @executors.for(step)
+        next [] of String unless executor
+
+        executor.items(step)
+          .select { |item| step.requires_approval?(item.key) && still_to_do.call(item) }
+          .map { |item| "#{step.name}/#{item.key}" }
+      end
+    end
+
     # Answers, before a run starts, whether that run would execute an item.
     #
     # The sudo preflight asks, so that a profile with nothing left to do as
@@ -104,7 +135,16 @@ module Fluxion::Executor
         if recorder.outdated?(item)
           true
         elsif @probes.probeable?(item)
-          !@probes.probe(item, @runner).installed?
+          status = @probes.probe(item, @runner)
+          if status.installed?
+            false
+          elsif State.answers_for?(status)
+            # Only root could look, and this is asked before there is a
+            # credential: the record answers, as it will in the run.
+            recorder.recorded(item).nil?
+          else
+            true
+          end
         else
           recorder.recorded(item).nil?
         end
@@ -166,8 +206,7 @@ module Fluxion::Executor
       # restricted with `--phase` or `--from-phase`: it finished what it was
       # asked for, which says nothing about the rest of the profile.
       private def finished_everything? : Bool
-        @summary.next_phase.nil? && @summary.ok? && !@cancellation.cancelled? &&
-          @options.only_phases.empty? && @options.from_phase.nil?
+        @summary.next_phase.nil? && @summary.ok? && !@cancellation.cancelled? && !@options.partial?
       end
 
       private def clear_resume_point : Nil
@@ -225,6 +264,12 @@ module Fluxion::Executor
             else
               @recorder.phase_completed(phase, fingerprint)
             end
+            # A preview says that the apply would stop here and carries on,
+            # as it does at an interrupt: stopping would leave every phase
+            # after this one undescribed, on the fresh machine where the
+            # preview matters most.
+            next if @options.read_only?
+
             @summary.logout_required = true
             stop_before_next(phases, phase)
             break
@@ -339,17 +384,22 @@ module Fluxion::Executor
         phase.steps.each do |step|
           return PhaseOutcome::Cancelled if @cancellation.cancelled?
 
+          # Before the interrupt branch: a checkpoint guarded on a tool —
+          # "log in again for the docker group", `when: {commandExists:
+          # docker}` — is not a checkpoint on a machine without it. Obeyed
+          # anyway, it stopped the run for nothing and was then on record as
+          # passed, so it did not stop the run the day docker arrived.
+          if reason = unmet_reason(step.condition)
+            skip_step(step, reason)
+            next
+          end
+
           if step.is_a?(InterruptStep)
             case checkpoint(step, failed || @phase_tolerated_failures)
             in Checkpoint::Passed  then next
             in Checkpoint::Stopped then return PhaseOutcome::Halted
             in Checkpoint::Refused then return PhaseOutcome::Failed
             end
-          end
-
-          if reason = unmet_reason(step.condition)
-            skip_step(step, reason)
-            next
           end
 
           step_failed = step_failed?(step)
@@ -391,7 +441,12 @@ module Fluxion::Executor
         # still owed (see `settle_logout`).
         policy = phase.restart_policy
         if policy.is_a?(RestartPolicy::PromptLogout) && (@phase_changed_host || @recorder.logout_owed?(phase))
-          @listener.on_event(ExecutionEvent.restart_required(phase.name, policy.message))
+          message = policy.message
+          if @options.read_only?
+            message += "\nAn apply stops after this phase and is run again after the logout; " \
+                       "the phases after it are previewed below."
+          end
+          @listener.on_event(ExecutionEvent.restart_required(phase.name, message))
           return PhaseOutcome::LogoutRequired
         end
 
@@ -436,8 +491,15 @@ module Fluxion::Executor
           return Checkpoint::Refused
         end
 
-        halt(step)
-        @recorder.checkpoint_reached(step)
+        # A failure tolerated in an earlier phase leaves the run failed (exit
+        # 5, not the checkpoint's own code), and whoever acts on that — fixes
+        # the package, runs again — has not been told to log out. The run
+        # still stops here: nothing behind a checkpoint may run before the
+        # stop it asked for. But it is only on record as passed when the run
+        # that reached it can say "stopped at the checkpoint, nothing wrong".
+        clean = @summary.ok?
+        halt(step, clean)
+        @recorder.checkpoint_reached(step) if clean
         Checkpoint::Stopped
       end
 
@@ -447,10 +509,16 @@ module Fluxion::Executor
         report_single_item(step.name, result)
       end
 
-      private def halt(step : InterruptStep) : Nil
+      private def halt(step : InterruptStep, clean : Bool) : Nil
+        # One line each: the instructions are a list of things to do, and
+        # run together after the message they read as one garbled sentence.
         message = String.build do |io|
           io << step.message
-          step.instructions.each { |instruction| io << ' ' << instruction }
+          step.instructions.each { |instruction| io << "\n- " << instruction }
+          unless clean
+            io << "\n(Something failed earlier in this run, so this checkpoint is not counted as passed: " \
+                  "the next run stops here once more.)"
+          end
         end
 
         report_single_item(step.name, StepResult::Paused.new(step.name, message, step.exit_code))
@@ -508,6 +576,10 @@ module Fluxion::Executor
         batch = plan_batch(step, item, executor, later)
 
         if @options.read_only?
+          if step.requires_approval?(item.key) && !@options.approved?
+            @listener.on_event(ExecutionEvent.item_output(step.name, item.key,
+              "declares `confirm`: an apply runs this only with --yes, and refuses to start without it"))
+          end
           preview = batch ? StepResult::DryRun.new(item.key, batch[0].preview) : preview_item(step, item, executor)
           @batch.cover(batch[1]) if batch
           return completed(step.name, item.key, preview)
@@ -609,12 +681,15 @@ module Fluxion::Executor
 
         if @probes.probeable?(item)
           status = probe(item)
-          if status.installed?
-            # So that the next edit has a record to be outdated against.
-            @recorder.item_adopted(item)
-            return status.to_s
+          return status.to_s if status.installed?
+          return unless State.answers_for?(status)
+
+          # The one probe state may answer for: it works, and only root could
+          # have looked. This run holds no sudo credential — nothing else in
+          # it needed one — so the item, run, could only fail to get one.
+          return @recorder.recorded(item).try do |record|
+            "already applied (recorded #{record.installed_at.to_s("%Y-%m-%d")}; #{status.as(InstallationStatus::Unknown).reason})"
           end
-          return
         end
 
         @recorder.recorded(item).try do |record|

@@ -1,9 +1,10 @@
 files="$HOME/.system-bootstrap/.files"
 
-# Every part the profile includes is in the plan, in dependency order.
+# Every part the profile includes is in the plan, in the order the parts are
+# listed: a phase runs where it is declared once what it depends on has run.
 phases="$(grep -oE '^\[(PHASE|SKIP)\] [a-z-]+' "$E2E_OUT/dry-run.out" | tr '\n' ' ')"
 equals "the phases, in the order they would run" "$phases" \
-  "[PHASE] system [PHASE] packages [PHASE] shell [PHASE] apps [SKIP] aur [PHASE] toolchains [PHASE] binaries [PHASE] fonts [PHASE] dotfiles [PHASE] dev-tools [PHASE] tmux [PHASE] session "
+  "[PHASE] system [PHASE] packages [SKIP] aur [PHASE] shell [PHASE] toolchains [PHASE] dev-tools [PHASE] binaries [PHASE] fonts [PHASE] apps [PHASE] dotfiles [PHASE] tmux [PHASE] session "
 
 # The delegated tools were asked for their own plans, from the checkout.
 output_contains dry-run "tools: 12"

@@ -1,0 +1,19 @@
+# A command somebody pauses from another shell and continues a moment later.
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-whole-workstation-paused
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: tools
+      steps:
+        - name: long-build
+          kind: commands
+          spec:
+            commands:
+              - name: paused-and-continued
+                # 3613 is only there for the scenario to find the process by.
+                run: 'bash -c "exec -a e2e-paused-build sleep 8" 3613; touch $HOME/e2e-workstation-resumed'

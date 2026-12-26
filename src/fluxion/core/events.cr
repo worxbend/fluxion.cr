@@ -166,6 +166,12 @@ module Fluxion
       "#{@step_name}/#{@key}"
     end
 
+    # What state records as the input this item was applied from; see
+    # `Step#item_digest`.
+    def content_digest : String?
+      @step.try(&.item_digest(@key))
+    end
+
     def to_s(io : IO) : Nil
       io << qualified_key
     end

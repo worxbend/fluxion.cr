@@ -16,6 +16,25 @@ module Fluxion::Executor
     abstract def supports?(item : StepItem) : Bool
     abstract def probe(item : StepItem, runner : ShellRunner) : InstallationStatus
 
+    # Whether this probe may use sudo to look at what only root can see.
+    #
+    # No, unless whoever built the registry says otherwise
+    # (`ProbeRegistry#privilege=`): a probe never asks for a password, and a
+    # `sudo -n` on an account that needs one fails and is logged by sudo as
+    # a failed attempt. Asked each time rather than held, so the one who
+    # knows — a run with a session, a report that can find out — is only
+    # consulted when a probe really does need root to look.
+    property privilege : -> Bool = -> { false }
+
+    def privileged? : Bool
+      @privilege.call
+    end
+
+    def privileged=(value : Bool) : Bool
+      @privilege = -> { value }
+      value
+    end
+
     # True when the answer describes the item's whole step rather than the
     # item itself, so every item of the step shares it. Such an answer is
     # settled once, when the step begins: asked again before each item, it
@@ -74,6 +93,7 @@ module Fluxion::Executor
         DotbotProbe.new,
         NerdFontsProbe.new,
         BinstallerProbe.new,
+        ShellGuardProbe.new,
         ConfiguredProbeCommand.new,
       ] of Probe)
     end
@@ -96,6 +116,23 @@ module Fluxion::Executor
     def <<(probe : Probe) : self
       @probes << probe
       self
+    end
+
+    # Says whether the probes may use sudo to look; see `Probe#privileged?`.
+    # `check` is asked at most once, and only if a probe needs to know.
+    def privilege=(check : -> Bool) : Nil
+      answer = nil.as(Bool?)
+      asked_once = -> do
+        known = answer
+        known = answer = check.call if known.nil?
+        known
+      end
+      @probes.each(&.privilege=(asked_once))
+    end
+
+    def privileged=(value : Bool) : Bool
+      @probes.each(&.privileged=(value))
+      value
     end
 
     def probe(item : StepItem, runner : ShellRunner) : InstallationStatus

@@ -82,6 +82,24 @@ module Fluxion
       !@confirm.nil?
     end
 
+    # What an item is run with, for `Step#item_digest`: the same command as
+    # root, in another directory or with another value in its environment is
+    # different work, and none of it is in the item's key.
+    #
+    # Only what was set contributes, so an item that declares none of it
+    # digests as it would without this. A sensitive variable contributes its
+    # name alone: state files get pasted into bug reports, and a digest over
+    # a short secret can be searched for the secret.
+    def digest_inputs : Array(String)
+      inputs = [] of String
+      inputs << "sudo=true" if @sudo
+      @working_dir.try { |directory| inputs << "workingDir=#{directory}" }
+      @environment.each do |variable|
+        inputs << (variable.sensitive? ? "env=#{variable.name}" : "env=#{variable.name}=#{variable.value}")
+      end
+      inputs
+    end
+
     # An empty `allowedExitCodes` means "only zero", not "any code". Both
     # including structs normalise through this in their constructor rather than
     # repeating the conditional.
@@ -271,6 +289,35 @@ module Fluxion
       end)
     end
 
+    # Stands in for a script file that is not on disk, framed so that no
+    # file's contents can produce it.
+    MISSING_SCRIPT = "\0missing"
+
+    # One script: its body, wherever that lives, and what it is run with.
+    #
+    # A local `script:` file is read and its bytes hashed, the way a
+    # delegated tool's config is. The path alone said nothing: the file was
+    # edited, the record still matched, and the script was "already applied"
+    # until someone thought of `--force`.
+    def item_digest(key : String) : String?
+      script = @scripts.find { |candidate| candidate.name == key }
+      return unless script
+
+      inputs = [] of String
+      script.content.try { |body| inputs << "content=#{body}" }
+      script.sha256.try { |sha| inputs << "sha256=#{sha.value}" }
+      script.script.try { |path| inputs << "script=#{ShellScriptStep.file_bytes(path)}" }
+      script.args.each { |argument| inputs << "arg=#{argument}" }
+      shell_for(script).try { |shell| inputs << "shell=#{shell.command}" }
+      Step.digest_of(inputs + script.digest_inputs)
+    end
+
+    protected def self.file_bytes(path : String) : String
+      File.file?(path) ? File.read(path) : MISSING_SCRIPT
+    rescue File::Error
+      MISSING_SCRIPT
+    end
+
     def summary : String
       Text.pluralize(@scripts.size, "script")
     end
@@ -344,6 +391,23 @@ module Fluxion
         next if executed.nil? || executed == command.name
         "command=#{executed}"
       end)
+    end
+
+    # One command: what it runs, under the rules above, and what it is run
+    # with. A bare string that declares nothing else still has no digest —
+    # its key is the whole of it.
+    def item_digest(key : String) : String?
+      command = @commands.find { |candidate| candidate.name == key }
+      return unless command
+
+      inputs = [] of String
+      if argv = command.argv
+        inputs << "argv=#{argv.map(&.inspect).join(' ')}"
+      elsif (executed = command.shell_command) && executed != command.name
+        inputs << "command=#{executed}"
+      end
+      inputs << "shell=#{command.shell}" unless command.direct? || command.shell == DEFAULT_SHELL
+      Step.digest_of(inputs + command.digest_inputs)
     end
 
     def requires_approval?(item_key : String) : Bool

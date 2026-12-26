@@ -140,6 +140,16 @@ module Fluxion
       Digest::SHA256.hexdigest(@actions.map(&.to_s).join('\0'))
     end
 
+    # Nothing: a package is its name, and whether it is installed is the
+    # probe's whole answer. The step's actions say nothing about any one
+    # package — they run exactly when one is going to be installed — so
+    # recording them beside each package called every package Fluxion had
+    # installed outdated the day an action was added, and sent all of them
+    # back through the package manager with a full upgrade in front.
+    def item_digest(key : String) : String?
+      nil
+    end
+
     def summary : String
       "#{@packages.size} #{@package_manager} #{Text.singular_or_plural(@packages.size, "package")}"
     end

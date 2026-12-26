@@ -1,0 +1,33 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-one-off-items
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: setup
+      steps:
+        # None of these can be probed and none is idempotent: every run of
+        # one appends a line, so the logs count the runs.
+        - name: one-offs
+          kind: commands
+          spec:
+            commands:
+              - name: first
+                run: "echo first >> $HOME/first.log"
+              - name: second
+                run: 'echo "second $E2E_MODE" >> $HOME/second.log'
+                env:
+                  E2E_MODE: a
+        - name: scripts
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: local
+                script: /home/tester/e2e-local.sh
+              - name: inline
+                shell: bash
+                content: |
+                  echo inline >> $HOME/inline.log

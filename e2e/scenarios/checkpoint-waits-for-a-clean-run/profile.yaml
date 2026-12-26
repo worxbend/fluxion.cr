@@ -1,0 +1,41 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-checkpoint-clean-run
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        # Tolerated: the phase carries on and nothing is blocked, but the
+        # run is a failed one (exit 5) until the marker is there.
+        - name: flaky-work
+          kind: commands
+          spec:
+            continueOnError: true
+            commands:
+              - name: needs-fixing
+                run: "test -f $HOME/fixed"
+            probeCommand: "test -f $HOME/fixed"
+    - name: session
+      steps:
+        # Guarded on a tool this machine does not have: not a checkpoint
+        # here, so it must neither stop the run nor be used up.
+        - name: relogin-for-a-missing-tool
+          kind: interrupt
+          when:
+            commandExists: fluxion-e2e-no-such-tool
+          spec:
+            message: "E2E: this checkpoint does not apply here."
+        - name: relogin
+          kind: interrupt
+          spec:
+            message: "E2E: log out and back in."
+        - name: after-checkpoint
+          kind: commands
+          spec:
+            commands:
+              - name: write-after
+                run: "touch $HOME/after.txt"

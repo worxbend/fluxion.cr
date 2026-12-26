@@ -151,6 +151,90 @@ describe Fluxion::Executor::RootRequirement do
     end
   end
 
+  describe ".shell_calls_sudo?" do
+    it "sees sudo however a script reaches it" do
+      # Each of these got no password prompt and was ended a few seconds in,
+      # for trying to ask on its own.
+      [
+        "sudo pacman -Sy",
+        %(bash -c "sudo pacman -Sy"),
+        "su - builder -c 'sudo make install'",
+        "/usr/bin/sudo touch /opt/x",
+        "SUDO=sudo\n$SUDO touch /opt/x",
+        "x=$(sudo cat /etc/shadow)",
+        "test -f /x||sudo touch /x",
+        "{ sudo true; }",
+        "! sudo -n true",
+      ].each do |text|
+        Fluxion::Executor::RootRequirement.shell_calls_sudo?(text).should be_true, "missed: #{text}"
+      end
+    end
+
+    it "counts the tools that call sudo for themselves" do
+      ["makepkg -si", "makepkg --noconfirm -si", "yay -S foo", "cd pkg && paru -S --noconfirm bar"].each do |text|
+        Fluxion::Executor::RootRequirement.shell_calls_sudo?(text).should be_true, "missed: #{text}"
+      end
+    end
+
+    it "does not take a longer word, or a comment line, for a call" do
+      [
+        "echo pseudo sudoku",
+        "cat /etc/sudoers.d/10-wheel",
+        "./configure --without-sudo-support",
+        "# sudo is not needed here\ntouch ~/x",
+        "  # was: sudo pacman -S foo\npacman -Q foo",
+        "makepkg --printsrcinfo",
+        "echo yayness paruresis",
+      ].each do |text|
+        Fluxion::Executor::RootRequirement.shell_calls_sudo?(text).should be_false, "false alarm: #{text}"
+      end
+    end
+  end
+
+  describe ".config_calls_sudo?" do
+    it "reads a delegated config as YAML: a sudo key, or shell that calls it" do
+      Fluxion::Executor::RootRequirement.config_calls_sudo?("symlinks:\n  - path: /usr/local/bin/x\n    sudo: true\n")
+        .should be_true
+      Fluxion::Executor::RootRequirement.config_calls_sudo?("- shell:\n    - [sudo systemctl enable docker, Docker]\n")
+        .should be_true
+    end
+
+    it "is not misled by a comment, a false, or a name" do
+      Fluxion::Executor::RootRequirement.config_calls_sudo?("# sudo: true would link into /usr/local\nlinks: {}\n")
+        .should be_false
+      Fluxion::Executor::RootRequirement.config_calls_sudo?("symlinks:\n  - path: ~/.local/bin/x\n    sudo: false\n")
+        .should be_false
+      Fluxion::Executor::RootRequirement.config_calls_sudo?("- link:\n    ~/.config/sudo-notes.md: notes.md\n")
+        .should be_false
+    end
+
+    it "falls back to reading text when the file is not YAML" do
+      Fluxion::Executor::RootRequirement.config_calls_sudo?("key: [unclosed\n  sudo: true\n").should be_true
+    end
+  end
+
+  describe "a file-writes item" do
+    file = ->(destination : String, owner : String?, backup : Bool) do
+      Fluxion::FileWriteItem.new("f", destination, content: "a=1", owner: owner, backup: backup)
+    end
+
+    it "needs root to be handed to another owner, wherever it lands" do
+      # Where the file goes was all that was asked, so this got no password
+      # prompt and failed on `sudo chown` in the middle of the run.
+      pending! "root hands files over without sudo" if Fluxion::Host.root?
+      destination = File.join(Dir.tempdir, "fluxion-root-requirement-owner.conf")
+
+      Fluxion::Executor::FileWriter.escalates?(file.call(destination, "root", false)).should be_true
+      Fluxion::Executor::FileWriter.escalates?(file.call(destination, nil, false)).should be_false
+      Fluxion::Executor::FileWriter.escalates?(file.call(destination, Fluxion::Host.effective_uid, false)).should be_false
+    end
+
+    it "needs root where the nearest existing directory cannot be written" do
+      pending! "root can write anywhere" if Fluxion::Host.root?
+      Fluxion::Executor::FileWriter.escalates?(file.call("/proc/fluxion/x.conf", nil, false)).should be_true
+    end
+  end
+
   it "names the steps that need root, and only those" do
     pending! "a root user can write anywhere, so nothing is out of reach" if Fluxion::Host.root?
 

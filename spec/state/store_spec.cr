@@ -83,6 +83,45 @@ describe Fluxion::State::Store do
     end
   end
 
+  describe "the lock a run holds" do
+    it "refuses a second holder, naming the first, and is free again once released" do
+      # Each writer saves the whole document from its own copy, so two of
+      # them lose each other's records.
+      with_store do |store|
+        held = store.lock("default")
+        error = expect_raises(Fluxion::State::Store::Busy, /Another fluxion is applying profile 'default'/) do
+          store.lock("default")
+        end
+        error.message.not_nil!.should contain("(pid #{Process.pid})")
+
+        held.release
+        store.lock("default").release
+      end
+    end
+
+    it "is per profile" do
+      with_store do |store|
+        store.locked("laptop") { store.lock("desktop").release }
+      end
+    end
+
+    it "is not what a state file is: the document beside it reads as before" do
+      with_store do |store|
+        store.locked("default") do
+          store.update("default", &.next_phase=("later"))
+        end
+        store.load("default").next_phase.should eq("later")
+        File.exists?(store.lock_path("default")).should be_true
+      end
+    end
+
+    it "does not refuse a run because the state directory cannot be written" do
+      # State cannot be saved there either, and the run says that itself.
+      store = Fluxion::State::Store.new("/proc/fluxion-no-such-directory")
+      store.lock("default").release
+    end
+  end
+
   describe "phase fingerprints" do
     it "treats a phase as complete only while its fingerprint matches" do
       with_store do |store|

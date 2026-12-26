@@ -69,6 +69,12 @@ set -e
 
 equals "tui, stopped twice: exit code" "$tui_exit" "130"
 equals "tui, stopped twice: the command is gone" "$(pgrep -a -x sleep | grep -E ' 3611$' || true)" ""
+# The screen that said "stopping" is gone; the ordinary one has to say what
+# happened, where the output is and how to carry on.
+cmd_ok "tui, stopped twice: says so after the screen closed" \
+  grep -a -q 'Stopped at your request; state was saved' "$E2E_OUT/tui.out"
+cmd_ok "tui, stopped twice: names the log" grep -a -q 'fluxion/runs/.*\.log' "$E2E_OUT/tui.out"
+cmd_ok "tui, stopped twice: says how to resume" grep -a -q 'Resume with:' "$E2E_OUT/tui.out"
 
 # --- and the machine is still one pacman can work on ---------------------------
 

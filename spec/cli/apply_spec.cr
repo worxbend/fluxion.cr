@@ -226,6 +226,108 @@ describe Fluxion::CLI::ApplyCommand do
     end
   end
 
+  describe "a sudo nothing foresaw" do
+    hidden = profile("hidden", <<-YAML)
+      - name: base
+        steps:
+          - name: sneaky
+            kind: commands
+            spec:
+              commands:
+                - name: assembled
+                  run: 'escalate=su; "${escalate}do" true'
+      YAML
+
+    it "says, when sudo then fails for want of a password, how to have it asked for up front" do
+      # Without a terminal sudo's own line is all there was: "a terminal is
+      # required", for a run that never offered to ask.
+      with_state do |store|
+        runner = Fluxion::Executor::FakeShellRunner.new
+          .on("escalate=su", 1, "sudo: a terminal is required to read the password\nsudo: a password is required\n")
+        result = invoke(["apply", "--no-tui"], hidden, store, runner)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::ExternalDependencyError)
+        result.stdout.should contain("Warning: sudo wanted a password in sneaky/assembled")
+        result.stdout.should contain("spec.policy.requireSudo: true")
+      end
+    end
+
+    it "says nothing of the kind about any other failure" do
+      with_state do |store|
+        runner = Fluxion::Executor::FakeShellRunner.new.on("escalate=su", 1, "sudo: unknown user builder\n")
+        result = invoke(["apply", "--no-tui"], hidden, store, runner)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::ExternalDependencyError)
+        result.stdout.should_not contain("sudo wanted a password")
+      end
+    end
+  end
+
+  describe "an item that declares `confirm`" do
+    guarded = profile("guarded", <<-YAML)
+      - name: base
+        steps:
+          - name: groundwork
+            kind: commands
+            spec:
+              commands: ["echo groundwork"]
+          - name: wipe
+            kind: commands
+            spec:
+              commands:
+                - name: wipe-scratch
+                  run: "echo wiped"
+                  confirm: true
+      - name: later
+        steps:
+          - name: tidy
+            kind: commands
+            spec:
+              commands: ["echo tidy"]
+      YAML
+
+    it "has the run refused before it starts when there is no --yes" do
+      # It ran `groundwork`, then failed at the item.
+      with_state do |store|
+        runner = Fluxion::Executor::FakeShellRunner.new
+        result = invoke(["apply", "--no-tui"], guarded, store, runner)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::InvalidInput)
+        result.stderr.should contain("wipe/wipe-scratch")
+        result.stderr.should contain("--yes")
+        result.stderr.should contain("Nothing was changed")
+        runner.ran?("echo groundwork").should be_false
+        store.exists?("guarded").should be_false
+      end
+    end
+
+    it "runs with --yes, and then has nothing left to approve" do
+      with_state do |store|
+        invoke(["apply", "--no-tui", "--yes"], guarded, store).exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+        invoke(["apply", "--no-tui"], guarded, store).exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+      end
+    end
+
+    it "does not stand in the way of a phase that holds none" do
+      with_state do |store|
+        runner = Fluxion::Executor::FakeShellRunner.new
+        result = invoke(["apply", "--no-tui", "--phase", "later"], guarded, store, runner)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+        runner.ran?("echo tidy").should be_true
+      end
+    end
+
+    it "is pointed out by a dry run, which needs no approval" do
+      with_state do |store|
+        result = invoke(["dry-run"], guarded, store)
+
+        result.exit_code.should eq(Fluxion::CLI::ExitCode::Success)
+        result.stdout.should contain("declares `confirm`: an apply runs this only with --yes")
+      end
+    end
+  end
+
   it "exits 2 for a --phase that names no phase" do
     with_state do |store|
       result = invoke(["apply", "--no-tui", "--phase", "nope"], ONE_OFF, store)
@@ -393,5 +495,34 @@ describe Fluxion::State::Store do
     ["a..b", "x/../y", ".hidden.", "ünïcödé", "a b"].each do |name|
       store.path(Fluxion::State::Store.name_for(name)).should end_with(".state.json")
     end
+  end
+end
+
+describe Fluxion::CLI::InterruptLadder do
+  it "stops after the item, then stops the command, then exits" do
+    ladder = Fluxion::CLI::InterruptLadder.new
+
+    ladder.press(first: true, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::StopAfterItem)
+    ladder.press(first: false, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::StopCommand)
+    ladder.press(first: false, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::Exit)
+  end
+
+  it "waits for the clean stop when the second press finds nothing to stop" do
+    # It exited on the spot: no summary, no resume hint, an unfinished log —
+    # for a run that was already on its way out.
+    ladder = Fluxion::CLI::InterruptLadder.new
+
+    ladder.press(first: true, running: false).should eq(Fluxion::CLI::InterruptLadder::Step::StopAfterItem)
+    ladder.press(first: false, running: false).should eq(Fluxion::CLI::InterruptLadder::Step::Wait)
+    ladder.press(first: false, running: false).should eq(Fluxion::CLI::InterruptLadder::Step::Exit)
+  end
+
+  it "still stops a command that started after the press that waited" do
+    ladder = Fluxion::CLI::InterruptLadder.new
+
+    ladder.press(first: true, running: false)
+    ladder.press(first: false, running: false).should eq(Fluxion::CLI::InterruptLadder::Step::Wait)
+    ladder.press(first: false, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::StopCommand)
+    ladder.press(first: false, running: true).should eq(Fluxion::CLI::InterruptLadder::Step::Exit)
   end
 end

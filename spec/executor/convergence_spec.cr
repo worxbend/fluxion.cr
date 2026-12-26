@@ -176,6 +176,268 @@ describe "Fluxion::Executor::Orchestrator convergence" do
     end
   end
 
+  describe "what state remembers beside an item" do
+    named = ->(pairs : Array({String, String})) do
+      items = pairs.map { |(name, line)| Fluxion::ShellCommandItem.new(name, line) }
+      Fluxion::ShellCommandStep.new("setup", items, continue_on_error: true)
+    end
+
+    it "is that item's own input: a one-off does not run again because a sibling was edited" do
+      # The digest used to cover the step, so `add-line` — `echo x >> file` —
+      # ran a second time when the command beside it had a typo fixed.
+      with_store do |store|
+        run(profile(named.call([{"add-line", "echo x >> log"}, {"other", "echo one"}])),
+          Fluxion::Executor::FakeShellRunner.new, store)
+
+        second = Fluxion::Executor::FakeShellRunner.new
+        summary, _ = run(profile(named.call([{"add-line", "echo x >> log"}, {"other", "echo two"}])), second, store)
+
+        second.ran?("echo x >> log").should be_false
+        second.ran?("echo two").should be_true
+        summary.succeeded.should eq(1)
+      end
+    end
+
+    it "is that item's own input: adding a command runs only the new one" do
+      with_store do |store|
+        run(profile(named.call([{"add-line", "echo x >> log"}])), Fluxion::Executor::FakeShellRunner.new, store)
+
+        second = Fluxion::Executor::FakeShellRunner.new
+        run(profile(named.call([{"add-line", "echo x >> log"}, {"new", "echo new"}])), second, store)
+
+        second.ran?("echo x >> log").should be_false
+        second.ran?("echo new").should be_true
+      end
+    end
+
+    it "covers what a command is run with, not only its text" do
+      plain = Fluxion::ShellCommandStep.new("setup", [Fluxion::ShellCommandItem.new("configure", "make install")])
+      as_root = Fluxion::ShellCommandStep.new("setup",
+        [Fluxion::ShellCommandItem.new("configure", "make install", sudo: true)])
+      elsewhere = Fluxion::ShellCommandStep.new("setup",
+        [Fluxion::ShellCommandItem.new("configure", "make install", working_dir: "/opt/src")])
+      with_env = ->(value : String) do
+        Fluxion::ShellCommandStep.new("setup", [Fluxion::ShellCommandItem.new("configure", "make install",
+          environment: [Fluxion::ShellEnvironmentVariable.new("PREFIX", value)])])
+      end
+
+      digests = [plain, as_root, elsewhere, with_env.call("/usr"), with_env.call("/usr/local")]
+        .map(&.item_digest("configure"))
+      digests.uniq.size.should eq(5)
+    end
+
+    it "leaves a secret's value out of the digest" do
+      secret = ->(value : String) do
+        Fluxion::ShellCommandStep.new("setup", [Fluxion::ShellCommandItem.new("login", "tool login",
+          environment: [Fluxion::ShellEnvironmentVariable.new("API_TOKEN", value, sensitive: true)])])
+      end
+
+      secret.call("one").item_digest("login").should eq(secret.call("two").item_digest("login"))
+    end
+
+    it "gives a bare command, whose key is all of it, no digest" do
+      commands("setup", "echo hello").item_digest("echo hello").should be_nil
+    end
+
+    it "runs a local script again once its file is edited" do
+      # The path was all that was hashed, so the edit was "already applied"
+      # until someone thought of --force.
+      with_store do |store|
+        path = File.tempname("fluxion-script", ".sh")
+        begin
+          File.write(path, "echo one\n")
+          subject = profile(Fluxion::ShellScriptStep.new("scripts",
+            [Fluxion::ShellScriptItem.new("local", script: path)], continue_on_error: true))
+          run(subject, Fluxion::Executor::FakeShellRunner.new, store)
+
+          unchanged = Fluxion::Executor::FakeShellRunner.new
+          run(subject, unchanged, store)
+          unchanged.ran?(path).should be_false
+
+          File.write(path, "echo two\n")
+          edited = Fluxion::Executor::FakeShellRunner.new
+          run(subject, edited, store)
+          edited.ran?(path).should be_true
+        ensure
+          File.delete?(path)
+        end
+      end
+    end
+
+    it "digests a script's arguments, and a script file that is not there" do
+      script = ->(args : Array(String)) do
+        Fluxion::ShellScriptStep.new("scripts", [Fluxion::ShellScriptItem.new("local", script: "/nope/absent.sh", args: args)])
+      end
+
+      script.call(["a"]).item_digest("local").should_not be_nil
+      script.call(["a"]).item_digest("local").should_not eq(script.call(["b"]).item_digest("local"))
+    end
+
+    it "does not call the packages Fluxion installed outdated when their step gains an action" do
+      # The step's actions were recorded beside every package, so adding one
+      # sent all of them back through the package manager, a full upgrade in
+      # front, on a machine where nothing was missing.
+      with_store do |store|
+        run(profile(packages("tools", "git", "curl")), host(["git", "curl"]), store)
+
+        with_action = Fluxion::PackagesStep.new("tools", Fluxion::PackageManager::Dnf, ["git", "curl"],
+          actions: [Fluxion::PackageAction.new("upgrade")], continue_on_error: true)
+        converged = host
+        summary, _ = run(profile(with_action), converged, store)
+
+        converged.ran?("dnf upgrade").should be_false
+        converged.ran?("install").should be_false
+        summary.succeeded.should eq(0)
+      end
+    end
+
+    it "is brought up to date when the item's own executor finds nothing to do" do
+      # An outdated item is sent past its probe to the executor. When that
+      # answered "already there", the record kept the old digest and the item
+      # stayed outdated: every dry run listed it as about to run, for good.
+      with_store do |store|
+        marker = File.tempname("fluxion-creates")
+        File.touch(marker)
+        guarded = ->(line : String) do
+          profile(Fluxion::ShellCommandStep.new("setup",
+            [Fluxion::ShellCommandItem.new("configure", line, creates: marker)], continue_on_error: true))
+        end
+        begin
+          run(guarded.call("echo one"), Fluxion::Executor::FakeShellRunner.new, store)
+          first = store.load("default").items.first.checksum
+
+          run(guarded.call("echo two"), Fluxion::Executor::FakeShellRunner.new, store)
+          store.load("default").items.first.checksum.should_not eq(first)
+
+          preview = Fluxion::Executor::FakeShellRunner.new
+          summary, _ = run(guarded.call("echo two"), preview, store, options(dry_run: true))
+          summary.dry_run.should eq(0)
+        ensure
+          File.delete?(marker)
+        end
+      end
+    end
+  end
+
+  describe "a command's own creates / unless" do
+    guarded = ->(creates : String?, unless_command : String?) do
+      profile(Fluxion::ShellCommandStep.new("setup",
+        [Fluxion::ShellCommandItem.new("configure", "make install", creates: creates, unless_command: unless_command)],
+        continue_on_error: true))
+    end
+
+    it "is asked before the item runs, so a machine set up by hand has nothing to do" do
+      marker = File.tempname("fluxion-creates")
+      File.touch(marker)
+      begin
+        with_store do |store|
+          runner = Fluxion::Executor::FakeShellRunner.new
+          summary, listener = run(guarded.call(marker, nil), runner, store, options(dry_run: true))
+
+          summary.dry_run.should eq(0)
+          listener.results.first.as(Fluxion::StepResult::Skipped).reason.should eq("#{marker} already exists")
+        end
+      ensure
+        File.delete?(marker)
+      end
+    end
+
+    it "is the whole answer: the item runs again when what it guards on is gone, whatever state says" do
+      with_store do |store|
+        subject = guarded.call("/nope/never-created", nil)
+        run(subject, Fluxion::Executor::FakeShellRunner.new, store)
+
+        second = Fluxion::Executor::FakeShellRunner.new
+        run(subject, second, store)
+        second.ran?("make install").should be_true
+      end
+    end
+
+    it "asks an `unless` through the runner" do
+      runner = Fluxion::Executor::FakeShellRunner.new
+      summary, listener = run(guarded.call(nil, "test -d /opt/tool"), runner)
+
+      runner.ran?("test -d /opt/tool").should be_true
+      runner.ran?("make install").should be_false
+      summary.skipped.should eq(1)
+      listener.results.first.as(Fluxion::StepResult::Skipped).reason.should eq("unless guard matched")
+    end
+
+    it "runs the item when the `unless` does not hold" do
+      runner = Fluxion::Executor::FakeShellRunner.new.on("test -d /opt/tool", 1)
+      run(guarded.call(nil, "test -d /opt/tool"), runner)
+
+      runner.ran?("make install").should be_true
+    end
+
+    it "steps aside for the step's own probeCommand" do
+      step = Fluxion::ShellCommandStep.new("setup",
+        [Fluxion::ShellCommandItem.new("configure", "make install", creates: "/nope/never")],
+        probe_command: "true")
+      item = Fluxion::Executor::ShellCommandExecutor.new.items(step).first
+
+      Fluxion::Executor::ShellGuardProbe.new.supports?(item).should be_false
+    end
+  end
+
+  describe "a probe only root could have answered" do
+    secret = ->(directory : String) do
+      destination = File.join(directory, "secret.conf")
+      profile(Fluxion::FileWriteStep.new("files",
+        [Fluxion::FileWriteItem.new(name: "secret", destination: destination, content: "token=1\n", mode: "0000")]))
+    end
+
+    it "is answered from state when the item was applied for the same content" do
+      # Otherwise a converged profile holding one root-only file needs the
+      # password on every apply, only to look at it.
+      next if Fluxion::Host.root?
+      with_store do |store|
+        directory = File.tempname("fluxion-secret")
+        Dir.mkdir_p(directory)
+        begin
+          subject = secret.call(directory)
+          run(subject, Fluxion::Executor::FakeShellRunner.new, store)
+
+          again = Fluxion::Executor::FakeShellRunner.new
+          summary, listener = run(subject, again, store)
+
+          again.commands.should be_empty
+          summary.skipped.should eq(1)
+          listener.results.first.as(Fluxion::StepResult::Skipped).reason.should contain("only root can read")
+
+          orchestrator = Fluxion::Executor::Orchestrator.new(again, state: store, host: Fluxion::HostFacts.new)
+          item = Fluxion::Executor::FileWriteExecutor.new.items(subject.steps.first).first
+          orchestrator.pending(options).call(item).should be_false
+          # --re-probe trusts no record, so there the file is still to check.
+          orchestrator.pending(options(mode: Fluxion::Executor::RunMode::LiveReprobe)).call(item).should be_true
+        ensure
+          FileUtils.rm_rf(directory)
+        end
+      end
+    end
+
+    it "is not answered from state for an item no run recorded" do
+      next if Fluxion::Host.root?
+      directory = File.tempname("fluxion-secret")
+      Dir.mkdir_p(directory)
+      begin
+        subject = secret.call(directory)
+        destination = File.join(directory, "secret.conf")
+        File.write(destination, "token=1\n")
+        File.chmod(destination, 0o000)
+
+        with_store do |store|
+          orchestrator = Fluxion::Executor::Orchestrator.new(Fluxion::Executor::FakeShellRunner.new,
+            state: store, host: Fluxion::HostFacts.new)
+          item = Fluxion::Executor::FileWriteExecutor.new.items(subject.steps.first).first
+          orchestrator.pending(options).call(item).should be_true
+        end
+      ensure
+        FileUtils.rm_rf(directory)
+      end
+    end
+  end
+
   describe "--force" do
     it "runs everything, asking neither the host nor state" do
       with_store do |store|

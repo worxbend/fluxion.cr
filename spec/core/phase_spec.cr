@@ -34,7 +34,17 @@ describe Fluxion::Profile do
 
     it "keeps a phase nothing depends on, in its declared position" do
       subject = profile([phase("desktop", ["base"]), phase("base"), phase("loose")])
-      subject.ordered_phases.map(&.name).should eq(%w[base loose desktop])
+      subject.ordered_phases.map(&.name).should eq(%w[base desktop loose])
+    end
+
+    it "does not move a later phase with no dependencies ahead of an earlier one that has some" do
+      subject = profile([phase("base"), phase("desktop", ["base"]), phase("finalize")])
+      subject.ordered_phases.map(&.name).should eq(%w[base desktop finalize])
+    end
+
+    it "moves a phase only as far back as its dependencies need" do
+      subject = profile([phase("dev", ["tools"]), phase("base"), phase("tools", ["base"]), phase("last")])
+      subject.ordered_phases.map(&.name).should eq(%w[base tools dev last])
     end
 
     it "reports a cycle with the phases involved" do
@@ -64,6 +74,22 @@ describe Fluxion::Profile do
       Fluxion::Phase.new("b", [packages_step("b-tools", "jq")] of Fluxion::Step),
     ])
     subject.items.map(&.key).should eq(%w[git curl jq])
+  end
+end
+
+describe "Fluxion::Profile#restricted_to" do
+  it "keeps the phases given and drops dependencies on the ones that are gone" do
+    whole = profile([phase("base"), phase("desktop", ["base"]), phase("finalize", ["desktop"])])
+
+    part = whole.restricted_to(whole.phases[1..])
+
+    part.phases.map(&.name).should eq(%w[desktop finalize])
+    part.phases.first.depends_on.should be_empty
+    part.phases.last.depends_on.should eq(["desktop"])
+    part.ordered_phases.map(&.name).should eq(%w[desktop finalize])
+    part.name.should eq(whole.name)
+    # The profile it was cut from is as it was.
+    whole.phases[1].depends_on.should eq(["base"])
   end
 end
 

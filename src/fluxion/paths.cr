@@ -47,6 +47,14 @@ module Fluxion
       File.join(state_root, "runs")
     end
 
+    # Where the lock a running `apply` holds on a profile lives. Beside the
+    # run logs rather than the state it guards: a run refused before it
+    # changed anything has by then taken the lock, and leaves the state
+    # directory exactly as it found it — not there, on a fresh machine.
+    def lock_root : String
+      File.join(state_root, "locks")
+    end
+
     # The profile used when nothing else names one.
     def default_profile : String
       File.join(config_root, "default.yaml")

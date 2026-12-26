@@ -572,8 +572,14 @@ spec:
 | `execution.continueOnError` | no | Default `true`. |
 | `steps` | yes | At least one step. |
 
-Phases are topologically sorted by `dependsOn`, so declaration order is a
-convenience rather than the contract.
+Phases run in the order they are declared, except that a phase waits for
+every phase it `dependsOn`: at each turn the first declared phase whose
+dependencies have run is the next one. A phase with no `dependsOn` therefore
+stays where it was written — a closing phase declared last runs last — and
+`dependsOn` is what to declare when the order is a requirement rather than a
+habit, because it is also what blocks a phase when the one before it failed.
+`plan` prints the order, and `--from-phase NAME` means "NAME and everything
+after it in that order".
 
 What a failure stops depends on what failed:
 
@@ -626,7 +632,8 @@ stops so the user can log out and resume deterministically. `apply` then exits
 75, the checkpoint code, so a wrapper running several profiles knows to stop,
 and prints the command to run after logging back in. That next `apply` finds
 every item of the phase already done, so the phase has nothing to ask a logout
-for and the run carries on to the phases after it.
+for and the run carries on to the phases after it. A dry run says where the
+apply would stop for the logout and goes on to preview the phases after it.
 `requires-new-shell` is recorded and shown by `plan`; it does not change how
 later steps run. It is not needed for the usual reason people reach for it:
 what an installer puts in a per-user directory is visible to the steps after
@@ -1435,8 +1442,25 @@ the run disagree. Declare `shell:` to choose its interpreter, or it is bash.
 
 It reaches argv as the bare name so that under `sudo` the target is resolved
 against the root-owned system directories rather than a hardcoded location.
-Editing an inline body changes the phase fingerprint, so the step runs again
-instead of being skipped as already done.
+
+### When a script or command runs again
+
+A script or command with nothing to ask the host about runs once and is then
+skipped on the record of that run. The record is of that item's own input: an
+inline body, the bytes of a local `script:` file, a remote script's `sha256`,
+the command or argv, and the item's `args`, `env`, `sudo`, `shell` and working
+directory. Editing any of them runs that item again on the next apply.
+Editing or adding a different item of the same step does not.
+
+`creates` and `unless` are asked of the host before every run, and by
+`status`, `diff`, `plan` and `dry-run`: they are the item's probe. An item
+whose `creates` path exists, or whose `unless` command exits 0, is in place
+and does not run — including on a machine where the work was done before
+Fluxion was ever applied. One whose guard does not hold runs, even if an
+earlier apply ran it: a guard that the command never makes true means the
+command runs on every apply, and `status` reports it as missing. A step-wide
+`probeCommand`, where there is one, decides for all of the step's items
+instead; the guard is then still honoured when the item is reached.
 
 Item fields are `name`, `shell`, `args`, `cwd` or `workingDir`, `env`, `sudo`,
 `allowedExitCodes`, `creates`, `unless`, `confirm`, `timeout`, `timeoutSeconds`,
@@ -1507,7 +1531,12 @@ with a count of what was left out. `apply --show-output` prints every line as it
 arrives.
 
 Items with `confirm` require `fluxion apply --yes`. Neither plain nor TUI
-execution prompts for them; dry-run, plan, and probe-only need no approval.
+execution prompts for them. An `apply` without `--yes` that would run one is
+refused before anything runs (exit 2), naming the items; one whose `confirm`
+items are all done already — recorded, or their `creates` / `unless` holds —
+or are outside the selected phases needs no `--yes`. dry-run, plan and
+probe-only need no approval, and a dry run says of each such item that an
+apply will want `--yes` for it.
 
 A step that runs a single script may put the item's fields directly in `spec`
 instead of using a one-element `scripts` list.
@@ -2611,7 +2640,9 @@ Control kinds describe an interaction rather than an installation, so their
 ```
 
 Stops the run so you can do what only you can — log out, reboot — and prints
-the command that carries on (`Resume with: fluxion apply -c …`).
+`message`, each of the `instructions` on a line of its own, and the command
+that carries on (`Resume with: fluxion apply -c …`). After the terminal UI
+they are printed once the screen has closed.
 
 A checkpoint stops a run **once**. Reaching it is recorded in state
 (`passedCheckpoints`), so the next `apply` skips what is already done, walks
@@ -2620,11 +2651,23 @@ and the phases behind. `fluxion state forget --item <step name>` arms it
 again; a machine with no state for the profile stops at it the first time,
 like any other.
 
-If an earlier step of the same phase failed, the run does not stop at the
-checkpoint and does not mark it passed: the phase fails there, `apply` exits 5
-rather than `exitCode`, and the checkpoint is still ahead once the failure is
-fixed. A dry run describes the checkpoint and carries on to describe what
-follows it.
+A checkpoint is only passed by a run in which nothing failed — the run that
+exits with `exitCode`:
+
+- If an earlier step of the same phase failed, the run does not stop at the
+  checkpoint: the phase fails there and `apply` exits 5.
+- If something failed in an earlier phase and was tolerated, the run still
+  stops at the checkpoint and prints its message, but exits 5 and says the
+  checkpoint is not counted as passed. Nothing behind it runs.
+
+Either way the checkpoint is still ahead once the failure is fixed, and the
+next clean run stops at it with `exitCode`.
+
+A `when` on the step is honoured like on any other: a checkpoint guarded with
+`when: {commandExists: docker}` is skipped on a machine without docker,
+neither stopping the run nor being used up, and `plan` shows it as skipped.
+
+A dry run describes the checkpoint and carries on to describe what follows it.
 
 `resumeFrom` (`next` | `current`) is still accepted so existing profiles load,
 and has no effect: both spellings now mean what is described above.

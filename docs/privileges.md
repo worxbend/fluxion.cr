@@ -8,8 +8,8 @@ timeout or Ctrl-C does to a command that is running as root.
 Everything here is pinned by scenarios that run in real CachyOS containers
 with a user whose sudo wants a password: `sudo-password-refusals`,
 `sudo-password-session`, `password-sudo-whole-workstation`,
-`stuck-commands-are-stopped`, `ctrl-c-on-a-terminal` and `apply-as-root`
-under `e2e/scenarios/`.
+`password-sudo-root-need-is-seen`, `stuck-commands-are-stopped`,
+`ctrl-c-on-a-terminal` and `apply-as-root` under `e2e/scenarios/`.
 
 ## One password, once, before anything changes
 
@@ -36,7 +36,11 @@ ordinary screen between the selector and the run view, and the UI does not
 read the keyboard while it is up.
 
 `dry-run`, `plan`, `status`, `diff`, `doctor` and `apply --dry-run` never
-ask and never touch sudo.
+ask for a password and never change anything through sudo. The one thing
+they use it for is looking: `doctor` runs `sudo -n true` to report whether a
+password would be needed, and the others do the same — once, and only when
+the profile holds a file that cannot be read without root — to decide how to
+answer for it; see [Files only root can read](#files-only-root-can-read).
 
 ### What counts as needing root
 
@@ -45,22 +49,61 @@ Read from what a step would actually run, not declared per kind:
 - any command Fluxion itself runs through sudo — package managers, `chsh`,
   `usermod`, `timedatectl`, `systemctl` at system scope, a `commands` item
   whose argv starts with `sudo`, a script with `sudo: true`;
-- `file-writes` to a destination you cannot write;
+- `file-writes` that the writer itself would need root for: a destination in
+  a directory you cannot write, a file to be handed to another `owner`
+  wherever it lands, an existing file that is not yours, or a `backup` of a
+  file you cannot read;
 - repository and key steps, which write under `/etc` and `/usr/share`;
 - `aur-helper` and `aur-packages`: makepkg, paru and yay run as you and call
   `sudo pacman` themselves when the build is done;
 - shell text of your own that calls `sudo`: `run: "sudo systemctl …"`, an
   inline script, or a script *file* the profile names — the file is read. It
-  runs as written, and finds the session alive;
+  runs as written, and finds the session alive. `sudo` counts wherever it is
+  a word of its own: inside quotes (`bash -c "sudo …"`), by path
+  (`/usr/bin/sudo`), assigned to a variable (`SUDO=sudo`). So do the tools
+  that call it for themselves: `yay`, `paru`, `makepkg -s` / `-i`. A line
+  that is only a comment is not read;
 - a delegated tool whose own config asks for root: a `binstaller-profile`
   config with a `sudo: true` symlink, a dotbot config whose `shell:` commands
-  call `sudo`. The config is read for that, not interpreted.
+  call `sudo`. The config is parsed as YAML for that — a commented-out
+  `sudo: true` is no key — and not interpreted beyond it.
+
+This is reading, not running, and it errs towards asking. It cannot see a
+`sudo` in a script fetched from a URL, or one put together when the script
+runs; and `doas` or `pkexec` have credentials of their own that the sudo
+session does not cover. For those, see
+[A prompt nobody saw coming](#a-prompt-nobody-saw-coming).
 
 Only work that is still to do counts. `apply` asks the same questions it will
 ask item by item — the probe where there is one, state where there is not —
 so a machine that already matches its profile is not asked for a password to
 find that out, and neither is a second `apply` whose one root command ran the
 first time. `--force` runs everything again, and asks again.
+
+#### Files only root can read
+
+A `file-writes` destination that only root can read (mode `0600`, owner
+root), or that sits in a directory only root can search (`/etc/sudoers.d` on
+Arch), cannot be compared with what the profile declares without root.
+Becoming root just to look would mean a password on every `apply` of a
+machine that already matches, so Fluxion does not:
+
+- where sudo would ask for a password, the record of having written the file
+  — for the same content, mode and owner — answers instead. `apply` skips
+  the item as `already applied (recorded …; only root can read …)`, and
+  `status`, `diff`, `plan` and `dry-run` report it as applied `from state`;
+- what can be seen without reading the file still is: a changed mode, owner
+  or size is drift, reported as such and repaired (which asks for the
+  password, once);
+- where sudo runs commands without asking — a `NOPASSWD` rule, a credential
+  still cached from a `sudo` you typed, or an `apply` that holds a session
+  because another step needs root — the file is compared as root
+  (`sudo -n stat`, `sudo -n sha256sum`), by the reports as well;
+- `apply --re-probe` trusts no record: it asks for the password and compares.
+  That is the way to have such a file checked for an edit that left its size
+  alone.
+
+A file like that which no apply has recorded is still to do, and asks.
 
 `spec.policy.requireSudo` overrides the answer in both directions. `true`
 asks up front even when no step visibly needs root — for a command that
@@ -89,10 +132,17 @@ it started, and fails the item with exit code 149 and the reason:
         ssh, gpg). …
 ```
 
+One process of a command stopped while the rest of it runs on is not taken
+for this: that is a `kill -STOP` from another shell, and it is left to be
+continued. A command stopped as a whole, or one that is a single process,
+cannot be told from one waiting at a prompt and is ended like one.
+
 Do not type a password at such a prompt: the terminal would echo it. Give the
 item `sudo: true`, or set `policy.requireSudo: true`, and the password is
 asked for once, before the run, where it belongs. Without a terminal there is
-nothing to stop at: sudo fails by itself with `a terminal is required`.
+nothing to stop at: sudo fails by itself with `a terminal is required` (or
+`a password is required`), and the run's closing lines name the item and say
+the same two ways to have the password asked for up front.
 
 ## The session lasts as long as the run
 
@@ -101,7 +151,9 @@ command can ever stop to ask; it relies on the credential sudo cached when
 you typed the password. sudo forgets that after `timestamp_timeout` (five
 minutes by default), so Fluxion renews it in the background for the whole
 run — three times per timeout, at most a minute apart — and stops when the
-run ends, however it ends. A forty-minute download cannot lose it, and an
+run ends, however it ends. The timeout is read from `sudo -n -l`; where
+sudoers lists more than one (a global `Defaults` and a stricter one for your
+account), the shortest is the one renewed against. A forty-minute download cannot lose it, and an
 AUR helper that calls `sudo` at the end of a long build finds it valid.
 
 The credential is not revoked afterwards. It expires by sudo's own clock, as
@@ -124,8 +176,11 @@ it would after any `sudo` you typed yourself.
   "would a command run", and such an account answers no. On a terminal you
   are asked for the password as usual; without one, set
   `policy.requireSudo: false`.
-- If the session is lost anyway mid-run, the affected items fail with sudo's
-  own `a password is required`; nothing prompts in the middle of a run.
+- If the session is lost anyway mid-run — `sudo -k` from another shell, a
+  policy that refuses the renewal — the affected items fail with sudo's own
+  `a password is required`, and the run's closing lines say the session
+  ended and that running again finishes them. Nothing prompts in the middle
+  of a run.
 
 ## Stopping a privileged command
 
@@ -154,6 +209,10 @@ Ctrl-C comes in three strengths:
 | once | The run stops after the current item. State and a resume point are saved. |
 | twice | The current item's command is stopped as above; the run then ends the same clean way. Exit 130. |
 | three times | Fluxion exits at once. |
+
+A second press that finds no command running — the run is between two
+commands and about to stop anyway — waits for that clean stop instead of
+exiting; the one after it exits.
 
 In the terminal UI `q` and Ctrl-C do the first two; there is no third.
 

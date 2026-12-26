@@ -125,7 +125,7 @@ describe "delegated configs in the shipped examples" do
 
       loaded.diagnostics.select(&.error?).map(&.to_s).should be_empty
       loaded.profile.ordered_phases.map(&.name).should eq(
-        %w[system packages shell apps aur toolchains binaries fonts dotfiles dev-tools tmux session])
+        %w[system packages aur shell toolchains dev-tools binaries fonts apps dotfiles tmux session])
       # Everything that only a new login shows is the last thing that happens.
       loaded.profile.ordered_phases.last.restart_policy.should be_a(Fluxion::RestartPolicy::PromptLogout)
 

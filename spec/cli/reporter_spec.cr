@@ -86,6 +86,38 @@ describe Fluxion::CLI::FailureView do
   end
 end
 
+describe Fluxion::Executor::FailureOutput do
+  timed_out = ->(output : String) do
+    Fluxion::ProcessResult.new(124, output, "Process timed out after 00:30:00")
+  end
+
+  it "gives the end of the output along with how the runner ended the command" do
+    # The runner's sentence was all a timed-out item failed with.
+    Fluxion::Executor::FailureOutput.of(timed_out.call("Cloning into 'big'...\nReceiving objects:  41%\n"))
+      .should eq("Process timed out after 00:30:00\nCloning into 'big'...\nReceiving objects:  41%")
+  end
+
+  it "keeps the runner's sentence when the output is cut" do
+    output = (1..25).join('\n') { |number| "line #{number}" }
+    message = Fluxion::Executor::FailureOutput.of(timed_out.call(output))
+
+    message.lines.first.should eq("Process timed out after 00:30:00")
+    message.lines[1].should eq(Fluxion::Executor::FailureOutput.omission(20, 5))
+    message.lines.last.should eq("line 25")
+
+    # ...and so does what is printed under the failed item.
+    shown = Fluxion::CLI::FailureView.lines(Result::Failure.new("big", "git clone big exited 124: #{message}", 124))
+    shown.first(3).should eq(["$ git clone big", "Process timed out after 00:30:00", "… 5 earlier lines are in the run log"])
+    shown.last.should eq("line 25")
+  end
+
+  it "is the output alone for a command that ended by itself" do
+    Fluxion::Executor::FailureOutput.of(Fluxion::ProcessResult.new(1, "error: target not found: jq\n"))
+      .should eq("error: target not found: jq")
+    Fluxion::Executor::FailureOutput.of(timed_out.call("")).should eq("Process timed out after 00:30:00")
+  end
+end
+
 describe Fluxion::CLI::Reporter do
   it "shows the failing command, its exit code and the end of its output without any flag" do
     noise = (1..40).map { |number| "noise #{number}" }
@@ -234,6 +266,61 @@ describe Fluxion::CLI::RunReport do
     text.should contain("Failed phases: base")
     text.should contain("Blocked phases: extra")
     text.should contain("Log: /state/runs/x.log")
+  end
+
+  describe "after the terminal UI, for a run that stopped part-way" do
+    report = ->(events : Array(Event), next_phase : String?, details : Bool) do
+      record = Fluxion::CLI::RunRecord.new
+      summary = Fluxion::Executor::RunSummary.new
+      summary.next_phase = next_phase
+      events.each do |event|
+        record.on_event(event)
+        event.result.try { |result| summary.record(result) }
+        summary.logout_required = true if event.kind.restart_required?
+      end
+      counts = Fluxion::CLI::RunCounts.from(summary, record, PROFILE)
+
+      output = IO::Memory.new
+      Fluxion::CLI::Style.with_color(false) do
+        Fluxion::CLI::RunReport.new(summary, counts, record, "/state/runs/x.log", false)
+          .print(output, details: details)
+      end
+      output.to_s
+    end
+
+    checkpoint = [Event.item_completed("relogin", "relogin",
+      Result::Paused.new("relogin", "Groups changed. Log out and back in."))]
+
+    it "repeats what a checkpoint asked for, and names the log" do
+      # The message was one row of a tree that closed with the screen; what
+      # was left said "1 paused" and how to resume, not what to do first.
+      text = report.call(checkpoint, nil, true)
+
+      text.should contain("Summary: 0 changed · 0 unchanged · 0 skipped · 0 failed · 1 paused")
+      text.should contain("Paused at relogin\n  Groups changed. Log out and back in.")
+      text.should contain("Log: /state/runs/x.log")
+    end
+
+    it "repeats a phase's request to log out" do
+      text = report.call([Event.restart_required("groups", "Log out for the docker group.\nThen run again.")], nil, true)
+
+      text.should contain("Restart required\n  Log out for the docker group.\n  Then run again.")
+      text.should contain("Log: /state/runs/x.log")
+    end
+
+    it "says where a cancelled run stopped" do
+      text = report.call([Event.cancelled("desktop", "desktop")], "desktop", true)
+
+      text.should contain("Stopped at your request; state was saved\n  Next phase: desktop")
+      text.should contain("Log: /state/runs/x.log")
+    end
+
+    it "says none of it twice in plain mode, where the reporter already has" do
+      text = report.call(checkpoint, nil, false)
+
+      text.should_not contain("Paused at")
+      text.should_not contain("Log:")
+    end
   end
 
   it "keeps the log path to itself after a clean run, and counts a preview as would run" do

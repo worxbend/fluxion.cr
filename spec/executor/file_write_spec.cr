@@ -107,6 +107,55 @@ describe Fluxion::Executor::FileWriteProbe do
     end
   end
 
+  describe "a file only root can read" do
+    unreadable = ->(directory : String, mode : String?) do
+      destination = File.join(directory, "secret.conf")
+      File.write(destination, "token=1\n")
+      File.chmod(destination, 0o000)
+      step = write_step(Fluxion::FileWriteItem.new(name: "secret", destination: destination,
+        content: "token=1\n", mode: mode))
+      Fluxion::Executor::FileWriteExecutor.new.items(step).first
+    end
+
+    it "is not compared through sudo unless the run holds a credential: it says only root can tell" do
+      # `sudo -n sha256sum` from `status`, `dry-run` and the password
+      # preflight failed on any account that needs a password, and was
+      # logged by sudo each time.
+      pending! "root reads everything" if Fluxion::Host.root?
+      with_directory do |directory|
+        runner = Fluxion::Executor::FakeShellRunner.new
+        status = Fluxion::Executor::FileWriteProbe.new.probe(unreadable.call(directory, nil), runner)
+
+        status.as(Fluxion::InstallationStatus::Unknown).needs_root?.should be_true
+        runner.commands.should be_empty
+      end
+    end
+
+    it "is compared through sudo once the run says it may" do
+      pending! "root reads everything" if Fluxion::Host.root?
+      with_directory do |directory|
+        runner = Fluxion::Executor::FakeShellRunner.new
+          .on("sha256sum", 0, "#{Digest::SHA256.hexdigest("token=1\n")}  secret.conf\n")
+        probe = Fluxion::Executor::FileWriteProbe.new
+        probe.privileged = true
+
+        probe.probe(unreadable.call(directory, nil), runner).installed?.should be_true
+        runner.ran?("sha256sum").should be_true
+      end
+    end
+
+    it "still reports what can be seen without reading it" do
+      pending! "root reads everything" if Fluxion::Host.root?
+      with_directory do |directory|
+        runner = Fluxion::Executor::FakeShellRunner.new
+        status = Fluxion::Executor::FileWriteProbe.new.probe(unreadable.call(directory, "0600"), runner)
+
+        status.to_s.should eq("drifted: mode is 0000, want 0600")
+        runner.commands.should be_empty
+      end
+    end
+  end
+
   it "reports a missing file as not installed" do
     with_directory do |directory|
       probe_file(Fluxion::FileWriteItem.new(

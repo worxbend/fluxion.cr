@@ -8,6 +8,9 @@ module Fluxion::Executor
       private def record(step : Step, item : StepItem, result : StepResult) : Nil
         @summary.record(result)
         @recorder.item_succeeded(item, result) if result.is_a?(StepResult::Success)
+        # Found in place, by its probe or by its executor: so that the next
+        # edit has a record to be outdated against, and this one no longer is.
+        @recorder.item_adopted(item) if result.is_a?(StepResult::Skipped) && result.in_place?
         @phase_changed_host ||= changes_host?(step, result)
       end
 
@@ -107,44 +110,53 @@ module Fluxion::Executor
       end
 
       # Whether the item was applied from different input than it has now: a
-      # record exists, and the digest of what decides the step's work — see
-      # `Step#content_digest` — is no longer the one recorded with it.
+      # record exists, and the digest of what decides the item's work — see
+      # `Step#item_digest` — is no longer the one recorded with it.
       #
       # Asked in every mode, unlike `recorded`. That one decides whether state
       # may stand in for a probe; this one is evidence a probe cannot have.
       def outdated?(item : StepItem) : Bool
-        expected = item.step.try(&.content_digest)
+        expected = item.content_digest
         return false unless expected
 
         record = document.try(&.find(item.step_name, item.key, item.item_type.json_name))
         !record.nil? && record.checksum != expected
       end
 
-      # Remembers the input an item was found already satisfied under.
+      # Remembers the input an item was found already satisfied under: by its
+      # probe, or by its own executor looking and answering "nothing to do".
       #
       # A machine set up before Fluxion — by hand, or by the scripts a profile
       # replaces — passes every probe on the first apply, so nothing runs and
       # nothing was recorded. The next edit to the delegated config then had no
       # record to be `outdated?` against, and the probe, still satisfied by
-      # the old binaries, skipped it for good. Only steps with a
-      # `content_digest` need this: for the rest the probe is the whole answer.
+      # the old binaries, skipped it for good. Only items with a digest need
+      # this: for the rest the probe is the whole answer.
+      #
+      # A record that is there under other input is brought up to date. That
+      # is the outdated item whose executor found nothing to do — an addon
+      # already at its pin, a command whose `creates` path exists. Left as it
+      # was, the item stayed outdated for good: sent past its probe to the
+      # executor on every apply, and listed by every dry run as about to run.
       def item_adopted(item : StepItem) : Nil
-        return unless recording?
-        digest = item.step.try(&.content_digest)
+        return if never_settled?(item)
+        digest = item.content_digest
         return unless digest
 
-        document.try do |state|
-          next if state.find(item.step_name, item.key, item.item_type.json_name)
+        change do |state|
+          existing = state.find(item.step_name, item.key, item.item_type.json_name)
+          next false if existing && existing.checksum == digest
+
           state.record(State::ItemRecord.new(
             profile: @options.profile_name,
             step: item.step_name,
             item_key: item.key,
             item_type: item.item_type.json_name,
-            completed_at: Time.utc,
-            version: nil,
+            completed_at: existing.try(&.completed_at) || Time.utc,
+            version: existing.try(&.version),
             checksum: digest,
           ))
-          @dirty = true
+          true
         end
       end
 
@@ -159,7 +171,7 @@ module Fluxion::Executor
             item_type: item.item_type.json_name,
             completed_at: Time.utc,
             version: result.detected_version,
-            checksum: item.step.try(&.content_digest),
+            checksum: item.content_digest,
           ))
           true
         end

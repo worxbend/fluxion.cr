@@ -95,7 +95,18 @@ module Fluxion::Executor
       Written
     end
 
-    def initialize(@runner : ShellRunner)
+    # The destination can only be looked at as root, and this writer was told
+    # not to become root to look.
+    class NeedsRoot < ExecutionError
+    end
+
+    # `escalate: false` is for asking without the means to act: a report, a
+    # preview, the question "does this run need a password at all". It never
+    # runs sudo; where only root could answer it raises `NeedsRoot` instead.
+    # `sudo -n` there fails on any account that needs a password — and is
+    # logged by sudo as a failed attempt each time — so the answer used to
+    # depend on whether a credential happened to be cached.
+    def initialize(@runner : ShellRunner, @escalate : Bool = true)
     end
 
     # The request for a profile item, with a `source` file read into it.
@@ -124,11 +135,56 @@ module Fluxion::Executor
     end
 
     # Read-only: what `apply` would have to change.
+    #
+    # Mode and ownership first, because they can be seen without reading the
+    # file: a root-only file whose mode was changed has drifted whether or
+    # not anyone here may compare its bytes.
     def drift(request : Request) : Drift
       state = inspect(request.destination)
       return Drift.new(true, false, [] of String) unless state
 
-      Drift.new(false, !content_matches?(state, request), metadata_drift(state, request))
+      metadata = metadata_drift(state, request)
+      content = begin
+        !content_matches?(state, request)
+      rescue error : NeedsRoot
+        raise error if metadata.empty?
+        false
+      end
+      Drift.new(false, content, metadata)
+    end
+
+    # Whether writing this file can take root, judged without touching sudo
+    # and from the same branches `write` takes: a directory this user cannot
+    # write (or search), an owner to hand the file to, a file that is someone
+    # else's to chmod or chown, a backup of a file this user cannot read.
+    #
+    # It errs towards yes. The up-front password prompt is decided by this,
+    # and only then narrowed to the files that actually differ.
+    def self.escalates?(file : FileWriteItem) : Bool
+      destination = file.destination
+      return true unless File::Info.writable?(nearest_existing_directory(File.dirname(destination)))
+      return true if file.owner.try { |owner| !current_user?(owner) }
+
+      info = File.info?(destination)
+      return false unless info
+      return true unless info.owner_id == Host.effective_uid
+      file.backup? && !File::Info.readable?(destination)
+    rescue File::Error
+      true
+    end
+
+    private def self.current_user?(owner : String) : Bool
+      uid = Host.effective_uid
+      owner == uid || owner == System::User.find_by?(id: uid).try(&.username)
+    rescue
+      false
+    end
+
+    private def self.nearest_existing_directory(path : String) : String
+      until File.exists?(path) || path == "/"
+        path = File.dirname(path)
+      end
+      path
     end
 
     def write(request : Request) : Outcome
@@ -165,6 +221,8 @@ module Fluxion::Executor
     STAT_FORMAT = "%a %s %u %U %g %G %F"
 
     private def inspect_privileged(path : String) : State?
+      raise NeedsRoot.new("only root can look inside #{File.dirname(path)}") unless @escalate
+
       result = run(["sudo", "stat", "-L", "-c", STAT_FORMAT, "--", path])
       return if result.exit_code == 1 && result.detail.includes?("No such file")
       raise ExecutionError.new("cannot inspect #{path}: #{describe(result)}") unless result.success?
@@ -196,6 +254,8 @@ module Fluxion::Executor
     end
 
     private def privileged_digest(path : String) : String?
+      raise NeedsRoot.new("only root can read #{path}") unless @escalate
+
       result = run(["sudo", "sha256sum", "--", path])
       unless result.success?
         raise ExecutionError.new("cannot read #{path} to compare it: #{describe(result)}")

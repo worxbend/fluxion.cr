@@ -37,6 +37,17 @@ module Fluxion
       @steps.flat_map(&.items)
     end
 
+    # This phase with some of its steps, or some of its dependencies, and
+    # everything else as declared.
+    def narrowed(steps : Array(Step) = @steps, depends_on : Array(String) = @depends_on) : Phase
+      Phase.new(@name, steps,
+        depends_on: depends_on,
+        restart_policy: @restart_policy,
+        continue_on_step_error: @continue_on_step_error,
+        description: @description,
+        condition: @condition)
+    end
+
     # True when finishing this phase ends the run and writes a resume point.
     def halts? : Bool
       @restart_policy.halts? || @steps.any?(&.halts?)
@@ -155,23 +166,46 @@ module Fluxion
       @phases.find { |phase| phase.name == name }
     end
 
-    # Phases in dependency order. Ties break on declaration order so the same
-    # profile always plans identically.
+    # This profile with only `phases` in it — phases of this profile, or
+    # narrower copies of them. A dependency on a phase that is no longer
+    # there is dropped, as the orchestrator treats one outside the run: it
+    # does not hold a kept phase back.
+    def restricted_to(phases : Array(Phase)) : Profile
+      kept = phases.map(&.name).to_set
+      Profile.new(
+        @name,
+        @target,
+        phases.map { |phase| phase.narrowed(depends_on: phase.depends_on.select { |name| kept.includes?(name) }) },
+        policy: @policy,
+        skipped_plan_entries: @skipped_plan_entries,
+        source_setups: @source_setups,
+        base_dir: @base_dir,
+      )
+    end
+
+    # Phases in run order: declaration order, except that a phase waits for
+    # the phases it depends on.
+    #
+    # Each turn takes the first declared phase whose dependencies have all
+    # been placed. It used to take every such phase per round, which sorted
+    # by depth instead: declared `base`, `desktop` (dependsOn base),
+    # `finalize`, the profile ran base, finalize, desktop — a closing phase
+    # with no `dependsOn` of its own jumped ahead of the work it was written
+    # to follow, its `when: commandExists` guards were asked before the tool
+    # was installed, and `--from-phase desktop` left it out.
     def ordered_phases : Array(Phase)
       remaining = @phases.dup
       resolved = [] of Phase
       resolved_names = Set(String).new
 
       until remaining.empty?
-        ready = remaining.select { |phase| phase.depends_on.all? { |dep| resolved_names.includes?(dep) } }
-        if ready.empty?
+        ready = remaining.find { |phase| phase.depends_on.all? { |dep| resolved_names.includes?(dep) } }
+        unless ready
           raise ConfigError.new("Circular dependency detected among phases: #{remaining.map(&.name).sort!.join(", ")}")
         end
-        ready.each do |phase|
-          resolved << phase
-          resolved_names << phase.name
-        end
-        remaining.reject! { |phase| resolved_names.includes?(phase.name) }
+        resolved << ready
+        resolved_names << ready.name
+        remaining.delete(ready)
       end
 
       resolved

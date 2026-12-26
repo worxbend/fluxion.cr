@@ -71,7 +71,15 @@ Processes, the filesystem, the network, and the trust checks that guard them.
 Successful items with their versions and checksums, phase outcomes with a
 fingerprint of their configuration, interrupt checkpoints already passed,
 logouts still owed, and where a stopped run left off. One file per profile,
-named for `metadata.name`, written as each item finishes.
+named for `metadata.name`, written as each item finishes — by the one `apply`
+that holds the profile's lock (an advisory `flock` on
+`~/.local/state/fluxion/locks/<name>.lock`); a
+second apply of the same profile is refused rather than left to overwrite the
+first one's records.
+
+What is recorded beside an item is a digest of that item's own input
+(`Step#item_digest`), not of its step, so an edit re-runs the item edited
+and nothing beside it.
 
 State is the junior partner. `apply` asks a probe first, and a probe's answer
 is final; state decides only for an item nothing can probe — there, "it ran

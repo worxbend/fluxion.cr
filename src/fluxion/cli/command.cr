@@ -199,6 +199,26 @@ module Fluxion::CLI
       explicit || State::Store.name_for(profile.name)
     end
 
+    # The probes a report is built from, allowed to look as root only where
+    # that costs nobody a password.
+    #
+    # A report never asks for one. What only root can see — a file-writes
+    # destination only root may read — it looks at through `sudo -n` when
+    # sudo would run a command right now without asking (a NOPASSWD rule, a
+    # credential still cached), and otherwise answers from state. Whether
+    # sudo would is found out with one `sudo -n true`, and only if a probe
+    # needs to know.
+    protected def report_probes : Executor::ProbeRegistry
+      probes = Executor::ProbeRegistry.for_reports
+      probes.privilege = -> { passwordless_sudo? }
+      probes
+    end
+
+    protected def passwordless_sudo? : Bool
+      sudo = deps.sudo
+      Host.root? || (sudo.installed? && sudo.ready?)
+    end
+
     # The same, for the commands that work on a state file and need no
     # profile to do it (`state`, `report`): they follow `-c` when it loads,
     # so `fluxion state show` shows what `fluxion apply` just wrote.

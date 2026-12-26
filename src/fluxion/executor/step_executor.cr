@@ -14,12 +14,19 @@ module Fluxion::Executor
     # can point at the run log instead — recognises the cut by this line.
     OMISSION = /\Alast \d+ lines of output \((?<omitted>\d+) earlier omitted, --show-output prints all\):\z/
 
+    # A command's output arrives merged on `stdout`; `stderr` is where the
+    # runner says how it ended the command itself — it timed out, it stopped
+    # at the terminal. `ProcessResult#detail` is then that sentence alone,
+    # and a build stopped at its timeout failed with "Process timed out
+    # after 00:30:00" and not a line of what it had been doing. Both are
+    # given here: the runner's sentence, then the end of the output.
     def self.of(result : ProcessResult, keep : Int32 = TAIL_LINES) : String
-      detail = result.detail
-      lines = detail.lines
-      return detail if lines.size <= keep
+      verdict = result.stderr.strip
+      output = verdict.empty? ? result.detail : result.stdout.strip
+      lines = output.lines
+      output = "#{omission(keep, lines.size - keep)}\n" + lines.last(keep).join('\n') if lines.size > keep
 
-      "#{omission(keep, lines.size - keep)}\n" + lines.last(keep).join('\n')
+      {verdict, output}.reject(&.empty?).join('\n')
     end
 
     def self.omission(kept : Int32, omitted : Int32) : String

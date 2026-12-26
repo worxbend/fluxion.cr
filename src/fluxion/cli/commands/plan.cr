@@ -62,7 +62,7 @@ module Fluxion::CLI
     # The same report `status` and `diff` are views of, so the three cannot
     # disagree about what is already there.
     private def host_statuses(profile : Profile) : Hash({String, String}, String)
-      report = StatusReport.build(profile, deps.runner, Executor::ProbeRegistry.for_reports,
+      report = StatusReport.build(profile, deps.runner, report_probes,
         deps.store, state_name(@profile_name, profile), deps.host_facts)
 
       report.entries.each_with_object({} of {String, String} => String) do |entry, statuses|
@@ -100,7 +100,10 @@ module Fluxion::CLI
     # there.
     private def status_of(step : Step, item : ItemRef) : String
       return WOULD_RUN unless @probe
-      return CHECKPOINT if step.halts?
+      if step.halts?
+        # A checkpoint whose own guard does not hold here stops nothing.
+        return @unmet[step.name]?.try { |why| "skipped: #{why}" } || CHECKPOINT
+      end
       @statuses[{item.step_name, item.key}]? || @unmet[step.name]?.try { |why| "skipped: #{why}" } || NOT_NOW
     end
 

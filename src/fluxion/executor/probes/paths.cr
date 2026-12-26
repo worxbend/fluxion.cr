@@ -37,13 +37,15 @@ module Fluxion::Executor
       # compare with; whether the path is still there is all that can be said.
       return presence(item) unless file
 
-      drift = FileWriter.new(runner).drift(FileWriter.request(file))
+      drift = FileWriter.new(runner, escalate: privileged?).drift(FileWriter.request(file))
       return InstallationStatus::InstalledByProbe.new(item.key) if drift.none?
       InstallationStatus::NotInstalled.new(item.key, drift.to_s)
+    rescue error : FileWriter::NeedsRoot
+      InstallationStatus::Unknown.new(item.key, error.message || "only root can compare it", needs_root: true)
     rescue error : ExecutionError
-      # A source that cannot be read, or a root-only file with no sudo
-      # credential to digest it: the question was not answered, which is not
-      # the same as "the file is wrong".
+      # A source that cannot be read, or a comparison as root that failed:
+      # the question was not answered, which is not the same as "the file is
+      # wrong".
       InstallationStatus::Unknown.new(item.key, error.message || "could not compare")
     end
 

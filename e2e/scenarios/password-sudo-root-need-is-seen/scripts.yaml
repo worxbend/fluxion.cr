@@ -1,0 +1,33 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-root-need-scripts
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: work
+      steps:
+        # Each calls sudo in a spelling the scan used to miss; each is the
+        # only thing in its run that says root is needed.
+        - name: sudo-spellings
+          kind: shell-scripts
+          spec:
+            scripts:
+              - name: inside-quotes
+                shell: bash
+                content: |
+                  bash -c "sudo touch /opt/e2e-sudo-quoted"
+                creates: /opt/e2e-sudo-quoted
+              - name: by-path
+                shell: bash
+                content: |
+                  /usr/bin/sudo touch /opt/e2e-sudo-path
+                creates: /opt/e2e-sudo-path
+              - name: through-a-variable
+                shell: bash
+                content: |
+                  SUDO=sudo
+                  $SUDO touch /opt/e2e-sudo-variable
+                creates: /opt/e2e-sudo-variable

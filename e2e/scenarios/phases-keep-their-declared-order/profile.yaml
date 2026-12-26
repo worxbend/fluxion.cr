@@ -1,0 +1,36 @@
+apiVersion: initkit.io/v1alpha1
+kind: WorkstationProfile
+metadata:
+  name: e2e-phase-order
+spec:
+  target:
+    os:
+      distribution: arch
+  phases:
+    - name: base
+      steps:
+        - name: base-work
+          kind: commands
+          spec:
+            commands:
+              - name: mark-base
+                run: "echo base >> $HOME/order.log"
+    - name: desktop
+      dependsOn: [base]
+      steps:
+        - name: desktop-work
+          kind: commands
+          spec:
+            commands:
+              - name: mark-desktop
+                run: "echo desktop >> $HOME/order.log"
+    # No dependsOn of its own. It is written last and has to run last: it
+    # used to run second, ahead of the phase it was written to follow.
+    - name: finalize
+      steps:
+        - name: finalize-work
+          kind: commands
+          spec:
+            commands:
+              - name: mark-finalize
+                run: "echo finalize >> $HOME/order.log"

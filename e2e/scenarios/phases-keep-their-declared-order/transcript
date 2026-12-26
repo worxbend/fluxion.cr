@@ -1,0 +1,10 @@
+# `--from-phase` means that phase and every phase after it in run order —
+# which includes the closing phase declared after it.
+@ from-desktop
+$ fluxion apply -c "$S/profile.yaml" --force --from-phase desktop && tail -n 2 "$HOME/order.log" | tr '\n' ' '
+~ ^desktop finalize $
+!~ mark-base
+
+@ plan-order
+$ fluxion plan -c "$S/profile.yaml" --no-probe --format json | jq -c '[.phases[].name]'
+~ ^\["base","desktop","finalize"\]$

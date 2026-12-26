@@ -129,6 +129,12 @@ module Fluxion::TUI
       end
     end
 
+    # True while nothing has been taken out: the run is the profile the
+    # selector was given.
+    def everything? : Bool
+      @steps.all? { |_, enabled| enabled }
+    end
+
     # The profile as chosen. Dependencies are narrowed to phases that survived,
     # so a kept phase does not wait forever on one the user removed.
     def apply : Profile
@@ -137,26 +143,10 @@ module Fluxion::TUI
         steps = phase.steps.select { |step| step?(step.name) }
         next if steps.empty?
 
-        Phase.new(
-          phase.name,
-          steps,
-          depends_on: phase.depends_on.select { |name| phase?(name) },
-          restart_policy: phase.restart_policy,
-          continue_on_step_error: phase.continue_on_step_error?,
-          description: phase.description,
-          condition: phase.condition,
-        )
+        phase.narrowed(steps: steps)
       end
 
-      Profile.new(
-        @profile.name,
-        @profile.target,
-        phases,
-        policy: @profile.policy,
-        skipped_plan_entries: @profile.skipped_plan_entries,
-        source_setups: @profile.source_setups,
-        base_dir: @profile.base_dir,
-      )
+      @profile.restricted_to(phases)
     end
   end
 end

@@ -157,6 +157,14 @@ module Fluxion
       Step.digest_of(inputs)
     end
 
+    # One key's value, so correcting one address does not call the other
+    # keys of the step outdated.
+    def item_digest(key : String) : String?
+      name = sorted_keys.find { |candidate| item_key(candidate) == key }
+      return unless name
+      Step.digest_of(["scope=#{@scope}", "entry=#{name}=#{@entries[name]}"])
+    end
+
     def summary : String
       "#{@entries.size} git config entr#{@entries.size == 1 ? "y" : "ies"}"
     end
@@ -234,6 +242,14 @@ module Fluxion
         inputs << "submodules=#{repo.submodules?}"
       end
       Step.digest_of(inputs)
+    end
+
+    # One repository's pin: moving it is about that clone and no other.
+    def item_digest(key : String) : String?
+      repo = @repos.find { |candidate| candidate.destination == key }
+      return unless repo
+      Step.digest_of(["url=#{repo.url}", "ref=#{repo.ref}", "depth=#{repo.depth}",
+                      "submodules=#{repo.submodules?}"])
     end
 
     def summary : String
@@ -385,6 +401,16 @@ module Fluxion
       Step.digest_of(inputs)
     end
 
+    # One unit's declared state.
+    def item_digest(key : String) : String?
+      unit = @units.find { |candidate| candidate.qualified_name == key }
+      return unless unit
+
+      inputs = ["scope=#{@scope}", "enabled=#{unit.enabled?}", "state=#{unit.state}", "masked=#{unit.masked?}"]
+      inputs << "unmask=true" if unit.unmask?
+      Step.digest_of(inputs)
+    end
+
     def summary : String
       "#{Text.pluralize(@units.size, "unit")} (#{@scope})"
     end
@@ -455,6 +481,19 @@ module Fluxion
       @hostname.try { |value| inputs << "hostname=#{value}" }
       @locale.keys.sort!.each { |key| inputs << "locale:#{key}=#{@locale[key]}" }
       Step.digest_of(inputs)
+    end
+
+    # One setting's value.
+    def item_digest(key : String) : String?
+      value = case key
+              when "localRtc" then @local_rtc
+              when "ntp"      then @ntp
+              when "timezone" then @timezone
+              when "hostname" then @hostname
+              else                 key.lchop?("locale:").try { |name| @locale[name]? }
+              end
+      return if value.nil?
+      Step.digest_of(["#{key}=#{value}"])
     end
 
     def summary : String
@@ -543,6 +582,20 @@ module Fluxion
         file.mode.try { |mode| values << "mode=#{mode}" }
         values
       end)
+    end
+
+    # One file: what it should hold and who should own it.
+    def item_digest(key : String) : String?
+      file = @files.find { |candidate| candidate.item_key == key }
+      return unless file
+
+      inputs = [] of String
+      file.content.try { |body| inputs << "content=#{body}" }
+      file.source.try { |path| inputs << "source=#{path}" }
+      file.owner.try { |owner| inputs << "owner=#{owner}" }
+      file.group.try { |group| inputs << "group=#{group}" }
+      file.mode.try { |mode| inputs << "mode=#{mode}" }
+      Step.digest_of(inputs)
     end
 
     def summary : String

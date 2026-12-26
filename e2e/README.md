@@ -11,6 +11,7 @@ throwaway CachyOS (or Arch) container.
 ./dev e2e -j 8                  # more at once
 ./dev e2e pacman-packages       # one, by directory name
 ./dev e2e --os arch             # archlinux:latest instead of cachyos/cachyos
+./dev e2e cachyos-workstation-apply   # a HEAVY scenario runs only when named
 ./dev e2e --keep file-writes    # leave a failed scenario's container up
 ./dev e2e-shell file-writes     # a shell in a fresh container for it
 ./dev e2e-shell --systemd       # ... with systemd as PID 1
@@ -29,9 +30,8 @@ A directory under `e2e/scenarios/`, named for what it proves:
 | `assert.sh` | optional | Post-conditions. Runs after the first apply and again at the end. |
 | `setup.sh` | optional | Arranges the container before anything else runs. |
 | `scenario.conf` | optional | Settings — see below. Variable assignments only. |
-| anything else | optional | Scripts or files the profile refers to by relative path. |
-
 | `transcript` | optional | Commands and what each must do — see [Transcripts](#transcripts). |
+| anything else | optional | Scripts or files the profile refers to by relative path. |
 
 ¹ unless `scenario.conf` sets `PROFILE`, or the scenario is a `transcript` alone.
 
@@ -367,9 +367,11 @@ What does not:
   (`org.gtk.Gtk3theme.Adwaita-dark`); `example-arch-apply` and
   `cachyos-workstation-apply` (`HEAVY=1`) install real applications, the
   second with OBS Studio's plugins, which are runtime extensions.
-- On Arch the `flatpak` package preconfigures Flathub system-wide, so a
-  scenario that wants to see a system remote *added* has to name it something
-  else.
+- Neither image's `flatpak` package configures a remote: after
+  `pacman -S flatpak`, `flatpak remotes --system` is empty on Arch and on
+  CachyOS alike. A profile that installs from Flathub declares it under
+  `spec.sources.flatpak`, and a scenario that wants to see a remote *added*
+  should still assert in `setup.sh` that it is absent first.
 
 ## Where the logs go
 

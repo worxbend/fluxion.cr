@@ -2180,9 +2180,9 @@ bind-mounts `/etc/hostname`).
     timeout: PT2H            # ISO-8601 or 30m; default 2 hours
 ```
 
-A system update runs on **every** `apply`, including one with
-`--skip-already-installed`: that it succeeded last week says nothing about what
-the mirrors have published since, so it is never recorded as done.
+A system update runs on **every** `apply`, converged machine or not: that it
+succeeded last week says nothing about what the mirrors have published since,
+so it is never recorded as done.
 
 `packageManager` is required and must own the whole system's packages — Cargo
 and Flatpak each own a slice of it, so "upgrade everything" has no meaning for
@@ -2406,7 +2406,7 @@ The workflow, start to finish:
 
 ```bash
 fluxion pin https://sh.rustup.rs        # a new step: print the digest to paste
-fluxion pin -c profile.yaml             # has anything changed upstream? exit 1 if so
+fluxion pin -c profile.yaml             # has anything changed upstream? exit 10 if so
 fluxion pin -c profile.yaml --write     # after reading the change: rewrite the digests
 ```
 
@@ -2751,8 +2751,10 @@ to install from the remote:
 The probe looks for the name in that installation only
 (`flatpak remotes --system|--user`). A remote that already exists under the
 name is left as it is, whatever it points at. On Arch and CachyOS the `flatpak`
-package preconfigures Flathub system-wide, so a system-scope `flathub` entry is
-usually satisfied the moment flatpak is installed.
+package configures no remote at all — installing it leaves
+`flatpak remotes --system` empty — so a profile that installs from Flathub has
+to declare it under `spec.sources.flatpak`; without the entry the first
+install fails with `Remote "flathub" not found`.
 
 ---
 

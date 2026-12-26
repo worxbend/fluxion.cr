@@ -16,8 +16,7 @@ sudo flatpak remote-add --system --no-gpg-verify e2e-local "file://$repo"
 
 equals "nothing is installed for the user" "$(flatpak list --user --columns=application)" ""
 equals "nothing is installed system-wide" "$(flatpak list --system --columns=application)" ""
-# Arch's flatpak package preconfigures Flathub system-wide (it ships
-# /etc/flatpak/remotes.d/flathub.flatpakrepo), so the remote the profile adds
-# goes by another name: being absent now is what makes it prove anything.
+# The remote the profile adds goes by a name of its own, and is checked to be
+# absent now: that is what makes finding it afterwards prove anything.
 cmd_fails "e2e-flathub is not a remote yet" \
   grep -qx e2e-flathub <(flatpak remotes --columns=name)

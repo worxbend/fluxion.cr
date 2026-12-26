@@ -262,7 +262,7 @@ True of the product today, and deliberate or unresolved rather than untested.
 
 Measured once, on one `x86_64` CachyOS machine with a warm pacman package
 cache, on the commit that merged the work described in `CHANGELOG.md` under
-*Unreleased* (`6f23da1`). Numbers go stale; the commands do not.
+*0.5.0* (`6f23da1`). Numbers go stale; the commands do not.
 
 | Command | Result |
 |---|---|

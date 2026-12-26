@@ -4,10 +4,9 @@ What a user of Fluxion would notice, newest first. Versions follow
 [Semantic Versioning](https://semver.org); before 1.0 a minor version may
 break things, and the entry says where.
 
-## Unreleased
+## 0.5.0 — 2026-12-26
 
-Everything since 0.4.2. The documentation calls this release 0.5; the version
-in `shard.yml` has not been raised and nothing is tagged.
+Everything since 0.4.2.
 
 The short version: `apply` now asks the machine what is already there, a
 profile is read strictly, the sudo password is asked for once, and all of it
@@ -207,6 +206,9 @@ spec, named in [`docs/quality.md`](docs/quality.md).
   `when: {hostname: host.domain}` matches the short name.
 - **Examples.** The scripts the Arch and Ubuntu examples name are shipped, and
   the binstaller profiles are written in binstaller's own schema.
+- **Downloads.** A download answered with HTTP 429, 500, 502, 503 or 504 is
+  asked for again, twice, a few seconds apart, before the step fails. One busy
+  CDN response used to fail a step that the next `apply` ran without complaint.
 
 ### Removed
 

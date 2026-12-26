@@ -72,11 +72,18 @@ describe Fluxion::Executor::ProcessStopper do
 
     started_at = Time.instant
     survivors = Fluxion::Executor::ProcessStopper.new(tree, interrupt_grace: 200.milliseconds).stop
+    took = Time.instant - started_at
 
     survivors.should be_empty
+    # The stopper counts a process that has exited as gone; its pid lasts until
+    # whoever inherited the orphan reaps it, which is a moment later.
+    deadline = Time.instant + 5.seconds
+    while Process.exists?(background) && Time.instant < deadline
+      sleep 10.milliseconds
+    end
     Process.exists?(background).should be_false
     # It was the second request that did it, after the first one's grace.
-    (Time.instant - started_at).should be >= 200.milliseconds
+    took.should be >= 200.milliseconds
   end
 
   it "kills what ignores both requests" do

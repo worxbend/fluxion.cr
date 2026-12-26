@@ -17,6 +17,8 @@ module Fluxion::TUI
   # drawing fiber, so all of the mutable state below — and the tree, which does
   # no locking of its own — is behind this class's one mutex.
   class ExecutionScreen
+    include TreeNavigation
+
     include ExecutionListener
 
     # Enough output to explain a failure without keeping an entire
@@ -230,16 +232,13 @@ module Fluxion::TUI
     # meaning of the action lives in one place; the rest have no action to
     # name, and inventing one would add surface rather than remove it.
     private def handle_key(event : CryTUI::KeyEvent) : Outcome
+      if action = action_for(event.code)
+        return perform(action)
+      end
+
       case event.code
-      when .up?        then perform(ActionKind::NavigateUp)
-      when .down?      then perform(ActionKind::NavigateDown)
-      when .left?      then perform(ActionKind::Collapse)
-      when .right?     then perform(ActionKind::Expand)
       when .page_up?   then move(-page)
       when .page_down? then move(page)
-      when .home?      then perform(ActionKind::NavigateTop)
-      when .end?       then perform(ActionKind::NavigateBottom)
-      when .tab?       then perform(ActionKind::FocusNextPane)
       when .enter?     then pin
       when .escape?    then return escape
       when .character? then return handle_character(event)
@@ -271,31 +270,24 @@ module Fluxion::TUI
       Outcome::Continue
     end
 
-    # ameba:disable Metrics/CyclomaticComplexity
     private def perform(action : ActionKind) : Outcome
+      return Outcome::Continue if navigate(action)
+
       case action
-      when .navigate_up?             then move(-1)
-      when .navigate_down?           then move(1)
-      when .navigate_top?            then move_to(0)
-      when .navigate_bottom?         then move_to({nodes.size - 1, 0}.max)
-      when .navigate_half_page_down? then move(page // 2)
-      when .navigate_half_page_up?   then move(-(page // 2))
-      when .navigate_next_group?     then jump_group(1)
-      when .navigate_previous_group? then jump_group(-1)
-      when .expand?                  then expand
-      when .collapse?                then collapse
-      when .toggle_fold?             then toggle_fold
-      when .expand_all?              then fold_every(false)
-      when .collapse_all?            then fold_every(true)
-      when .focus_pane_left?         then @pane = Pane::Tree
-      when .focus_pane_right?        then @pane = Pane::Output
-      when .focus_next_pane?         then @pane = @pane.next
-      when .toggle_output?           then @show_output = !@show_output
-      when .toggle_follow?           then toggle_follow
-      when .toggle_filter_failures?  then toggle_failures
-      when .toggle_help?             then @help = !@help
-      when .cycle_palette?           then Theme.cycle_palette
-      when .quit?                    then return stop_or_exit
+      when .expand?                 then expand
+      when .collapse?               then collapse
+      when .toggle_fold?            then toggle_fold
+      when .expand_all?             then fold_every(false)
+      when .collapse_all?           then fold_every(true)
+      when .focus_pane_left?        then @pane = Pane::Tree
+      when .focus_pane_right?       then @pane = Pane::Output
+      when .focus_next_pane?        then @pane = @pane.next
+      when .toggle_output?          then @show_output = !@show_output
+      when .toggle_follow?          then toggle_follow
+      when .toggle_filter_failures? then toggle_failures
+      when .toggle_help?            then @help = !@help
+      when .cycle_palette?          then Theme.cycle_palette
+      when .quit?                   then return stop_or_exit
       end
 
       Outcome::Continue
@@ -331,6 +323,14 @@ module Fluxion::TUI
 
     # ── Navigation ───────────────────────────────────────────────────────────
 
+    private def row_count : Int32
+      nodes.size
+    end
+
+    private def heading?(index : Int32) : Bool
+      nodes[index].step.nil?
+    end
+
     private def move(delta : Int32) : Nil
       if @pane.output?
         # Scrolling the output by hand is a statement that you want to look at
@@ -354,20 +354,6 @@ module Fluxion::TUI
     private def move_to(index : Int32) : Nil
       @follow = false
       @cursor = index
-    end
-
-    private def jump_group(direction : Int32) : Nil
-      rows = nodes
-      return if rows.empty?
-      index = @cursor + direction
-      while index >= 0 && index < rows.size
-        if rows[index].step.nil?
-          move_to(index)
-          return
-        end
-        index += direction
-      end
-      move_to(direction > 0 ? rows.size - 1 : 0)
     end
 
     private def current : RunTree::Node?
@@ -446,12 +432,6 @@ module Fluxion::TUI
     private def toggle_failures : Nil
       @failures_only = !@failures_only
       clamp_cursor
-    end
-
-    @page = 10
-
-    private def page : Int32
-      {@page, 1}.max
     end
 
     # ── Tree ─────────────────────────────────────────────────────────────────

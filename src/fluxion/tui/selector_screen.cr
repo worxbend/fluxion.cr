@@ -10,6 +10,8 @@ module Fluxion::TUI
   # Nothing here mutates the host or the state file. It produces a `Selection`,
   # and `Selection#apply` turns that into the profile the run will use.
   class SelectorScreen
+    include TreeNavigation
+
     # One line of the tree, flattened so cursor movement is a single index.
     # `step` is nil on a phase heading.
     record Row, phase : Phase, step : Step?
@@ -141,16 +143,13 @@ module Fluxion::TUI
     # meaning of the action lives in one place; the rest have no action to
     # name, and inventing one would add surface rather than remove it.
     private def handle_key(event : CryTUI::KeyEvent) : Outcome
+      if action = action_for(event.code)
+        return perform(action)
+      end
+
       case event.code
-      when .up?        then perform(ActionKind::NavigateUp)
-      when .down?      then perform(ActionKind::NavigateDown)
-      when .left?      then perform(ActionKind::Collapse)
-      when .right?     then perform(ActionKind::Expand)
       when .page_up?   then move(-page)
       when .page_down? then move(page)
-      when .home?      then perform(ActionKind::NavigateTop)
-      when .end?       then perform(ActionKind::NavigateBottom)
-      when .tab?       then perform(ActionKind::FocusNextPane)
       when .enter?     then return perform(ActionKind::Run)
       when .escape?    then return clear_or_cancel
       when .character?
@@ -188,40 +187,41 @@ module Fluxion::TUI
       Outcome::Continue
     end
 
-    # ameba:disable Metrics/CyclomaticComplexity
     private def perform(action : ActionKind) : Outcome
+      return Outcome::Continue if navigate(action) || change_selection(action)
+
       case action
-      when .navigate_up?             then move(-1)
-      when .navigate_down?           then move(1)
-      when .navigate_top?            then move_to(0)
-      when .navigate_bottom?         then move_to({@rows.size - 1, 0}.max)
-      when .navigate_half_page_down? then move(page // 2)
-      when .navigate_half_page_up?   then move(-(page // 2))
-      when .navigate_next_group?     then jump_group(1)
-      when .navigate_previous_group? then jump_group(-1)
-      when .expand?                  then expand
-      when .collapse?                then collapse
-      when .toggle_fold?             then toggle_fold
-      when .expand_all?              then unfold_all
-      when .collapse_all?            then fold_all
-      when .toggle_selection?        then toggle
-      when .select_all?              then select_all
-      when .select_none?             then select_none
-      when .invert_selection?        then invert
-      when .select_only_this?        then only_this
-      when .resume_from_state?       then apply_resume
-      when .reset_selection?         then reset_selection
-      when .start_search?            then start_search
-      when .focus_pane_left?         then @pane = Pane::Tree
-      when .focus_pane_right?        then @pane = Pane::Detail
-      when .focus_next_pane?         then @pane = @pane.next
-      when .toggle_help?             then @help = !@help
-      when .cycle_palette?           then notify("theme: #{Theme.cycle_palette.label}")
-      when .run?                     then return run_if_possible
-      when .quit?                    then return Outcome::Cancel
+      when .expand?           then expand
+      when .collapse?         then collapse
+      when .toggle_fold?      then toggle_fold
+      when .expand_all?       then unfold_all
+      when .collapse_all?     then fold_all
+      when .start_search?     then start_search
+      when .focus_pane_left?  then @pane = Pane::Tree
+      when .focus_pane_right? then @pane = Pane::Detail
+      when .focus_next_pane?  then @pane = @pane.next
+      when .toggle_help?      then @help = !@help
+      when .cycle_palette?    then notify("theme: #{Theme.cycle_palette.label}")
+      when .run?              then return run_if_possible
+      when .quit?             then return Outcome::Cancel
       end
 
       Outcome::Continue
+    end
+
+    # Carries out a change to what is ticked. False when the action is not one.
+    private def change_selection(action : ActionKind) : Bool
+      case action
+      when .toggle_selection?  then toggle
+      when .select_all?        then select_all
+      when .select_none?       then select_none
+      when .invert_selection?  then invert
+      when .select_only_this?  then only_this
+      when .resume_from_state? then apply_resume
+      when .reset_selection?   then reset_selection
+      else                          return false
+      end
+      true
     end
 
     private def handle_help(event : CryTUI::KeyEvent) : Outcome
@@ -283,6 +283,14 @@ module Fluxion::TUI
 
     # ── Actions ──────────────────────────────────────────────────────────────
 
+    private def row_count : Int32
+      @rows.size
+    end
+
+    private def heading?(index : Int32) : Bool
+      @rows[index].step.nil?
+    end
+
     private def move(delta : Int32) : Nil
       if @pane.detail?
         @detail_scroll = {@detail_scroll + delta, 0}.max
@@ -306,21 +314,6 @@ module Fluxion::TUI
     private def move_to(index : Int32) : Nil
       @cursor = index
       @detail_scroll = 0
-    end
-
-    # Moves to the next or previous phase heading, which is the motion you want
-    # in a profile whose phases are longer than the screen.
-    private def jump_group(direction : Int32) : Nil
-      return if @rows.empty?
-      index = @cursor + direction
-      while index >= 0 && index < @rows.size
-        if @rows[index].step.nil?
-          move_to(index)
-          return
-        end
-        index += direction
-      end
-      move_to(direction > 0 ? @rows.size - 1 : 0)
     end
 
     private def toggle : Nil
@@ -427,15 +420,6 @@ module Fluxion::TUI
     private def notify(message : String) : Nil
       @notice = message
       @notice_frames = NOTICE_FRAMES
-    end
-
-    # A page is a screenful, but the screen height is only known at render
-    # time, so this is the last one drawn. Ten is the fallback for a key
-    # pressed before the first frame.
-    @page = 10
-
-    private def page : Int32
-      {@page, 1}.max
     end
 
     # ── Rendering ────────────────────────────────────────────────────────────

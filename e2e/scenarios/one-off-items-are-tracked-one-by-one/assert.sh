@@ -8,6 +8,7 @@ cp "$E2E_PROFILE" "$edited"
 
 # A sibling's command is edited. Only that one runs again: the record of
 # `first` is about `first`, not about the step it shares.
+# shellcheck disable=SC2016  # $E2E_MODE is text in the profile, for sed to match
 sed -i 's/echo "second \$E2E_MODE"/echo "second-v2 $E2E_MODE"/' "$edited"
 fluxion_run sibling-edited apply -c "$edited"
 exit_is sibling-edited 0
@@ -16,6 +17,7 @@ file_content "$HOME/first.log" $'first\n'
 file_content "$HOME/second.log" $'second a\nsecond-v2 a\n'
 
 # A command is added to the step. Only the new one runs.
+# shellcheck disable=SC2016  # $HOME is text for the profile, not for this script
 sed -i 's|^              - name: second$|              - name: third\n                run: "echo third >> $HOME/third.log"\n              - name: second|' "$edited"
 fluxion_run sibling-added apply -c "$edited"
 exit_is sibling-added 0

@@ -10,6 +10,7 @@ executed_is apply 1
 # The body behind a guarded name is edited. Its guard still holds, so it
 # does not run — and it does not stay "about to run" in every preview after.
 edited="$HOME/edited.yaml"
+# shellcheck disable=SC2016  # $HOME is text in the profile, for sed to match
 sed 's/echo ran >> \$HOME\/already-created.log/echo ran-again >> $HOME\/already-created.log/' "$E2E_PROFILE" >"$edited"
 cmd_fails "the edit changed the profile" cmp -s "$E2E_PROFILE" "$edited"
 fluxion_run edited apply -c "$edited"

@@ -24,6 +24,7 @@ file_content "$HOME/e2e-confirm-groundwork.log" $'laid\n'
 fluxion_run preview dry-run -c "$E2E_PROFILE"
 exit_is preview 0
 output_contains preview 'wipe-scratch .*would run'
+# shellcheck disable=SC2016  # the backticks are text to match, not a command
 output_contains preview 'declares `confirm`: an apply runs this only with --yes'
 
 # --- with --yes ---------------------------------------------------------------

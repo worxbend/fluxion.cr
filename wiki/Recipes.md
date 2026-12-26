@@ -391,7 +391,11 @@ list it. See [`aur-packages`](../docs/config-schema.md#aur-packages).
 
 ## A step that should only run once
 
-Give it something observable:
+Every command does: one with nothing to ask the machine about runs once and
+is skipped from then on, on the record of that run, until you edit it. That
+record lives on the machine where it ran — which is not the same as the work
+having been done. To have the machine asked instead, give the step something
+observable:
 
 ```yaml
 - name: rustup
@@ -417,6 +421,10 @@ Better still, use the typed kind, which pins the installer:
 It is skipped once `~/.cargo/bin/rustup` exists, and when upstream changes the
 script the run fails rather than executing bytes nobody reviewed. `fluxion pin`
 prints the digest for a new step and rewrites it after you have read a change.
+
+For one command among several, `creates: PATH` or `unless: COMMAND` on the
+item does the same job as a `probeCommand` on the step, and `status`, `diff`
+and `dry-run` ask it too.
 
 ## Porting a script full of `curl … | sh`
 
@@ -595,6 +603,11 @@ phases:
 `development` and `desktop` both wait for `base` and are independent of each
 other. If `base` fails, both are reported as blocked rather than run against a
 machine that is not ready.
+
+Phases otherwise run in the order they are written: `development`, then
+`desktop`. `dependsOn` only ever moves a phase later, to after what it names,
+so a closing phase belongs at the end of the list and needs no `dependsOn` to
+stay there.
 
 ```bash
 fluxion graph --format dot | dot -Tpng > phases.png

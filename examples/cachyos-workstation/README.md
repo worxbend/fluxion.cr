@@ -99,6 +99,15 @@ The checkout is named once, as `spec.vars.bootstrap` in `workstation.yaml`.
   `texlive-basic`. `com.oguzhaninan.Stacer` has left Flathub; the pacman
   `stacer` is installed, on CachyOS only, which is the one that packages it.
 - **Nothing is repeated.** A second run installs nothing it finds in place.
+  On a machine the scripts already set up, the first run mostly looks: it
+  installs what is missing, and marks as explicitly installed
+  (`pacman -D --asexplicit`) any listed package that is there only as another
+  package's dependency, so that removing that other package later does not
+  take it away.
+- **In the order of the files.** Phases run in the order `workstation.yaml`
+  lists its parts, each after what it depends on: system, packages, shell,
+  toolchains and their tools, binaries, fonts, applications, dotfiles, tmux,
+  and the login session last.
 
 ## A file for one machine
 

@@ -5,33 +5,14 @@
 ```bash
 git clone https://github.com/worxbend/fluxion.cr
 cd fluxion.cr
-shards install
+./dev check
 ```
 
-Crystal 1.21 or newer. The only runtime dependency is `kiwi` (a Cassowary
-solver, used by the vendored TUI toolkit for layout).
+The host needs Docker and bash, and no Crystal toolchain: `./dev` runs
+everything in containers. It is what CI's end-to-end job uses and the quickest
+way to a working setup on a new machine.
 
 ## The loop
-
-```bash
-crystal spec                    # tests
-./lib/ameba/bin/ameba src spec  # lints
-crystal tool format src spec    # formatting
-shards build                    # ./bin/fluxion
-```
-
-All three must be clean before a commit. The suite runs in seconds because
-nothing in it spawns a package manager. `./dev check` runs the same four
-steps in Docker, with no toolchain on the host — see below.
-
-The linter binary is built once with `shards build ameba` from `lib/ameba`; the
-command above assumes it is there.
-
-## The harness: everything in Docker
-
-`./dev` runs all of the above in containers, so the host needs Docker and
-bash and no Crystal toolchain at all. It is what CI's end-to-end job uses and
-the quickest way to a working setup on a new machine:
 
 ```bash
 ./dev check             # format check, ameba, specs, static build
@@ -40,8 +21,21 @@ the quickest way to a working setup on a new machine:
 ./dev build             # .dev/bin/fluxion — static, runs on any Linux
 ./dev e2e               # the end-to-end scenarios
 ./dev all               # check + e2e
+./dev shellcheck        # the harness's own scripts
 ./dev help
 ```
+
+`./dev check` must be clean before a commit, and `./dev e2e` before a change
+to what happens on a real machine is called done. The specs run in well under
+a minute because nothing in them spawns a package manager.
+
+With Crystal 1.21 or newer installed, the same four checks are `crystal tool
+format --check src spec`, `./bin/ameba src spec` (built once from
+`lib/ameba/src/cli.cr`), `crystal spec` and `shards build`, after `shards
+install`. The only runtime dependency is `kiwi`, a Cassowary solver the
+vendored TUI toolkit uses for layout.
+
+## The harness
 
 The toolchain image is `crystallang/crystal:1.21.0-alpine`, the same one CI
 and the release build use. The source tree is mounted read-only; installed
@@ -74,9 +68,16 @@ For every scenario the runner:
 ```bash
 ./dev e2e                      # all of them, 4 at a time
 ./dev e2e -j 8 pacman-packages file-writes
+./dev e2e --os arch            # on archlinux:latest instead of cachyos/cachyos
 ./dev e2e --keep commands      # keep a failed scenario's container
 ./dev e2e-shell --systemd      # poke around in a fresh container
 ```
+
+A scenario that sets `HEAVY=1` downloads gigabytes and is left out of a plain
+`./dev e2e`; it runs when it is named. There are two:
+`cachyos-workstation-apply` and `example-arch-apply`.
+[`quality.md`](quality.md) lists what the scenarios prove, area by area, and
+what nothing proves.
 
 Logs for every stage land in `.dev/e2e/latest/<scenario>/`; start with
 `runner.log`.
@@ -97,13 +98,18 @@ only this checkout's share of it, `./dev clean --all` the shared caches too.
 ## Trying it
 
 ```bash
-./bin/fluxion validate -c examples/example-fedora.yaml
-./bin/fluxion dry-run  -c examples/example-arch.yaml
-./bin/fluxion status   -c examples/example-arch.yaml
+./dev fluxion validate -c examples/example-fedora.yaml
+./dev fluxion dry-run  -c examples/example-arch.yaml
+./dev fluxion status   -c examples/cachyos-workstation/
 ```
 
-`dry-run`, `plan`, `status`, `diff`, and `doctor` never mutate anything, so
-they are safe to run against a real profile on your own machine.
+`./dev fluxion` runs the binary that `./dev build` made in a throwaway
+CachyOS container, with the repository mounted read-only at `/repo`.
+
+`validate`, `plan`, `dry-run`, `status`, `diff` and `doctor` change nothing —
+every scenario proves that of its dry run by snapshotting the machine before
+and after — but while working on Fluxion they go through a container like
+everything else: the binary under test is the one that may be wrong.
 
 `dry-run` (and `apply --probe-only`, which is the same thing) runs every probe
 and reports what an apply would still have to do, without doing it.
@@ -287,8 +293,12 @@ core domain model, the config parser and TUI, the CLI surface, and the
 executor. They pin exact enum spellings, argv vectors, validation messages, and
 the state file format.
 
-Consult them before changing anything user-visible. They are the reason this
-implementation can claim parity rather than merely resemblance.
+They are where this implementation started, not where it is: `apply`
+converges by default, profiles are parsed strictly and sudo is asked for once,
+none of which the Java version did. `.port-spec/STATUS.md` lists the
+divergences that were deliberate. What Fluxion does today is described in
+`docs/`, changes since the last release in `CHANGELOG.md`, and what is proven
+in [`quality.md`](quality.md).
 
 ## Moving a delegated tool to a new release
 
@@ -326,12 +336,14 @@ Tag a version and push it. The release workflow builds a static Linux binary
 and publishes it with a SHA-256 checksum file and a copy of the install script.
 
 ```bash
-git tag -a v0.2.0 -m "v0.2.0"
-git push origin v0.2.0
+git tag -a v0.5.0 -m "v0.5.0"
+git push origin v0.5.0
 ```
 
 Update `version:` in `shard.yml` first — `fluxion --version` reads it at
-compile time.
+compile time — and give the `Unreleased` section of `CHANGELOG.md` the
+version and the date. Run `./dev all`, `./dev e2e --os arch` and the two
+`HEAVY` scenarios by name on the commit that will carry the tag.
 
 ## Publishing the site and the wiki
 

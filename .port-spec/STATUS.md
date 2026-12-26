@@ -1,81 +1,35 @@
 # Port status
 
-Tracks the Crystal implementation against the Java behavioural spec in this
-directory. Update it as work lands.
+**Superseded.** This file tracked the Crystal port against the Java
+behavioural spec in this directory. The port is finished and the product has
+since moved past the spec on purpose, so nothing here is kept up to date
+except the list of divergences below, which is still the record of where and
+why the two implementations differ.
 
-## Complete
+For the current state of things:
 
-**Core domain** (`src/fluxion/core/`) — validated data with no IO. All step
-kinds, trust anchors, `when` conditions, restart policies, execution events and
-results, the job/profile aggregate with dependency ordering.
+- what Fluxion does — `README.md` and `docs/`;
+- what changed since the last release — `CHANGELOG.md`;
+- what is proven, by which test, and what is not — `docs/quality.md`.
 
-**Config** (`src/fluxion/config/`) — both frontends onto one `Profile`:
+The gaps this file used to list, and what became of them:
 
-- stable `profile`/`os`/`jobs` DAG schema, with `phases`/`modules` aliases
-- `WorkstationProfile` manifest: 25 plan kinds, `${}` interpolation, `when`
-  selection, `spec.sources`, did-you-mean suggestions
-- diagnostics carry the exact config path and accumulate rather than raising
+| Gap, as recorded at 0.4.2 | Now |
+|---|---|
+| No sudo session; each command ran `sudo -n` by itself | `apply` asks once, up front, and keeps the session alive. `docs/privileges.md`; e2e `sudo-password-session`, `password-sudo-whole-workstation`. |
+| No password prompt in the terminal UI | sudo asks on the ordinary screen after the selector and before the run view. e2e `tui-apply-journey`, `sudo-password-refusals`. |
+| `.zip` and `.tar.xz` not handled in-process | Unchanged, and narrower than it sounded: Fluxion's own extractor reads `tar.gz` only and is used for one thing, unpacking the release assets of the tools it delegates to. Binaries a profile installs are `binstaller-profile`'s business, archive format included. |
+| Wiki not published | Unchanged: the pages are in `wiki/`; see `wiki/README.md`. |
 
-**Host detection** (`src/fluxion/host.cr`) — `/etc/os-release`, architecture,
-PATH lookup, target user under sudo.
-
-**Executor** (`src/fluxion/executor/`):
-
-- redaction: secret patterns, terminal-control stripping, streaming PEM masking
-- process execution: merged streams, fiber pump, bounded capture, timeout kill
-- sudo: `sudo -n -- <trust-resolved target>`, root-owned ancestry checks
-- verified downloads: HTTPS-only with per-redirect revalidation, streaming byte
-  ceiling, truncation detection, digest checked before the file is returned
-- signature verification: gpg status output parsed rather than its exit code
-  trusted; every VALIDSIG must name the configured signer; SHA-1 rejected
-- checksum documents, treated as supplemental metadata only
-- bounded tar.gz extraction: decompressed stream bounded, exact post-strip
-  path matching, ambiguity refused
-- atomic installer with a privileged path that re-verifies after staging
-- probes for every kind with an observable footprint, plus `probeCommand`
-- **every step kind has an executor** — verified by previewing all nine example
-  profiles with zero unhandled kinds
-- orchestrator: ordering, blocking on failed dependencies, skip decisions,
-  cancellation, interrupt checkpoints
-
-**State** (`src/fluxion/state/`) — atomic private writes, schema versioning,
-per-item and per-job records, job fingerprints, resume points, and migration
-from the Java schema.
-
-**CLI** (`src/fluxion/cli/`) — all eighteen commands: `apply`, `dry-run`,
-`plan`, `status`, `diff`, `explain`, `doctor`, `lint`, `state`, `report`,
-`tools`, `generate`, `snapshot`, `import`, `validate`, `list`, `graph`,
-`kinds`. Colour layer and live reporter.
-
-**TUI** (`src/fluxion/tui/`) — pre-run selector and live execution screen on
-the vendored CryTUI.
-
-**Docs** — README, `docs/` (commands, config schema, workstation profiles,
-architecture, development), the GitHub Pages site with `install.sh`, and
-`wiki/`.
-
-**CI** — formatting, lints, specs, build, then validating and previewing every
-example profile. Release builds a static binary per architecture with a
-combined checksum file.
-
-## Known gaps
-
-- **Sudo session.** Each privileged command runs `sudo -n` independently. A
-  session that authenticates once per run — with a keepalive and `sudo -k` on
-  exit — is not implemented, so a host whose sudo timestamp has expired will
-  fail privileged steps rather than prompting once up front.
-- **`.zip` and `.tar.xz` delegation.** Recognised and refused with an
-  explanation. Fluxion does not yet drive `binstaller` for them.
-- **TUI sudo prompt.** The selector and execution screens are complete; there
-  is no in-TUI password prompt, so privileged steps rely on an existing sudo
-  timestamp.
-- **Wiki publication.** Pages are written and ready in `wiki/`; GitHub wikis
-  are unavailable for this repository while it is private on the free plan.
-  See `wiki/README.md`.
+Three larger departures from the Java behaviour are not in the list below
+because they are the product now, not footnotes to a port: `apply` converges
+by default instead of running everything, profiles are parsed strictly, and
+phases run in declared order. `CHANGELOG.md` describes each.
 
 ## Deliberate divergences from the Java implementation
 
-- `--phase` is `--job`. One vocabulary throughout, matching the docs.
+- One vocabulary throughout: phases and steps, where the Java version had
+  jobs and modules. The flags are `--phase` and `--from-phase`.
 - `import` emits a complete profile rather than a bare fragment, so the output
   validates and previews without hand-editing a header onto it.
 - Colour is automatic and honours `NO_COLOR`.
@@ -121,8 +75,5 @@ combined checksum file.
 
 ## Conventions
 
-- `crystal spec`, `./lib/ameba/bin/ameba src spec`, and
-  `crystal tool format --check src spec` must all be clean.
-- Commit gradually, Conventional Commits, no co-author trailer.
-- The four spec documents here are the behavioural reference; consult them
-  before changing anything user-visible.
+See `CLAUDE.md` and `docs/development.md`. The four spec documents here are
+where the port started; consult `docs/` for what is true today.

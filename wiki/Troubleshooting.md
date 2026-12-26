@@ -59,11 +59,13 @@ sent SIGINT first so pacman rolls back and removes its lock. If a pacman was
 killed some other way, check that none is running (`pgrep -a pacman`) and
 remove `/var/lib/pacman/db.lck`.
 
-## "explicit confirmation required; re-run with --yes"
+## "1 item declares `confirm` and runs only with --yes"
 
 A step declared `confirm`. Fluxion does not prompt for these in either mode: a
 run that waits for input is a run that hangs unattended in CI or under a
-timeout.
+timeout. `apply` says so before it starts — exit 2, the items named, nothing
+changed — instead of failing when it gets to one. An item that is already in
+place is not asked about.
 
 ```bash
 fluxion apply --yes

@@ -17,8 +17,10 @@
 
 You write a YAML profile describing the machine you want. Fluxion shows you
 exactly what it would do, then does the parts that make sense for the host it
-is running on. It is built for Arch Linux and CachyOS first, and also drives
-Fedora, Debian and Ubuntu, and openSUSE.
+is running on. It is built for Arch Linux and CachyOS, and that is where it is
+tested by applying real profiles to real systems. It also has kinds for
+Fedora, Debian and Ubuntu, and openSUSE; those are covered by unit tests
+only — [docs/quality.md](docs/quality.md) says exactly what is proven where.
 
 ```bash
 fluxion validate -c workstation.yaml   # is this profile sound?
@@ -128,8 +130,9 @@ spec:
             config: ./binstaller.yaml
 ```
 
-Phases run in dependency order, and a phase whose dependency failed on a
-required step is reported as blocked rather than silently skipped. Steps carry
+Phases run in the order they are written, each after the phases it depends
+on, and a phase whose dependency failed on a required step is reported as
+blocked rather than silently skipped. Steps carry
 `when` rules, so one profile can do the right thing on a laptop and a desktop,
 or on Arch and on Fedora — `dnf-packages`, `apt-packages` and
 `zypper-packages` are kinds like `pacman-packages`. See
@@ -146,8 +149,9 @@ gives your editor completion for all of it.
 [`examples/cachyos-workstation/`](examples/cachyos-workstation) is the whole
 of a real workstation written that way — a hundred packages, seven toolchain
 installers, Flatpak applications, dotfiles, fonts — with a README on running
-it on a fresh install. It is applied start to finish in a container by the
-test suite, and it is the one to start from.
+it on a fresh install. The test suite previews it on every run and applies it
+start to finish in a container before a release, and it is the one to start
+from.
 
 ## Commands
 
@@ -262,6 +266,9 @@ These are deliberate, and each has a reason:
 - [Registries](docs/registry.md)
 - [Architecture](docs/architecture.md)
 - [Development](docs/development.md)
+- [What is tested, and how](docs/quality.md) — which behaviour is proven on a
+  real system, which only by unit specs, and which not at all
+- [Changelog](CHANGELOG.md)
 
 Example profiles live in [`examples/`](examples). Start with
 [`examples/cachyos-workstation/`](examples/cachyos-workstation): a complete
@@ -275,9 +282,9 @@ Fluxion began as a Java 25 / Mill / GraalVM project. This is a ground-up
 Crystal reimplementation of the same product: the same command surface, the same
 trust rules, and the same idea of what a profile describes.
 
-State files written by the Java version are read directly, so upgrading does
-not mean reinstalling everything you already have. Profiles are written
-differently — the [migration
+State files written by the Java version are read directly, and `apply` asks
+the machine before it installs anything, so upgrading does not mean
+reinstalling what you already have. Profiles are written differently — the [migration
 page](https://github.com/worxbend/fluxion.cr/wiki/Migrating-from-Java) maps the
 old fields onto the current ones.
 
@@ -288,12 +295,12 @@ better validation messages, more installer kinds, sharper TUI details, safer
 execution edges.
 
 ```bash
-crystal spec                    # tests
-./lib/ameba/bin/ameba src spec  # lints
-crystal tool format src spec    # formatting
+./dev check     # formatting, lints, specs and a static build, in Docker
+./dev e2e       # every scenario: real profiles applied in CachyOS containers
 ```
 
-All three must be clean. See [docs/development.md](docs/development.md).
+Both must be clean; neither needs a Crystal toolchain on your machine, and
+nothing is ever applied to it. See [docs/development.md](docs/development.md).
 
 ## Licence
 

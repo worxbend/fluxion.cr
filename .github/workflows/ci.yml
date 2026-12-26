@@ -6,53 +6,31 @@ on:
   pull_request:
 
 jobs:
+  # Through `./dev`, the same way it is run on a workstation: as an unprivileged
+  # user under an init process. Run directly in the toolchain container the
+  # specs were root with no init, where `apply` behaves differently and an
+  # exited orphan is never reaped, and ten of them failed for that alone.
   test:
     runs-on: ubuntu-latest
-    container: crystallang/crystal:1.21.0-alpine
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache shards
-        uses: actions/cache@v4
-        with:
-          path: lib
-          key: shards-${{ hashFiles('shard.lock') }}
-
-      - name: Install dependencies
-        run: shards install --frozen
-
-      - name: Check formatting
-        run: crystal tool format --check src spec
-
-      # `ameba` is a target of ameba's own shard, not of ours, so it is built
-      # from its entrypoint rather than with `shards build ameba`.
-      - name: Lint
-        run: |
-          mkdir -p bin
-          crystal build lib/ameba/src/cli.cr -o bin/ameba
-          ./bin/ameba src spec --no-color
-
-      - name: Test
-        run: crystal spec
-
-      - name: Build
-        run: shards build --error-on-warnings
+      - name: Format, lint, spec and build
+        run: ./dev check
 
       # The example profiles exercise every step kind against the real schema,
       # so a regression in any parser shows up here even if a spec missed it.
       #
-      # Validated only. A dry run asks the host and the delegated tools what
-      # is already there, and this container is Alpine: binstaller's release
-      # binary cannot start on musl and there is no pacman to ask. The examples
-      # are previewed where that means something, in the e2e job below
-      # (example-arch-dry-run, cachyos-workstation-dry-run,
+      # Validated only; the binary is static, so it runs on the runner as it
+      # is. The examples are previewed where that means something, in the e2e
+      # job below (example-arch-dry-run, cachyos-workstation-dry-run,
       # tools-full-list-dry-run, example-composed-directory).
       - name: Validate the example profiles
         run: |
           for profile in examples/*.yaml examples/cachyos-workstation/; do
             echo "validating $profile"
-            ./bin/fluxion validate -c "$profile" --no-color
+            ./.dev/bin/fluxion validate -c "$profile" --no-color
           done
 
   # The specs above never spawn a package manager. This job does: every

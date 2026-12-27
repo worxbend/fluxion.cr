@@ -4,611 +4,632 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fluxion — turn a fresh Linux machine into your machine</title>
-<meta name="description" content="One YAML file. One preview. One run. A Crystal workstation bootstrapper that shows you exactly what it would do before it does anything.">
+<meta name="description" content="Describe your Linux workstation in one YAML profile. Fluxion previews the exact commands, runs them, and skips what is already there. Built for Arch Linux and CachyOS.">
 <link rel="canonical" href="https://worxbend.github.io/fluxion.cr/">
+<meta name="theme-color" content="#fff9df" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1512" media="(prefers-color-scheme: dark)">
 
 <meta property="og:type" content="website">
 <meta property="og:title" content="Fluxion">
-<meta property="og:description" content="Turn a fresh Linux machine into your machine. One YAML file. One preview. One run.">
+<meta property="og:description" content="Turn a fresh Linux machine into your machine. One YAML profile, one preview, one run.">
 <meta property="og:url" content="https://worxbend.github.io/fluxion.cr/">
 <meta name="twitter:card" content="summary">
 
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%E2%9A%A1%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 3c14 0 29 6 29 29S46 61 32 61 3 55 3 32 18 3 32 3z' fill='%231fa35c'/%3E%3Cpath d='M36 9 17 35h13l-5 20 22-28H33z' fill='%230f1512'/%3E%3C/svg%3E">
 
 <style>
 :root {
-  --bg: #08090c;
-  --bg-soft: #0e1116;
-  --panel: #11151b;
-  --panel-2: #151a22;
-  --line: #1f2630;
-  --line-soft: #171d25;
-  --text: #e8ecf2;
-  --text-dim: #98a3b3;
-  --text-faint: #6b7686;
-  --accent: #5eead4;
-  --accent-2: #818cf8;
-  --green: #4ade80;
-  --yellow: #fbbf24;
-  --cyan: #38bdf8;
-  --red: #f87171;
-  --radius: 14px;
+  color-scheme: light dark;
+  --bg: #fffdf5;
+  --cream: #fff9df;
+  --card: #ffffff;
+  --ink: #14201a;
+  --ink-soft: #46584d;
+  --line: #14201a;
+  --green: #1fa35c;
+  --green-deep: #157a45;
+  --lime: #c6f432;
+  --yellow: #ffd84a;
+  --mint: #dff7e6;
+  --link: #157a45;
+  --shadow: #14201a;
+  --term: #0f1512;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif;
-  --maxw: 1080px;
+  --maxw: 1120px;
 }
-
-@media (prefers-color-scheme: light) {
+@media (prefers-color-scheme: dark) {
   :root {
-    --bg: #fbfcfe;
-    --bg-soft: #f4f6fa;
-    --panel: #ffffff;
-    --panel-2: #f7f9fc;
-    --line: #e2e7ef;
-    --line-soft: #edf1f6;
-    --text: #10141b;
-    --text-dim: #55606f;
-    --text-faint: #7d8798;
-    --accent: #0d9488;
-    --accent-2: #5b60e8;
-    --green: #16a34a;
-    --yellow: #b45309;
-    --cyan: #0284c7;
-    --red: #dc2626;
+    --bg: #0f1512;
+    --cream: #141d18;
+    --card: #18231d;
+    --ink: #eef6ef;
+    --ink-soft: #a9bbaf;
+    --line: #2f4237;
+    --green: #2fbf71;
+    --green-deep: #1c7d49;
+    --mint: #1a2a21;
+    --link: #7be3a6;
+    --shadow: #060a08;
+    --term: #0a0f0c;
   }
 }
 
 * { box-sizing: border-box; }
-
-html { scroll-behavior: smooth; }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
   background: var(--bg);
-  color: var(--text);
-  font-family: var(--sans);
-  font-size: 17px;
-  line-height: 1.65;
-  -webkit-font-smoothing: antialiased;
+  color: var(--ink);
+  font: 17px/1.6 var(--sans);
   overflow-x: hidden;
 }
-
-/* The one piece of decoration: a slow flux behind the hero. */
-.aurora {
-  position: fixed;
-  inset: -30vh -10vw auto;
-  height: 90vh;
-  pointer-events: none;
-  z-index: 0;
-  background:
-    radial-gradient(45vw 40vh at 22% 18%, color-mix(in oklab, var(--accent) 22%, transparent), transparent 65%),
-    radial-gradient(40vw 36vh at 76% 8%, color-mix(in oklab, var(--accent-2) 20%, transparent), transparent 62%);
-  filter: blur(28px);
-  opacity: .5;
+a { color: var(--link); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 3px solid var(--green); outline-offset: 3px; border-radius: 6px; }
+code, pre, kbd { font-family: var(--mono); }
+p code, li code, td code {
+  font-size: .88em; padding: .12em .4em; border-radius: 6px;
+  background: var(--mint); color: var(--ink); white-space: nowrap;
 }
-@media (prefers-color-scheme: light) { .aurora { opacity: .32; } }
-
-.wrap { width: min(100% - 2.5rem, var(--maxw)); margin-inline: auto; position: relative; z-index: 1; }
-
-/* ── nav ─────────────────────────────────────────────────────────── */
-nav {
-  position: sticky; top: 0; z-index: 50;
-  backdrop-filter: blur(14px);
-  background: color-mix(in oklab, var(--bg) 78%, transparent);
-  border-bottom: 1px solid var(--line-soft);
-}
-nav .wrap { display: flex; align-items: center; gap: 1.5rem; height: 60px; }
-.brand { font-weight: 650; letter-spacing: -.02em; font-size: 1.05rem; margin-right: auto; display: flex; align-items: center; gap: .55rem; }
-.brand .spark {
-  width: 9px; height: 9px; border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 12px var(--accent);
-}
-nav a { color: var(--text-dim); text-decoration: none; font-size: .93rem; transition: color .15s; }
-nav a:hover { color: var(--text); }
-@media (max-width: 720px) { nav .hide-sm { display: none; } }
-
-/* ── hero ────────────────────────────────────────────────────────── */
-header { padding: 5.5rem 0 3.5rem; }
-.eyebrow {
-  display: inline-flex; align-items: center; gap: .5rem;
-  font-family: var(--mono); font-size: .78rem; letter-spacing: .04em;
-  color: var(--text-dim);
-  border: 1px solid var(--line); border-radius: 999px;
-  padding: .3rem .8rem; margin-bottom: 1.6rem;
-  background: var(--panel);
-}
-h1 {
-  font-size: clamp(2.4rem, 6.2vw, 4rem);
-  line-height: 1.04; letter-spacing: -.035em; font-weight: 700;
-  margin: 0 0 1.1rem;
-  max-width: 17ch;
-}
-h1 .grad {
-  background: linear-gradient(100deg, var(--accent), var(--accent-2));
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-}
-.lede { font-size: clamp(1.05rem, 2.2vw, 1.28rem); color: var(--text-dim); max-width: 60ch; margin: 0 0 2.2rem; }
-
-/* install command */
-.install { display: flex; flex-wrap: wrap; gap: .75rem; align-items: stretch; margin-bottom: .9rem; }
-.cmd {
-  display: flex; align-items: center; gap: .8rem;
-  flex: 1 1 460px; min-width: 0;
-  background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--radius); padding: .85rem 1rem;
-  font-family: var(--mono); font-size: .85rem;
-}
-.cmd .prompt { color: var(--accent); user-select: none; }
-.cmd code { overflow-x: auto; white-space: nowrap; scrollbar-width: none; color: var(--text); }
-.cmd code::-webkit-scrollbar { display: none; }
-.copy {
-  margin-left: auto; flex: none;
-  background: var(--panel-2); border: 1px solid var(--line); color: var(--text-dim);
-  border-radius: 8px; padding: .35rem .6rem; font-size: .75rem; font-family: var(--mono);
-  cursor: pointer; transition: all .15s;
-}
-.copy:hover { color: var(--text); border-color: var(--accent); }
-.copy.done { color: var(--green); border-color: var(--green); }
-
-.btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
-  padding: .85rem 1.4rem; border-radius: var(--radius);
-  font-size: .95rem; font-weight: 550; text-decoration: none;
-  border: 1px solid var(--line); color: var(--text); background: var(--panel);
-  transition: all .15s;
-}
-.btn:hover { border-color: var(--accent); transform: translateY(-1px); }
-.btn-primary {
-  background: linear-gradient(100deg, var(--accent), var(--accent-2));
-  color: #06090d; border-color: transparent; font-weight: 650;
-}
-@media (prefers-color-scheme: light) { .btn-primary { color: #fff; } }
-.btn-primary:hover { filter: brightness(1.08); }
-
-.fineprint { font-size: .87rem; color: var(--text-faint); max-width: 62ch; }
-.fineprint a { color: var(--text-dim); }
-
-/* ── terminal ────────────────────────────────────────────────────── */
-.term {
-  background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--radius); overflow: hidden;
-  box-shadow: 0 24px 60px -30px rgba(0,0,0,.7);
-}
-.term-bar {
-  display: flex; align-items: center; gap: .5rem;
-  padding: .6rem .9rem; border-bottom: 1px solid var(--line-soft);
-  background: var(--panel-2);
-}
-.term-bar .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
-.term-bar .title { margin-left: .6rem; font-family: var(--mono); font-size: .75rem; color: var(--text-faint); }
-.term pre {
-  margin: 0; padding: 1.1rem 1.2rem;
-  font-family: var(--mono); font-size: .795rem; line-height: 1.62;
-  overflow-x: auto; color: var(--text-dim);
-  tab-size: 2;
-}
-.term pre::-webkit-scrollbar { height: 8px; }
-.term pre::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
-
-.g { color: var(--green); }
-.y { color: var(--yellow); }
-.c { color: var(--cyan); }
-.r { color: var(--red); }
-.d { color: var(--text-faint); }
-.b { color: var(--text); font-weight: 600; }
-
-/* ── sections ────────────────────────────────────────────────────── */
-section { padding: 4.5rem 0; }
-section + section { border-top: 1px solid var(--line-soft); }
+.wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 24px; }
+h1, h2, h3 { line-height: 1.1; letter-spacing: -.03em; margin: 0; text-wrap: balance; }
+h2 { font-size: clamp(1.9rem, 4.2vw, 3rem); font-weight: 800; }
+h3 { font-size: 1.2rem; letter-spacing: -.01em; }
+.sub { font-size: 1.12rem; color: var(--ink-soft); max-width: 62ch; margin: 16px 0 0; }
 .kicker {
-  font-family: var(--mono); font-size: .76rem; letter-spacing: .11em;
-  text-transform: uppercase; color: var(--accent); margin-bottom: .9rem;
+  display: inline-block; font: 700 .78rem/1 var(--mono); text-transform: uppercase; letter-spacing: .12em;
+  background: var(--lime); color: #14201a; padding: 7px 12px; border-radius: 999px; margin-bottom: 18px;
+  border: 2px solid #14201a;
 }
-h2 { font-size: clamp(1.6rem, 3.4vw, 2.15rem); letter-spacing: -.025em; line-height: 1.15; margin: 0 0 1rem; font-weight: 660; }
-h3 { font-size: 1.06rem; margin: 0 0 .5rem; letter-spacing: -.012em; font-weight: 620; }
-p { margin: 0 0 1rem; }
-.sub { color: var(--text-dim); max-width: 64ch; margin-bottom: 2.4rem; }
+section { padding: 88px 0; }
 
-.split { display: grid; gap: 2.5rem; grid-template-columns: 1fr; align-items: start; }
-@media (min-width: 900px) { .split { grid-template-columns: 1fr 1.15fr; gap: 3rem; } }
-
-.cards { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }
-.card {
-  background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--radius); padding: 1.4rem;
-  transition: border-color .18s, transform .18s;
+/* Nav */
+nav {
+  position: sticky; top: 0; z-index: 20;
+  background: color-mix(in srgb, var(--cream) 88%, transparent);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border-bottom: 2px solid var(--line);
 }
-.card:hover { border-color: color-mix(in oklab, var(--accent) 45%, var(--line)); transform: translateY(-2px); }
-.card p { color: var(--text-dim); font-size: .93rem; margin: 0; }
-.card .mark { font-family: var(--mono); color: var(--accent); font-size: .8rem; margin-bottom: .7rem; display: block; }
-
-pre.code {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 1.1rem 1.2rem; margin: 0; overflow-x: auto;
-  font-family: var(--mono); font-size: .8rem; line-height: 1.6; color: var(--text-dim);
+nav .wrap { display: flex; align-items: center; gap: 26px; height: 64px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.25rem; letter-spacing: -.03em; color: var(--ink); text-decoration: none; margin-right: auto; }
+.brand svg { width: 32px; height: 32px; }
+nav a.link { color: var(--ink); text-decoration: none; font-weight: 600; font-size: .95rem; }
+nav a.link:hover { text-decoration: underline; text-decoration-thickness: 2px; }
+.pill {
+  display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: .92rem; text-decoration: none;
+  padding: 8px 14px; border-radius: 999px; background: var(--ink); color: var(--bg);
 }
-pre.code .k { color: var(--accent-2); }
-pre.code .s { color: var(--green); }
-pre.code .cm { color: var(--text-faint); font-style: italic; }
+.pill svg { width: 18px; height: 18px; fill: currentColor; }
 
-/* step flow */
-.flow { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(142px, 1fr)); margin-top: 1.6rem; }
+/* Hero */
+.hero { background: var(--cream); position: relative; padding: 72px 0 0; }
+.hero .blob { position: absolute; border-radius: 50%; pointer-events: none; }
+.hero .b1 { width: 420px; height: 420px; right: -120px; top: -140px; background: var(--yellow); opacity: .55; }
+.hero .b2 { width: 180px; height: 180px; right: 190px; top: -90px; background: var(--lime); opacity: .7; }
+.hero .b3 { width: 260px; height: 260px; left: -130px; bottom: 60px; background: var(--lime); opacity: .3; }
+@media (prefers-color-scheme: dark) { .hero .blob { opacity: .1; } }
+.hero-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 48px; align-items: center; }
+.badge {
+  display: inline-flex; align-items: center; gap: 8px; font: 700 .82rem/1 var(--mono);
+  padding: 8px 12px; border-radius: 999px; border: 2px solid var(--line); background: var(--card); color: var(--ink);
+  text-decoration: none;
+}
+.badge i { width: 9px; height: 9px; border-radius: 50%; background: var(--green); display: inline-block; }
+h1 { font-size: clamp(2.5rem, 5.6vw, 4.1rem); font-weight: 800; margin: 22px 0 0; }
+h1 .hl {
+  background: linear-gradient(transparent 58%, var(--lime) 58%, var(--lime) 92%, transparent 92%);
+  padding: 0 .08em;
+}
+@media (prefers-color-scheme: dark) { h1 .hl { background: none; color: var(--lime); padding: 0; } }
+.lede { font-size: 1.2rem; color: var(--ink-soft); margin: 22px 0 0; max-width: 46ch; }
+.cta { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 30px; }
+.btn {
+  display: inline-flex; align-items: center; gap: 10px; font-weight: 800; text-decoration: none; font-size: 1rem;
+  padding: 13px 22px; border-radius: 14px; border: 2px solid #14201a; color: #14201a; background: #fff;
+  box-shadow: 4px 4px 0 var(--shadow); transition: transform .12s ease, box-shadow .12s ease;
+}
+.btn:hover { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--shadow); }
+.btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
+.btn.primary { background: var(--lime); }
+.install {
+  margin-top: 26px; display: flex; align-items: center; gap: 10px; max-width: 100%;
+  background: var(--term); color: #d7e3da; border-radius: 14px; padding: 12px 12px 12px 16px;
+  border: 2px solid #14201a; box-shadow: 4px 4px 0 var(--shadow);
+}
+.install code { font-size: .84rem; white-space: nowrap; overflow-x: auto; flex: 1; scrollbar-width: none; }
+.install code::-webkit-scrollbar { display: none; }
+.install .p { color: #5ee08f; font-weight: 700; font-family: var(--mono); }
+.copy {
+  font: 700 .78rem/1 var(--mono); cursor: pointer; flex: none;
+  padding: 9px 12px; border-radius: 9px; border: 0; background: #c6f432; color: #14201a;
+}
+.copy.done { background: #5ee08f; }
+.fine { font-size: .9rem; color: var(--ink-soft); margin: 14px 0 0; max-width: 52ch; }
+
+/* Terminal */
+.term {
+  background: var(--term); border-radius: 18px; border: 2px solid #14201a;
+  box-shadow: 8px 8px 0 var(--shadow); overflow: hidden; min-width: 0;
+}
+.term-bar { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid #22302a; }
+.dot { width: 12px; height: 12px; border-radius: 50%; }
+.tabs { display: flex; gap: 4px; margin-left: 12px; flex-wrap: wrap; }
+.tab {
+  font: 700 .78rem/1 var(--mono); padding: 8px 12px; border-radius: 8px; border: 0; cursor: pointer;
+  background: transparent; color: #7f9388;
+}
+.tab:hover { color: #d7e3da; }
+.tab[aria-selected="true"] { background: #22302a; color: #c6f432; }
+.term pre {
+  margin: 0; padding: 18px 20px 22px; font-size: .76rem; line-height: 1.55; color: #d7e3da;
+  overflow-x: auto; min-height: 30em; tab-size: 2;
+}
+.term pre[hidden] { display: none; }
+.term .d { color: #7f9388; } .term .g { color: #5ee08f; } .term .y { color: #ffd84a; }
+.term .c { color: #6fd3ff; } .term .b { color: #fff; font-weight: 700; }
+.term .g.b { color: #5ee08f; } .term .c.b { color: #6fd3ff; } .term .y.b { color: #ffd84a; }
+
+/* Waves */
+.wave { display: block; width: 100%; height: 70px; }
+.wave.flip { transform: scaleY(-1); }
+.band { background: var(--green-deep); color: #fff; }
+.band .sub { color: #d9f3e2; }
+.band a { color: #c6f432; }
+.band .kicker { background: #fff; }
+
+/* Steps */
+.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; margin-top: 44px; counter-reset: step; }
 .step {
-  border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 1rem 1.1rem; background: var(--panel);
+  background: #fff; color: #14201a; border: 2px solid #14201a; border-radius: 18px; padding: 24px;
+  box-shadow: 6px 6px 0 #0c3d24; counter-increment: step; position: relative;
 }
-.step code { font-family: var(--mono); font-size: .85rem; color: var(--accent); }
-.step span { display: block; font-size: .87rem; color: var(--text-dim); margin-top: .3rem; }
+.step::before {
+  content: counter(step); position: absolute; top: -18px; left: 20px;
+  width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center;
+  font: 800 1rem/1 var(--mono); background: var(--yellow); border: 2px solid #14201a;
+}
+.step code.cmd { display: block; margin: 10px 0 12px; font-size: .78rem; font-weight: 700; background: #14201a; color: #c6f432; padding: 10px 12px; border-radius: 10px; overflow-x: auto; white-space: nowrap; }
+.step p { margin: 0; color: #3f5247; font-size: .98rem; }
 
-/* refusals */
-.refusals { display: grid; gap: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-.refusal { padding: 1.25rem 1.4rem; background: var(--panel); }
-.refusal + .refusal { border-top: 1px solid var(--line-soft); }
-/* Not flex: an inline <code> inside the heading would become a flex item and
-   the sentence would break apart around it. */
-.refusal h3 { line-height: 1.4; }
-.refusal h3 .no { font-family: var(--mono); color: var(--red); font-size: .8rem; margin-right: .55rem; }
-.refusal h3 code, .refusal p code { font-family: var(--mono); font-size: .86em; color: var(--accent); }
-.refusal p { color: var(--text-dim); font-size: .93rem; margin: 0; }
+/* Cards */
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; margin-top: 44px; }
+.card {
+  background: var(--card); border: 2px solid var(--line); border-radius: 18px; padding: 26px;
+  box-shadow: 5px 5px 0 var(--shadow); transition: transform .15s ease, box-shadow .15s ease;
+}
+.card:hover { transform: translate(-3px, -3px); box-shadow: 8px 8px 0 var(--shadow); }
+.card .ico {
+  width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; font-size: 1.6rem;
+  background: var(--mint); border: 2px solid var(--line); margin-bottom: 16px;
+}
+.card:nth-child(3n+2) .ico { background: var(--yellow); }
+.card:nth-child(3n) .ico { background: var(--lime); }
+@media (prefers-color-scheme: dark) { .card .ico, .card:nth-child(3n+2) .ico, .card:nth-child(3n) .ico { background: var(--mint); } }
+.card p { margin: 10px 0 0; color: var(--ink-soft); font-size: .98rem; }
 
-/* command table */
-.cmds { width: 100%; border-collapse: collapse; font-size: .92rem; }
-.cmds td { padding: .62rem .8rem; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
-.cmds tr:last-child td { border-bottom: 0; }
-.cmds td:first-child { font-family: var(--mono); color: var(--accent); white-space: nowrap; width: 1%; font-size: .85rem; }
-.cmds td:last-child { color: var(--text-dim); }
+/* Profile split */
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; align-items: start; }
+.code {
+  background: var(--term); color: #d7e3da; border-radius: 18px; border: 2px solid #14201a; box-shadow: 8px 8px 0 var(--shadow);
+  margin: 0; padding: 22px; font-size: .84rem; line-height: 1.6; overflow-x: auto;
+}
+.code .k { color: #6fd3ff; } .code .s { color: #c6f432; } .code .m { color: #7f9388; } .code .n { color: #ffd84a; }
+.ticks { list-style: none; padding: 0; margin: 26px 0 0; display: grid; gap: 16px; }
+.ticks li { display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: start; }
+.ticks .e { font-size: 1.35rem; line-height: 1.3; }
+.ticks b { display: block; }
+.ticks span.t { color: var(--ink-soft); font-size: .98rem; }
 
-/* footer */
-footer { padding: 3rem 0 4rem; border-top: 1px solid var(--line-soft); color: var(--text-faint); font-size: .9rem; }
-footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 1.6rem; align-items: center; }
-footer a { color: var(--text-dim); text-decoration: none; }
-footer a:hover { color: var(--accent); }
+/* Refusals */
+.no-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 44px; }
+.no {
+  display: grid; grid-template-columns: 46px 1fr; gap: 14px; background: var(--card);
+  border: 2px solid var(--line); border-radius: 16px; padding: 20px;
+}
+.no .e { font-size: 1.7rem; line-height: 1; padding-top: 2px; }
+.no p { margin: 6px 0 0; color: var(--ink-soft); font-size: .96rem; }
+
+/* Proof */
+.proof { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; margin-top: 40px; }
+.stat { background: rgba(255,255,255,.1); border: 2px solid rgba(255,255,255,.35); border-radius: 16px; padding: 20px; }
+.stat b { display: block; font-size: 2.3rem; font-weight: 800; letter-spacing: -.03em; color: #c6f432; line-height: 1.1; }
+.stat span { font-size: .95rem; color: #d9f3e2; }
+.pipeline { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 30px; padding: 0; list-style: none; }
+.pipeline li { font: 700 .86rem/1 var(--mono); background: #fff; color: #14201a; border: 2px solid #14201a; padding: 10px 14px; border-radius: 999px; }
+.pipeline li::before { content: attr(data-e) " "; }
+
+/* Commands */
+.chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 34px; }
+.chip {
+  font: 700 .9rem/1 var(--mono); padding: 10px 14px; border-radius: 12px; background: var(--card);
+  border: 2px solid var(--line); color: var(--ink); position: relative; cursor: default;
+}
+.chip.main { background: var(--lime); color: #14201a; border-color: #14201a; }
+.cmd-note { margin-top: 20px; min-height: 1.6em; color: var(--ink-soft); font-size: 1rem; }
+.cmd-note b { color: var(--ink); font-family: var(--mono); }
+
+/* Docs */
+.docs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 40px; }
+.doc {
+  display: block; text-decoration: none; color: var(--ink); background: var(--card);
+  border: 2px solid var(--line); border-radius: 16px; padding: 18px; transition: transform .12s ease, box-shadow .12s ease;
+}
+.doc:hover { transform: translate(-2px, -2px); box-shadow: 5px 5px 0 var(--shadow); }
+.doc .e { font-size: 1.5rem; }
+.doc b { display: block; margin-top: 8px; }
+.doc span { color: var(--ink-soft); font-size: .9rem; }
+
+/* Final */
+.final { background: var(--cream); text-align: center; border-top: 2px solid var(--line); }
+.final .install { margin: 30px auto 0; width: min(720px, 100%); text-align: left; }
+footer { border-top: 2px solid var(--line); padding: 28px 0; font-size: .92rem; color: var(--ink-soft); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; }
+footer a { color: var(--ink); font-weight: 600; text-decoration: none; }
+footer a:hover { text-decoration: underline; }
 footer .spacer { margin-left: auto; }
 
-/* Reveal on scroll — but only once JS has confirmed it can undo it. Content
-   that needs a script to become visible is content that disappears when the
-   script does not run. */
-.js .reveal { opacity: 0; transform: translateY(14px); transition: opacity .55s ease, transform .55s ease; }
-.js .reveal.in { opacity: 1; transform: none; }
-@media (prefers-reduced-motion: reduce) { .js .reveal { opacity: 1; transform: none; transition: none; } }
+@media (max-width: 960px) {
+  .hero-grid, .split { grid-template-columns: minmax(0, 1fr); }
+  .grid, .steps { grid-template-columns: minmax(0, 1fr); }
+  .steps { gap: 34px; }
+  .no-list { grid-template-columns: minmax(0, 1fr); }
+  .proof, .docs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hide-sm { display: none; }
+  section { padding: 64px 0; }
+  .term pre { min-height: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .btn, .card, .doc { transition: none; }
+}
 </style>
 </head>
 <body>
-<div class="aurora"></div>
 
 <nav>
   <div class="wrap">
-    <span class="brand"><span class="spark"></span>Fluxion</span>
-    <a href="#how" class="hide-sm">How it works</a>
-    <a href="#trust" class="hide-sm">Trust</a>
-    <a href="#registries" class="hide-sm">Registries</a>
-    <a href="#commands" class="hide-sm">Commands</a>
-    <a href="https://github.com/worxbend/fluxion.cr">GitHub&nbsp;↗</a>
+    <a class="brand" href="#top" aria-label="Fluxion, top of page">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 3c14 0 29 6 29 29S46 61 32 61 3 55 3 32 18 3 32 3z" fill="#1fa35c"/><path d="M36 9 17 35h13l-5 20 22-28H33z" fill="#0f1512"/></svg>
+      Fluxion
+    </a>
+    <a class="link hide-sm" href="#how">How it works</a>
+    <a class="link hide-sm" href="#profile">Profiles</a>
+    <a class="link hide-sm" href="#trust">Trust</a>
+    <a class="link hide-sm" href="#docs">Docs</a>
+    <a class="pill" href="https://github.com/worxbend/fluxion.cr">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.34.67.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></svg>
+      GitHub
+    </a>
   </div>
 </nav>
 
-<header>
-  <div class="wrap">
-    <span class="eyebrow">Crystal · Linux · MIT</span>
-    <h1>Turn a fresh Linux machine into <span class="grad">your machine</span>.</h1>
-    <p class="lede">
-      One YAML file. One preview. One run. Fluxion shows you the exact commands it
-      would execute — then runs that same traversal with mutation switched on.
-      What you review is what happens.
-    </p>
-
-    <div class="install">
-      <div class="cmd">
-        <span class="prompt">$</span>
+<header class="hero" id="top">
+  <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+  <div class="wrap hero-grid">
+    <div>
+      <a class="badge" href="https://github.com/worxbend/fluxion.cr/releases/latest"><i></i>v0.5.0 · Arch Linux &amp; CachyOS</a>
+      <h1>Turn a fresh Linux machine into <span class="hl">your&nbsp;machine</span>.</h1>
+      <p class="lede">
+        Describe your workstation in one YAML profile. Fluxion shows the exact commands it
+        would run, runs them, and skips whatever is already there.
+      </p>
+      <div class="cta">
+        <a class="btn primary" href="#install">Get started →</a>
+        <a class="btn" href="https://github.com/worxbend/fluxion.cr/tree/main/examples/cachyos-workstation">See a real profile</a>
+      </div>
+      <div class="install">
+        <span class="p">$</span>
         <code id="install-cmd">curl --proto '=https' --tlsv1.2 -sSfL https://worxbend.github.io/fluxion.cr/install.sh | sh</code>
-        <button class="copy" data-copy="#install-cmd">copy</button>
+        <button class="copy" data-copy="#install-cmd" type="button">copy</button>
       </div>
-      <a class="btn btn-primary" href="https://github.com/worxbend/fluxion.cr">Source</a>
+      <p class="fine">
+        Verifies the release's SHA-256 before writing anything, and installs to
+        <code>~/.local/bin/fluxion</code>. <a href="install.sh">Read the script first</a> if you prefer.
+      </p>
     </div>
-    <p class="fineprint">
-      The installer verifies the release's published SHA-256 before writing anything,
-      installs to <code>~/.local/bin/fluxion</code>, and leaves your shell startup files alone.
-      <a href="install.sh">Read it first</a> if you would rather not pipe a script to a shell —
-      that is a reasonable instinct, and the script is short.
-    </p>
-  </div>
-</header>
 
-<section id="how">
-  <div class="wrap">
-    <div class="split">
-      <div>
-        <div class="kicker">The idea</div>
-        <h2>Describe the machine. See what would happen. Then let it.</h2>
-        <p class="sub">
-          Preview and run are the same code path with one flag different, so a dry run
-          cannot describe something other than what executes.
-        </p>
-
-        <pre class="code"><span class="k">apiVersion</span>: initkit.io/v1alpha1
-<span class="k">kind</span>: WorkstationProfile
-<span class="k">metadata</span>:
-  <span class="k">name</span>: my-laptop
-<span class="k">spec</span>:
-  <span class="k">target</span>:
-    <span class="k">os</span>:
-      <span class="k">distribution</span>: arch
-  <span class="k">phases</span>:
-    - <span class="k">name</span>: system-foundation
-      <span class="k">steps</span>:
-        - <span class="k">name</span>: core-cli-tools
-          <span class="k">kind</span>: pacman-packages
-          <span class="k">spec</span>:
-            <span class="k">packages</span>: [<span class="s">git</span>, <span class="s">curl</span>, <span class="s">ripgrep</span>, <span class="s">zsh</span>]</pre>
-
-        <div class="flow">
-          <div class="step"><code>fluxion validate</code><span>Is this profile sound?</span></div>
-          <div class="step"><code>fluxion dry-run</code><span>What would it do?</span></div>
-          <div class="step"><code>fluxion apply</code><span>Do it.</span></div>
+    <div class="term" id="demo">
+      <div class="term-bar">
+        <span class="dot" style="background:#ff6b5e"></span><span class="dot" style="background:#ffd84a"></span><span class="dot" style="background:#5ee08f"></span>
+        <div class="tabs" role="tablist" aria-label="Demo run">
+          <button class="tab" role="tab" type="button" aria-selected="true" aria-controls="t-dry" id="tab-dry">1 · dry-run</button>
+          <button class="tab" role="tab" type="button" aria-selected="false" aria-controls="t-apply" id="tab-apply" tabindex="-1">2 · apply</button>
+          <button class="tab" role="tab" type="button" aria-selected="false" aria-controls="t-again" id="tab-again" tabindex="-1">3 · apply again</button>
         </div>
       </div>
-
-      <div class="term reveal">
-        <div class="term-bar">
-          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-          <span class="title">fluxion dry-run</span>
-        </div>
-<pre><span class="b">Fluxion · arch-workstation · dry-run</span>
+<pre id="t-dry" role="tabpanel" aria-labelledby="tab-dry" tabindex="0"><span class="g b">$</span><span class="b"> fluxion dry-run -c my-laptop.yaml</span>
+<span class="b">Fluxion</span><span class="d"> · </span>my-laptop<span class="d"> · </span><span class="c b">dry-run</span>
 <span class="d">Target: arch   Host: CachyOS (amd64)</span>
 
-<span class="c">[PHASE]</span> <span class="b">system-foundation</span>
-  core-cli-tools
-    <span class="c">▸</span> git <span class="d">...</span> <span class="y">would run</span>
-        <span class="d">$ sudo pacman -S --noconfirm git</span>
-    <span class="c">▸</span> ripgrep <span class="d">...</span> <span class="y">would run</span>
-        <span class="d">$ sudo pacman -S --noconfirm ripgrep</span>
-    <span class="c">▸</span> zsh <span class="d">...</span> <span class="y">would run</span>
-        <span class="d">$ sudo pacman -S --noconfirm zsh</span>
-<span class="g">[DONE]</span> system-foundation
+<span class="c b">[PHASE]</span><span class="b"> base</span>
+  core-tools
+<span class="d">    ▸ </span>git<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 2.98.0-1)</span>
+<span class="d">    ▸ </span>jq<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 1.8.2-1)</span>
+<span class="d">    ▸ </span>zsh<span class="d"> ... </span><span class="y">would run</span>
+<span class="c">        $ sudo pacman -S --needed --noconfirm zsh ripgrep fd</span>
+<span class="d">    ▸ </span>ripgrep<span class="d"> ... </span><span class="y">would run</span>
+<span class="d">    ▸ </span>fd<span class="d"> ... </span><span class="y">would run</span>
+  debloat
+<span class="d">    ▸ </span>nano<span class="d"> ... </span><span class="d">○ skipped: already absent</span>
+<span class="g b">[DONE]</span> base
 
-<span class="c">[PHASE]</span> <span class="b">shell</span>
-  oh-my-zsh
-    <span class="c">▸</span> ~/.oh-my-zsh <span class="d">...</span> <span class="y">would run</span>
-        <span class="d">$ download https://raw.githubusercontent.com/…/install.sh</span>
-        <span class="d">  verify 95118b50d0…0172b61 run sh</span>
-<span class="g">[DONE]</span> shell
+<span class="c b">[PHASE]</span><span class="b"> shell</span>
+  git-identity
+<span class="d">    ▸ </span>global:pull.rebase<span class="d"> ... </span><span class="y">would run</span>
+<span class="c">        $ git config --global --replace-all pull.rebase true</span>
+<span class="d">    ▸ </span>global:user.name<span class="d"> ... </span><span class="y">would run</span>
+<span class="c">        $ git config --global --replace-all user.name your-name</span>
+  login-shell
+<span class="d">    ▸ </span>/usr/bin/zsh<span class="d"> ... </span><span class="y">would run</span>
+<span class="c">        $ sudo chsh -s /usr/bin/zsh tester</span>
+<span class="g b">[DONE]</span> shell
 
-<span class="y">⚠ Restart required</span>
-  <span class="d">Default shell changed to zsh. Log out and back in,</span>
-  <span class="d">then re-run fluxion.</span>
+<span class="b">Summary: 6 would run · 3 unchanged · 0 skipped · 0 failed</span></pre>
+<pre id="t-apply" role="tabpanel" aria-labelledby="tab-apply" tabindex="0" hidden><span class="g b">$</span><span class="b"> fluxion apply -c my-laptop.yaml</span>
+<span class="b">Fluxion</span><span class="d"> · </span>my-laptop<span class="d"> · </span><span class="y b">live</span>
+<span class="d">Target: arch   Host: CachyOS (amd64)</span>
 
-Summary: <span class="y">34 would run</span> · <span class="d">0 unchanged</span> · <span class="d">0 skipped</span> · <span class="d">0 failed</span></pre>
+<span class="c b">[PHASE]</span><span class="b"> base</span>
+  core-tools
+<span class="d">    ▸ </span>git<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 2.98.0-1)</span>
+<span class="d">    ▸ </span>jq<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 1.8.2-1)</span>
+<span class="d">    ▸ </span>zsh<span class="d"> ... </span><span class="g">✔ ok (2.0s)</span>
+<span class="d">    ▸ </span>ripgrep<span class="d"> ... </span><span class="g">✔ ok</span>
+<span class="d">    ▸ </span>fd<span class="d"> ... </span><span class="g">✔ ok</span>
+  debloat
+<span class="d">    ▸ </span>nano<span class="d"> ... </span><span class="d">○ skipped: already absent</span>
+<span class="g b">[DONE]</span> base
+
+<span class="c b">[PHASE]</span><span class="b"> shell</span>
+  git-identity
+<span class="d">    ▸ </span>global:pull.rebase<span class="d"> ... </span><span class="g">✔ ok</span>
+<span class="d">    ▸ </span>global:user.name<span class="d"> ... </span><span class="g">✔ ok</span>
+  login-shell
+<span class="d">    ▸ </span>/usr/bin/zsh<span class="d"> ... </span><span class="g">✔ ok</span>
+<span class="g b">[DONE]</span> shell
+
+<span class="b">Summary: 6 changed · 3 unchanged · 0 skipped · 0 failed</span></pre>
+<pre id="t-again" role="tabpanel" aria-labelledby="tab-again" tabindex="0" hidden><span class="g b">$</span><span class="b"> fluxion apply -c my-laptop.yaml</span>
+<span class="b">Fluxion</span><span class="d"> · </span>my-laptop<span class="d"> · </span><span class="y b">live</span>
+<span class="d">Target: arch   Host: CachyOS (amd64)</span>
+
+<span class="c b">[PHASE]</span><span class="b"> base</span>
+  core-tools
+<span class="d">    ▸ </span>git<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 2.98.0-1)</span>
+<span class="d">    ▸ </span>jq<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 1.8.2-1)</span>
+<span class="d">    ▸ </span>zsh<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 5.9.3-1)</span>
+<span class="d">    ▸ </span>ripgrep<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 16.0.0-1)</span>
+<span class="d">    ▸ </span>fd<span class="d"> ... </span><span class="d">○ skipped: installed (probe: 10.5.2-1)</span>
+  debloat
+<span class="d">    ▸ </span>nano<span class="d"> ... </span><span class="d">○ skipped: already absent</span>
+<span class="g b">[DONE]</span> base
+
+<span class="c b">[PHASE]</span><span class="b"> shell</span>
+  git-identity
+<span class="d">    ▸ </span>global:pull.rebase<span class="d"> ... </span><span class="d">○ skipped: installed (probe: true)</span>
+<span class="d">    ▸ </span>global:user.name<span class="d"> ... </span><span class="d">○ skipped: installed (probe: your-name)</span>
+  login-shell
+<span class="d">    ▸ </span>/usr/bin/zsh<span class="d"> ... </span><span class="d">○ skipped: installed (probe: /usr/bin/zsh)</span>
+<span class="g b">[DONE]</span> shell
+
+<span class="b">Summary: 0 changed · 9 unchanged · 0 skipped · 0 failed</span></pre>
+    </div>
+  </div>
+  <svg class="wave" viewBox="0 0 1440 70" preserveAspectRatio="none" aria-hidden="true"><path d="M0 40c180-50 320 30 520 10s300-60 500-30 240 50 420 10v40H0z" fill="var(--green-deep)"/></svg>
+</header>
+
+<section class="band" id="how" style="padding-top:56px">
+  <div class="wrap">
+    <span class="kicker">How it works</span>
+    <h2>Three commands, one code path.</h2>
+    <p class="sub">
+      A dry run and a real run are the same traversal with mutation switched off or on,
+      so the commands you review are the commands that run. The terminal above is a real run
+      of a real profile in a CachyOS container.
+    </p>
+    <div class="steps">
+      <div class="step">
+        <h3>Check the profile</h3>
+        <code class="cmd">fluxion validate -c my-laptop.yaml</code>
+        <p>Unknown keys are errors, with a did-you-mean suggestion and a line number. Nothing touches the machine.</p>
+      </div>
+      <div class="step">
+        <h3>Read the preview</h3>
+        <code class="cmd">fluxion dry-run -c my-laptop.yaml</code>
+        <p>Every item is probed on the host. You see what is already there and the exact command for what is not.</p>
+      </div>
+      <div class="step">
+        <h3>Let it run</h3>
+        <code class="cmd">fluxion apply -c my-laptop.yaml</code>
+        <p>Sudo asks for your password once. Run it again any time: what is in place is skipped, what drifted is put back.</p>
       </div>
     </div>
+  </div>
+</section>
+<svg class="wave flip" viewBox="0 0 1440 70" preserveAspectRatio="none" aria-hidden="true" style="background:var(--bg)"><path d="M0 40c180-50 320 30 520 10s300-60 500-30 240 50 420 10v40H0z" fill="var(--green-deep)"/></svg>
+
+<section id="features" style="padding-top:40px">
+  <div class="wrap">
+    <span class="kicker">Why Fluxion</span>
+    <h2>Your setup, without the pile of shell scripts.</h2>
+    <p class="sub">
+      Fresh machines are exciting for about five minutes. Then you remember Git, Zsh, Docker,
+      Flatpak apps, toolchains, fonts, dotfiles, and that one command you always forget.
+    </p>
+    <div class="grid">
+      <div class="card"><div class="ico">📜</div><h3>Declarative</h3><p>One profile for the whole machine, in a manifest shape you already know: <code>apiVersion</code>, <code>kind</code>, <code>metadata</code>, <code>spec</code>.</p></div>
+      <div class="card"><div class="ico">🔁</div><h3>Convergent</h3><p><code>apply</code> asks the machine first. A second run does nothing; a package removed by hand comes back on the next one.</p></div>
+      <div class="card"><div class="ico">👀</div><h3>Honest previews</h3><p><code>dry-run</code> prints the real commands and proves nothing changed. <code>status</code> and <code>diff</code> report drift at any time.</p></div>
+      <div class="card"><div class="ico">🧩</div><h3>Composable</h3><p>Split a profile across files, add per-host overlays, and guard steps with <code>when</code> rules for laptop, GPU or hostname.</p></div>
+      <div class="card"><div class="ico">🧰</div><h3>35 step kinds</h3><p>Packages, AUR, Flatpak, toolchains, fonts, dotfiles, git, systemd units, system settings, files and shell.</p></div>
+      <div class="card"><div class="ico">🖥️</div><h3>CLI and TUI</h3><p>A full-screen terminal UI with Vim keys and 18 palettes, or plain lines, JSON and NDJSON for CI and pipes.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="profile" style="background:var(--cream); border-block:2px solid var(--line)">
+  <div class="wrap split">
+    <div>
+      <span class="kicker">Profiles</span>
+      <h2>A machine, written down.</h2>
+      <p class="sub">A step is a kind and what it applies to. Phases group steps and say what depends on what.</p>
+      <ul class="ticks">
+        <li><span class="e">📦</span><span><b>Lists install in one transaction</b><span class="t">and fall back to one package at a time, so one bad name never loses the rest.</span></span></li>
+        <li><span class="e">🎯</span><span><b><code>when</code> rules pick steps per host</b><span class="t"><code>distribution: cachyos</code>, <code>chassis: laptop</code>, <code>gpu: nvidia</code>.</span></span></li>
+        <li><span class="e">🗂️</span><span><b>A directory is a profile</b><span class="t">a base plus overlays, merged. <code>fluxion render</code> shows the result.</span></span></li>
+        <li><span class="e">✍️</span><span><b>Editor completion included</b><span class="t"><code>fluxion schema</code> prints the JSON Schema for profile files.</span></span></li>
+        <li><span class="e">🌱</span><span><b>Start from what you have</b><span class="t"><code>fluxion generate</code> and <code>fluxion import</code> write a profile from this machine.</span></span></li>
+      </ul>
+    </div>
+<pre class="code"><span class="m"># my-laptop.yaml</span>
+<span class="k">apiVersion</span>: <span class="s">fluxion.dev/v1alpha1</span>
+<span class="k">kind</span>: <span class="s">WorkstationProfile</span>
+<span class="k">metadata</span>:
+  <span class="k">name</span>: <span class="s">my-laptop</span>
+<span class="k">spec</span>:
+  <span class="k">phases</span>:
+    - <span class="k">name</span>: <span class="s">base</span>
+      <span class="k">steps</span>:
+        - <span class="k">name</span>: <span class="s">core-tools</span>
+          <span class="n">pacman-packages</span>: [git, jq, zsh, ripgrep, fd]
+        - <span class="k">name</span>: <span class="s">debloat</span>
+          <span class="n">pacman-packages</span>: {state: absent, packages: [nano]}
+
+    - <span class="k">name</span>: <span class="s">shell</span>
+      <span class="k">dependsOn</span>: [base]
+      <span class="k">steps</span>:
+        - <span class="k">name</span>: <span class="s">git-identity</span>
+          <span class="n">git-config</span>:
+            <span class="k">entries</span>:
+              <span class="k">user.name</span>: <span class="s">your-name</span>
+              <span class="k">pull.rebase</span>: <span class="s">"true"</span>
+        - <span class="k">name</span>: <span class="s">login-shell</span>
+          <span class="n">default-shell</span>:
+            <span class="k">shell</span>: <span class="s">/usr/bin/zsh</span></pre>
   </div>
 </section>
 
 <section id="trust">
   <div class="wrap">
-    <div class="kicker">Trust</div>
-    <h2>What it refuses to do</h2>
+    <span class="kicker">Trust</span>
+    <h2>What it refuses to do.</h2>
+    <p class="sub">A tool that sets up your machine runs as you, and sometimes as root. These limits are deliberate.</p>
+    <div class="no-list">
+      <div class="no"><span class="e">🔒</span><div><h3>No unverified downloads</h3><p>Everything Fluxion fetches is HTTPS-only, size-bounded and digest-checked before use, and re-validated after each redirect.</p></div></div>
+      <div class="no"><span class="e">🔑</span><div><h3>One password prompt, or none</h3><p>It works out up front whether root is needed. Sudo asks once; Fluxion never sees the password. With nobody to ask, it stops having changed nothing.</p></div></div>
+      <div class="no"><span class="e">🧭</span><div><h3>No trusting <code>PATH</code> for root</h3><p>A privileged step runs a resolved path under a root-owned system directory with no writable ancestor.</p></div></div>
+      <div class="no"><span class="e">👤</span><div><h3>No applying as root</h3><p>Dotfiles and toolchains must not end up root-owned. <code>--allow-root</code> exists for a root login that means it.</p></div></div>
+      <div class="no"><span class="e">⏳</span><div><h3>No prompts mid-run</h3><p>Items marked <code>confirm</code> need <code>--yes</code> up front. A run that waits for input is a run that hangs unattended.</p></div></div>
+      <div class="no"><span class="e">❓</span><div><h3>No guessing</h3><p>A probe that cannot answer reports <em>unknown</em>, not <em>missing</em>. Reinstalling on absence of evidence would be wrong.</p></div></div>
+    </div>
+  </div>
+</section>
+
+<svg class="wave" viewBox="0 0 1440 70" preserveAspectRatio="none" aria-hidden="true"><path d="M0 30c220 50 380-30 600-10s320 60 520 20 200-40 320-10v40H0z" fill="var(--green-deep)"/></svg>
+<section class="band" id="tested" style="padding-top:48px">
+  <div class="wrap">
+    <span class="kicker">Tested for real</span>
+    <h2>Applied to real systems, every push.</h2>
     <p class="sub">
-      A bootstrapper runs privileged commands on a machine you have not finished
-      setting up. Each of these is deliberate, and each has a reason.
+      Unit specs check the commands Fluxion builds. The end-to-end suite checks what they do,
+      in fresh containers. <a href="https://github.com/worxbend/fluxion.cr/blob/main/docs/quality.md">docs/quality.md</a>
+      is the honest map of what is proven and what is not.
     </p>
+    <div class="proof">
+      <div class="stat"><b>120+</b><span>end-to-end scenarios</span></div>
+      <div class="stat"><b>2</b><span>distributions in CI: CachyOS and Arch</span></div>
+      <div class="stat"><b>1,900+</b><span>unit specs</span></div>
+      <div class="stat"><b>0</b><span>things applied to your machine by the test suite</span></div>
+    </div>
+    <ul class="pipeline" aria-label="What every scenario does">
+      <li data-e="✅">validate</li>
+      <li data-e="👀">dry-run, prove nothing changed</li>
+      <li data-e="⚡">apply, assert the result</li>
+      <li data-e="🔁">apply again, prove nothing ran</li>
+      <li data-e="📊">status and diff show no drift</li>
+    </ul>
+  </div>
+</section>
+<svg class="wave flip" viewBox="0 0 1440 70" preserveAspectRatio="none" aria-hidden="true" style="background:var(--bg)"><path d="M0 30c220 50 380-30 600-10s320 60 520 20 200-40 320-10v40H0z" fill="var(--green-deep)"/></svg>
 
-    <div class="refusals">
-      <div class="refusal reveal">
-        <h3><span class="no">no</span> It will not run unverified bytes it fetched itself.</h3>
-        <p>
-          Every download Fluxion makes is HTTPS-only with no URL credentials, re-validated
-          after each redirect — a redirect is an attacker-controllable hop — size-bounded
-          while streaming rather than after, and digest-checked before use. A release asset
-          that is not in Fluxion&rsquo;s pinned digest catalog is not installed.
-        </p>
-      </div>
-      <div class="refusal reveal">
-        <h3><span class="no">no</span> It will not pretend to verify what it delegates.</h3>
-        <p>
-          Installing binaries is <code>binstaller</code>&rsquo;s job and installing fonts is
-          <code>nerd-fonts-installer</code>&rsquo;s, each reading its own config. Fluxion
-          verifies the tool, then runs it; the checksums for what <em>it</em> installs live in
-          that tool&rsquo;s profile. Set <code>spec.policy.mode: strict</code> to get back a hard
-          refusal of missing checksums and mutable URLs &mdash; <code>fluxion lint</code> says so
-          when it is absent.
-        </p>
-      </div>
-      <div class="refusal reveal">
-        <h3><span class="no">no</span> It will not trust <code>PATH</code> for anything privileged.</h3>
-        <p>
-          A <code>sudo</code> step becomes <code>sudo -n -- &lt;resolved target&gt;</code>, where the
-          target is a real path under a root-owned system directory with no writable ancestor.
-        </p>
-      </div>
-      <div class="refusal reveal">
-        <h3><span class="no">no</span> It will not apply as root.</h3>
-        <p>
-          There is no safe way to drop back to your account for the steps that must not
-          end up root-owned.
-        </p>
-      </div>
-      <div class="refusal reveal">
-        <h3><span class="no">no</span> It will not prompt mid-run.</h3>
-        <p>
-          Items marked <code>confirm</code> need <code>--yes</code> up front. A run that waits
-          for input is a run that hangs unattended.
-        </p>
-      </div>
-      <div class="refusal reveal">
-        <h3><span class="no">no</span> It will not guess.</h3>
-        <p>
-          A probe that cannot answer reports <em>unknown</em>, never <em>missing</em>. Absence of
-          evidence is not evidence of absence, and reinstalling on that basis would be wrong.
-        </p>
-      </div>
+<section id="commands" style="padding-top:40px">
+  <div class="wrap">
+    <span class="kicker">Commands</span>
+    <h2>Most of them only read.</h2>
+    <p class="sub">Twenty-six commands, and <code>apply</code> is the only one that runs a profile's steps. Hover or focus one to see what it does.</p>
+    <div class="chips" id="chips">
+      <span class="chip main" tabindex="0" data-d="Make the host match a profile; safe to repeat.">apply</span>
+      <span class="chip main" tabindex="0" data-d="The same traversal with mutation switched off.">dry-run</span>
+      <span class="chip main" tabindex="0" data-d="Would this profile run at all?">validate</span>
+      <span class="chip" tabindex="0" data-d="What is installed, missing, unknown, or drifted.">status</span>
+      <span class="chip" tabindex="0" data-d="Only what differs from this host.">diff</span>
+      <span class="chip" tabindex="0" data-d="Is this host ready for this profile?">doctor</span>
+      <span class="chip" tabindex="0" data-d="A kind's fields and an example, or why one item would run or skip.">explain</span>
+      <span class="chip" tabindex="0" data-d="The execution plan, as text, table, tree, or JSON.">plan</span>
+      <span class="chip" tabindex="0" data-d="Profile quality and safety advice.">lint</span>
+      <span class="chip" tabindex="0" data-d="The steps a profile declares.">list</span>
+      <span class="chip" tabindex="0" data-d="The phase dependency graph, as Mermaid, DOT or JSON.">graph</span>
+      <span class="chip" tabindex="0" data-d="The kinds a step may declare.">kinds</span>
+      <span class="chip" tabindex="0" data-d="The host facts that when rules match against.">facts</span>
+      <span class="chip" tabindex="0" data-d="The profile as one document, after overlays and shorthand.">render</span>
+      <span class="chip" tabindex="0" data-d="The JSON Schema for profile files, for editors.">schema</span>
+      <span class="chip" tabindex="0" data-d="Inspect and edit what previous runs recorded.">state</span>
+      <span class="chip" tabindex="0" data-d="Render a report from that state.">report</span>
+      <span class="chip" tabindex="0" data-d="The external tools Fluxion delegates to.">tools</span>
+      <span class="chip" tabindex="0" data-d="Compute and refresh the digests of pinned installer scripts.">pin</span>
+      <span class="chip" tabindex="0" data-d="A starter profile for this machine.">generate</span>
+      <span class="chip" tabindex="0" data-d="A review-required inventory of this host.">snapshot</span>
+      <span class="chip" tabindex="0" data-d="Turn what is installed into a profile.">import</span>
+      <span class="chip" tabindex="0" data-d="Install profiles shared through a git repository.">registry</span>
+      <span class="chip" tabindex="0" data-d="List what a registry offers.">remote-ls</span>
+      <span class="chip" tabindex="0" data-d="Preview the animations that mark work in flight.">spinners</span>
+      <span class="chip" tabindex="0" data-d="A completion script for bash, zsh or fish.">completion</span>
+    </div>
+    <p class="cmd-note" id="cmd-note" aria-live="polite"><b>fluxion apply</b> — Make the host match a profile; safe to repeat.</p>
+  </div>
+</section>
+
+<section id="docs" style="padding-top:0">
+  <div class="wrap">
+    <span class="kicker">Docs</span>
+    <h2>Everything is written down.</h2>
+    <div class="docs">
+      <a class="doc" href="https://github.com/worxbend/fluxion.cr/blob/main/docs/commands.md"><span class="e">📘</span><b>Command reference</b><span>Every command, flag and exit code</span></a>
+      <a class="doc" href="https://github.com/worxbend/fluxion.cr/blob/main/docs/config-schema.md"><span class="e">📗</span><b>Config schema</b><span>Every kind and field of a profile</span></a>
+      <a class="doc" href="https://github.com/worxbend/fluxion.cr/blob/main/docs/privileges.md"><span class="e">🔑</span><b>Privileges</b><span>How sudo is used, and when it asks</span></a>
+      <a class="doc" href="https://github.com/worxbend/fluxion.cr/blob/main/docs/registry.md"><span class="e">🤝</span><b>Registries</b><span>Sharing profiles through git</span></a>
+      <a class="doc" href="https://github.com/worxbend/fluxion.cr/tree/main/examples/cachyos-workstation"><span class="e">🧩</span><b>Full example</b><span>A complete CachyOS workstation</span></a>
+      <a class="doc" href="https://github.com/worxbend/fluxion.cr/blob/main/docs/quality.md"><span class="e">🧪</span><b>What is tested</b><span>What is proven, and what is not</span></a>
+      <a class="doc" href="https://github.com/worxbend/fluxion.cr/blob/main/CHANGELOG.md"><span class="e">📝</span><b>Changelog</b><span>Breaking changes first</span></a>
+      <a class="doc" href="https://github.com/worxbend/fluxion.cr/wiki/Migrating-from-Java"><span class="e">☕</span><b>From the Java version</b><span>Mapping old profiles to new</span></a>
     </div>
   </div>
 </section>
 
-<section>
+<section class="final" id="install">
   <div class="wrap">
-    <div class="kicker">Reruns</div>
-    <h2>Running it twice is cheap</h2>
-    <p class="sub">
-      Fluxion records what worked — versions, checksums — and fingerprints each phase's
-      configuration. A completed phase is skipped only while that fingerprint still matches,
-      so editing a package list makes the phase run again rather than being quietly
-      considered done.
-    </p>
-    <div class="cards">
-      <div class="card reveal">
-        <span class="mark">fluxion status</span>
-        <p>What is installed, missing, unknown, or drifted — probed against the real host.</p>
-      </div>
-      <div class="card reveal">
-        <span class="mark">fluxion diff</span>
-        <p>Only what differs from this machine. The short list you actually read.</p>
-      </div>
-      <div class="card reveal">
-        <span class="mark">fluxion explain --item git</span>
-        <p>Why one phase or item would run or skip, in the orchestrator's own terms.</p>
-      </div>
+    <h2>Read the dry run. Then let it go.</h2>
+    <p class="sub" style="margin-inline:auto">One static binary for <code>amd64</code> and <code>arm64</code>. No runtime, and nothing added to your shell startup files.</p>
+    <div class="install">
+      <span class="p">$</span>
+      <code id="install-cmd-2">curl --proto '=https' --tlsv1.2 -sSfL https://worxbend.github.io/fluxion.cr/install.sh | sh</code>
+      <button class="copy" data-copy="#install-cmd-2" type="button">copy</button>
     </div>
-  </div>
-</section>
-
-<section id="registries">
-  <div class="wrap">
-    <div class="split">
-      <div>
-        <div class="kicker">Registries</div>
-        <h2>Share profiles between machines</h2>
-        <p class="sub">
-          Keep the profiles you want everywhere in a git repository, and install
-          them by id.
-        </p>
-        <p style="color:var(--text-dim);font-size:.95rem">
-          The clone lives in your cache directory and is disposable. What you install
-          lives in your config directory and is <em>yours</em> — a sync refreshes the first
-          and never touches the second, and tells you which of your configurations
-          changed upstream.
-        </p>
-        <p style="color:var(--text-dim);font-size:.95rem">
-          Installing writes a file and stops. Running it stays a separate,
-          deliberate step.
-        </p>
-      </div>
-
-      <div class="term reveal">
-        <div class="term-bar">
-          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-          <span class="title">fluxion remote-ls</span>
-        </div>
-<pre><span class="d">$</span> fluxion registry add https://github.com/you/profiles
-<span class="g">✔</span> Registered <span class="b">profiles</span> <span class="d">(https://github.com/you/profiles)</span>
-  <span class="d">syncing…</span>
-<span class="g">✔</span> 3 configurations available
-
-<span class="d">$</span> fluxion remote-ls
-<span class="b">example-profiles</span> <span class="d">(profiles)</span>
-  <span class="d">Bootstrap configurations, one entry per role</span>
-
-<span class="c">base     </span>  Base tools             <span class="g">current</span>
-<span class="c">developer</span>  Developer workstation  <span class="c">update available</span>
-<span class="c">server   </span>  Headless server        <span class="d">not installed</span>
-
-<span class="d">$</span> fluxion registry install developer --with-requires
-<span class="g">✔</span> Installed <span class="b">base</span> <span class="d">→ ~/.config/fluxion/registries/…</span>
-<span class="g">✔</span> Installed <span class="b">developer</span> <span class="d">→ ~/.config/fluxion/registries/…</span>
-
-<span class="d">Review before running:</span>
-  <span class="c">fluxion dry-run -c ~/.config/fluxion/…/developer.yaml</span></pre>
-      </div>
+    <div class="cta" style="justify-content:center">
+      <a class="btn primary" href="https://github.com/worxbend/fluxion.cr#-quick-start">Quick start →</a>
+      <a class="btn" href="https://github.com/worxbend/fluxion.cr">Star on GitHub ⭐</a>
     </div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
-    <div class="kicker">One schema</div>
-    <h2>A graph of phases, selected by the host</h2>
-    <div class="cards">
-      <div class="card reveal">
-        <span class="mark">spec.phases</span>
-        <p>
-          Phases declare dependencies, so ordering is a graph you can read and render —
-          <code>fluxion graph</code> emits Mermaid, DOT, or JSON.
-        </p>
-      </div>
-      <div class="card reveal">
-        <span class="mark">when</span>
-        <p>
-          Every phase and step can be selected by host facts. The same profile does the
-          right thing on Fedora and on Arch, and says what it skipped.
-        </p>
-      </div>
-    </div>
-    <p style="margin-top:1.4rem;color:var(--text-faint);font-size:.92rem">
-      One document shape, one validation path, one page describing it.
-    </p>
-  </div>
-</section>
-
-<section id="commands">
-  <div class="wrap">
-    <div class="kicker">Reference</div>
-    <h2>Read-first by design</h2>
-    <p class="sub">The safe commands come first. The one that changes anything comes last.</p>
-    <table class="cmds">
-      <tr><td>generate</td><td>A starter profile for this machine</td></tr>
-      <tr><td>validate</td><td>Would this profile run at all?</td></tr>
-      <tr><td>lint</td><td>Profile quality and safety advice</td></tr>
-      <tr><td>doctor</td><td>Is this host ready for this profile?</td></tr>
-      <tr><td>plan</td><td>The execution plan — text, table, tree, or JSON</td></tr>
-      <tr><td>graph</td><td>The phase dependency graph (Mermaid, DOT, JSON)</td></tr>
-      <tr><td>status · diff · explain</td><td>What is installed, what differs, and why</td></tr>
-      <tr><td>dry-run</td><td>The real traversal with mutation switched off</td></tr>
-      <tr><td>apply</td><td>Do it</td></tr>
-      <tr><td>registry · remote-ls</td><td>Profiles shared through a git repository</td></tr>
-      <tr><td>snapshot · import</td><td>Turn what is installed into a profile</td></tr>
-      <tr><td>state · report</td><td>Inspect what previous runs recorded</td></tr>
-    </table>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
-    <div class="kicker">Documentation</div>
-    <h2>Everything is written down</h2>
-    <div class="cards">
-      <div class="card reveal"><span class="mark">docs/commands.md</span><p><a href="https://github.com/worxbend/fluxion.cr/blob/main/docs/commands.md" style="color:var(--text-dim)">Every command, flag, and exit code.</a></p></div>
-      <div class="card reveal"><span class="mark">docs/config-schema.md</span><p><a href="https://github.com/worxbend/fluxion.cr/blob/main/docs/config-schema.md" style="color:var(--text-dim)">The profile schema in full.</a></p></div>
-      <div class="card reveal"><span class="mark">docs/registry.md</span><p><a href="https://github.com/worxbend/fluxion.cr/blob/main/docs/registry.md" style="color:var(--text-dim)">The registry manifest format.</a></p></div>
-      <div class="card reveal"><span class="mark">docs/architecture.md</span><p><a href="https://github.com/worxbend/fluxion.cr/blob/main/docs/architecture.md" style="color:var(--text-dim)">Layers, trust boundaries, failure model.</a></p></div>
-      <div class="card reveal"><span class="mark">wiki</span><p><a href="https://github.com/worxbend/fluxion.cr/wiki" style="color:var(--text-dim)">Recipes, troubleshooting, design decisions.</a></p></div>
-      <div class="card reveal"><span class="mark">examples/</span><p><a href="https://github.com/worxbend/fluxion.cr/tree/main/examples" style="color:var(--text-dim)">Profiles for Fedora, Arch, openSUSE, Ubuntu.</a></p></div>
-    </div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
-    <div class="kicker">History</div>
-    <h2>Upgrading from the Java version</h2>
-    <p class="sub" style="margin-bottom:0">
-      Fluxion was a Java 25 / GraalVM project. This is a ground-up Crystal reimplementation
-      of the same product: same commands, same trust rules. State files
-      written by the Java version are read directly, so upgrading does not mean
-      reinstalling everything you already have.
-    </p>
   </div>
 </section>
 
 <footer>
   <div class="wrap">
-    <span>MIT licensed</span>
+    <span>MIT licensed · written in Crystal</span>
     <a href="https://github.com/worxbend/fluxion.cr">GitHub</a>
     <a href="https://github.com/worxbend/fluxion.cr/issues">Issues</a>
-    <a href="https://github.com/worxbend/fluxion.cr/wiki">Wiki</a>
+    <a href="https://github.com/worxbend/fluxion.cr/releases">Releases</a>
     <a href="install.sh">install.sh</a>
-    <span class="spacer">Read the dry run. Then let it go.</span>
+    <span class="spacer">Built for Arch Linux and CachyOS</span>
   </div>
 </footer>
 
@@ -619,43 +640,44 @@ document.querySelectorAll('.copy').forEach(function (button) {
     navigator.clipboard.writeText(text).then(function () {
       button.textContent = 'copied';
       button.classList.add('done');
-      setTimeout(function () {
-        button.textContent = 'copy';
-        button.classList.remove('done');
-      }, 1600);
+      setTimeout(function () { button.textContent = 'copy'; button.classList.remove('done'); }, 1600);
     });
   });
 });
 
-var reveals = document.querySelectorAll('.reveal');
-
-if ('IntersectionObserver' in window && reveals.length) {
-  document.documentElement.classList.add('js');
-
-  var show = function (el) { el.classList.add('in'); };
-  var seen = new IntersectionObserver(function (entries) {
-    entries.forEach(function (entry) {
-      if (entry.isIntersecting) {
-        show(entry.target);
-        seen.unobserve(entry.target);
-      }
-    });
-  }, { rootMargin: '0px 0px -8% 0px' });
-
-  reveals.forEach(function (el, i) {
-    el.style.transitionDelay = (i % 6) * 55 + 'ms';
-    seen.observe(el);
+var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab'));
+function selectTab(tab, focus) {
+  tabs.forEach(function (other) {
+    var on = other === tab;
+    other.setAttribute('aria-selected', on ? 'true' : 'false');
+    other.tabIndex = on ? 0 : -1;
+    document.getElementById(other.getAttribute('aria-controls')).hidden = !on;
   });
-
-  // Failsafe. If the observer never delivers — a headless renderer, an
-  // aggressive extension, a browser doing something unexpected — the page must
-  // still end up readable. An effect that can hide content permanently is not
-  // an effect worth having.
-  setTimeout(function () {
-    seen.disconnect();
-    reveals.forEach(show);
-  }, 1500);
+  if (focus) tab.focus();
 }
+tabs.forEach(function (tab, index) {
+  tab.addEventListener('click', function () { selectTab(tab, false); });
+  tab.addEventListener('keydown', function (event) {
+    var step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    selectTab(tabs[(index + step + tabs.length) % tabs.length], true);
+  });
+});
+
+var note = document.getElementById('cmd-note');
+document.querySelectorAll('.chip').forEach(function (chip) {
+  var show = function () {
+    note.innerHTML = '';
+    var name = document.createElement('b');
+    name.textContent = 'fluxion ' + chip.textContent;
+    note.appendChild(name);
+    note.appendChild(document.createTextNode(' — ' + chip.dataset.d));
+  };
+  chip.addEventListener('mouseenter', show);
+  chip.addEventListener('focus', show);
+  chip.addEventListener('click', show);
+});
 </script>
 </body>
 </html>

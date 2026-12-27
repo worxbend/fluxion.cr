@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Fluxion">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c6f432"/>
+      <stop offset="1" stop-color="#1fa35c"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 3c14 0 29 6 29 29S46 61 32 61 3 55 3 32 18 3 32 3z" fill="url(#g)"/>
+  <path d="M36 9 17 35h13l-5 20 22-28H33z" fill="#0f1512"/>
+</svg>

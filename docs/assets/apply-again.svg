@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 580" width="880" height="580" role="img" aria-label="fluxion apply, again — nothing left to do">
+<rect width="880" height="580" rx="14" fill="#0f1512"/>
+<rect x="0.75" y="0.75" width="878.5" height="578.5" rx="13.25" fill="none" stroke="#2a3a31" stroke-width="1.5"/>
+<path d="M0 38h880" stroke="#22302a"/>
+<circle cx="22" cy="19" r="6" fill="#ff6b5e"/><circle cx="42" cy="19" r="6" fill="#ffd84a"/><circle cx="62" cy="19" r="6" fill="#5ee08f"/>
+<text x="440.0" y="24" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5" fill="#7f9388">fluxion apply, again — nothing left to do</text>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="13.5" xml:space="preserve">
+<text x="24" y="62"><tspan fill="#5ee08f" font-weight="700">$</tspan><tspan fill="#ffffff" font-weight="700"> fluxion apply -c my-laptop.yaml</tspan></text>
+<text x="24" y="83"><tspan fill="#ffffff" font-weight="700">Fluxion</tspan><tspan fill="#7f9388"> · </tspan><tspan fill="#d7e3da">my-laptop</tspan><tspan fill="#7f9388"> · </tspan><tspan fill="#ffd84a" font-weight="700">live</tspan></text>
+<text x="24" y="104"><tspan fill="#7f9388">Target: arch   Host: CachyOS (amd64)</tspan></text>
+<text x="24" y="146"><tspan fill="#6fd3ff" font-weight="700">[PHASE]</tspan><tspan fill="#ffffff" font-weight="700"> base</tspan></text>
+<text x="24" y="167"><tspan fill="#d7e3da">  core-tools</tspan></text>
+<text x="24" y="188"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">git</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: installed (probe: 2.98.0-1)</tspan></text>
+<text x="24" y="209"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">jq</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: installed (probe: 1.8.2-1)</tspan></text>
+<text x="24" y="230"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">zsh</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: installed (probe: 5.9.3-1)</tspan></text>
+<text x="24" y="251"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">ripgrep</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: installed (probe: 16.0.0-1)</tspan></text>
+<text x="24" y="272"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">fd</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: installed (probe: 10.5.2-1)</tspan></text>
+<text x="24" y="293"><tspan fill="#d7e3da">  debloat</tspan></text>
+<text x="24" y="314"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">nano</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: already absent</tspan></text>
+<text x="24" y="335"><tspan fill="#5ee08f" font-weight="700">[DONE]</tspan><tspan fill="#d7e3da"> base</tspan></text>
+<text x="24" y="377"><tspan fill="#6fd3ff" font-weight="700">[PHASE]</tspan><tspan fill="#ffffff" font-weight="700"> shell</tspan></text>
+<text x="24" y="398"><tspan fill="#d7e3da">  git-identity</tspan></text>
+<text x="24" y="419"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">global:pull.rebase</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: installed (probe: true)</tspan></text>
+<text x="24" y="440"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">global:user.name</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: installed (probe: your-name)</tspan></text>
+<text x="24" y="461"><tspan fill="#d7e3da">  login-shell</tspan></text>
+<text x="24" y="482"><tspan fill="#7f9388">    ▸ </tspan><tspan fill="#d7e3da">/usr/bin/zsh</tspan><tspan fill="#7f9388"> ... </tspan><tspan fill="#7f9388">○ skipped: installed (probe: /usr/bin/zsh)</tspan></text>
+<text x="24" y="503"><tspan fill="#5ee08f" font-weight="700">[DONE]</tspan><tspan fill="#d7e3da"> shell</tspan></text>
+<text x="24" y="545"><tspan fill="#ffffff" font-weight="700">Summary: 0 changed · 9 unchanged · 0 skipped · 0 failed</tspan></text>
+</g></svg>

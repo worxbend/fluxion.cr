@@ -1,4 +1,9 @@
 file_exists "$HOME/.oh-my-zsh/oh-my-zsh.sh"
+# The pin is on the installer; what it checks out is upstream's branch.
+equals "oh-my-zsh is a checkout of upstream" \
+  "$(git -C "$HOME/.oh-my-zsh" remote get-url origin)" "https://github.com/ohmyzsh/ohmyzsh.git"
+equals "oh-my-zsh is on upstream's branch, not a detached commit" \
+  "$(git -C "$HOME/.oh-my-zsh" symbolic-ref --short HEAD)" "master"
 
 # ~/.zshrc is still the user's symlink, with the user's content.
 symlink_to "$HOME/.zshrc" "$HOME/dotfiles/zshrc"

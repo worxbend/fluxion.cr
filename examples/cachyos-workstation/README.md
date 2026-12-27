@@ -83,7 +83,9 @@ The checkout is named once, as `spec.vars.bootstrap` in `workstation.yaml`.
 ### Where it differs from the scripts
 
 - **Pinned, not "latest".** Every installer script is fetched at a digest and
-  refused if it changed; Oh My Zsh, its three plugins and TPM are commits.
+  refused if it changed; the three Oh My Zsh plugins and TPM are commits.
+  Oh My Zsh itself is the exception: its installer is pinned, and what that
+  installs is upstream's current branch, so that `omz update` keeps working.
   `fluxion pin -c examples/cachyos-workstation/` says what moved upstream;
   `--write` re-pins the installers after you have read them, and
   `--upgrade --write` moves the commits to their upstream heads.

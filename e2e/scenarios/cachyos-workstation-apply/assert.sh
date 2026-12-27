@@ -40,8 +40,13 @@ equals "NTP was left alone" "$(timedatectl show -p NTP --value)" "no"
 
 # -- shell -------------------------------------------------------------------
 file_exists "$HOME/.oh-my-zsh/oh-my-zsh.sh"
-equals "oh-my-zsh is at the pinned revision" \
-  "$(git -C "$HOME/.oh-my-zsh" rev-parse HEAD)" "85eb471f60886ff4344dc7ede65b247640ccb287"
+# What the revision pins is the installer script. The checkout it makes is the
+# tip of upstream's branch, so that `omz update` works; asserting the pinned
+# commit here held only until upstream's next commit.
+equals "oh-my-zsh is a checkout of upstream" \
+  "$(git -C "$HOME/.oh-my-zsh" remote get-url origin)" "https://github.com/ohmyzsh/ohmyzsh.git"
+equals "oh-my-zsh is on upstream's branch, not a detached commit" \
+  "$(git -C "$HOME/.oh-my-zsh" symbolic-ref --short HEAD)" "master"
 plugins="$HOME/.oh-my-zsh/custom/plugins"
 equals "zsh-syntax-highlighting is at its pin" \
   "$(git -C "$plugins/zsh-syntax-highlighting" rev-parse HEAD)" "0c549153c86faeac6078497c9c34a4abb11da001"

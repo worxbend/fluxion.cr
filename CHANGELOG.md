@@ -4,6 +4,12 @@ What a user of Fluxion would notice, newest first. Versions follow
 [Semantic Versioning](https://semver.org); before 1.0 a minor version may
 break things, and the entry says where.
 
+## 0.5.1 — 2026-12-27
+
+Nothing changes in how Fluxion behaves. The code was reorganised for
+readability, the README was rewritten with images of a real run, and the
+site was redrawn.
+
 ## 0.5.0 — 2026-12-26
 
 Everything since 0.4.2.
